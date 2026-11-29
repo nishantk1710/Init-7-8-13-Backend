@@ -81,6 +81,11 @@ class I13Assessment:
     latest built snapshot rather than waiting for today's -- the requester is
     told, so a day-old stock figure never reads as this morning's."""
 
+    pattern_history: Any = None
+    """With I13_QTY_PATTERN_ENABLED: the material's monthly issues
+    (``demand_pattern.PatternHistory``) the suggestion is sized from. ``None``
+    with it off -- today's rule."""
+
     @property
     def total_elsewhere(self) -> Decimal:
         return sum((info.stock_on_hand for info in self.cross_plant_stock), Decimal("0"))
@@ -241,6 +246,7 @@ def build(
     cross_plant_stock: Sequence[CrossPlantStockInfo] = (),
     requested_quantity: Decimal | None = None,
     figures_as_of: date | None = None,
+    pattern_history: Any = None,
 ) -> I13Assessment:
     """Assemble the I13 assessment from a WATCH row and cross-plant stock.
 
@@ -265,4 +271,5 @@ def build(
         metric=metric,
         cross_plant_stock=with_stock,
         figures_as_of=figures_as_of,
+        pattern_history=pattern_history,
     )

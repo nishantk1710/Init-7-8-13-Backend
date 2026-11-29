@@ -60,7 +60,7 @@ from app.core.logging import get_logger
 from app.shared.plant_scope import IN_SCOPE_PLANTS, is_in_scope
 from app.initiatives.i13.act_stock_provider import PostgresCrossPlantStockProvider
 from app.initiatives.i13.config import I13Config, get_i13_config
-from app.initiatives.i13.quantity import QuantitySuggestion, build_quantity_config, suggest
+from app.initiatives.i13.quantity import QuantitySuggestion, build_quantity_config, suggest, suggest_by_pattern
 from app.initiatives.i13.reservation_assistant import build as build_i13_assessment
 from app.initiatives.i13.watch import age_watch_row
 from app.initiatives.i8.config import get_i8_settings
@@ -208,10 +208,23 @@ def _assessment_for(
             "not a zero."
         )
 
+    pattern_history = None
+    if settings.i13_qty_pattern_enabled:
+        from app.initiatives.i13 import demand_pattern
+
+        pattern_history = demand_pattern.history_from_snapshot(
+            snapshot,
+            routed.material_id,
+            routed.plant,
+            last_month=settings.i13_qty_pattern_last_month,
+            months=settings.i13_qty_pattern_history_months,
+        )
+
     return build_i13_assessment(
         material=routed.material_id,
         plant=routed.plant,
         metric=metric,
+        pattern_history=pattern_history,
         cross_plant_stock=PostgresCrossPlantStockProvider(
             movement_repository
         ).get_other_plant_stock(material=routed.material_id, exclude_plant=routed.plant),
@@ -235,13 +248,31 @@ def _stated(value: str | None) -> str | None:
     return trimmed or None
 
 
-def suggestion_for(assessment, planned_quantity: Decimal) -> QuantitySuggestion:
+def suggestion_for(
+    assessment, planned_quantity: Decimal, window: tuple[date | None, date | None] | None = None
+) -> QuantitySuggestion:
     """FR-3's suggestion for an I13 assessment and a planned quantity.
 
     Lives here rather than in the script so the script stays pure, and so the
     same call serves the conversation and the standalone
     ``/api/i13/quantity-suggestion`` endpoint.
+
+    With I13_QTY_PATTERN_ENABLED the assessment carries the material's monthly
+    issues and the suggestion is sized by its demand pattern over ``window``
+    (the plan's consumption window).
     """
+    history = getattr(assessment, "pattern_history", None)
+    if history is not None:
+        start, end = window or (None, None)
+        return suggest_by_pattern(
+            assessment.metric,
+            planned_quantity,
+            history,
+            window_start=start,
+            window_end=end,
+            level=get_settings().i13_qty_pattern_service_level,
+            config=build_quantity_config(),
+        )
     return suggest(assessment.metric, planned_quantity, build_quantity_config())
 
 

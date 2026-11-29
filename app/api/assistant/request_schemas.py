@@ -57,6 +57,11 @@ class PreviewLineModel(AssistantModel):
     also_matched: str | None = None
     unit_price: UnitPriceModel | None = None
     """OAR lines only: what a saving on this line is valued at."""
+    pattern: dict[str, Any] | None = None
+    """OAR lines with I13_QTY_PATTERN_ENABLED: the demand pattern and the
+    monthly issues it was told from (``pattern``, ``lastMonth``,
+    ``serviceLevel``, ``series``), for the screen to size the suggestion as
+    the window changes."""
 
 
 class ReasonCategoryModel(AssistantModel):
