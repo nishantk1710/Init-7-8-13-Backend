@@ -1443,6 +1443,18 @@ class Settings(BaseSettings):
     i13_quantity_lookback_months: int = 12
     i13_quantity_min_history_consumptions: int = 3
 
+    # The OAR suggestion sized by demand pattern (27-Nov-2026), read by
+    # app/initiatives/i13/demand_pattern.py. Off: today's rule, unchanged. On:
+    # Smooth/Erratic keep today's rule, Intermittent is sized by issue months in
+    # the consumption window, Lumpy gets a guide (no reason, no saving), and a
+    # part with under 5 issue months gets no suggestion (and no reason asked).
+    # LAST_MONTH is the last full month of usage; blank = the month before the
+    # snapshot's reference date. Non-prod's extract ends in 2026-03.
+    i13_qty_pattern_enabled: bool = False
+    i13_qty_pattern_history_months: int = 24
+    i13_qty_pattern_service_level: float = 0.9
+    i13_qty_pattern_last_month: str | None = None
+
     # --- WS7: the shared reservation-time assistant ------------------------
     #
     # Read by app/assistant/* and app/api/assistant/router.py. Every value
