@@ -479,6 +479,11 @@ def _i13(
     # FR-3. The suggestion is computed against the quantity they just planned,
     # not the one the pop-up opened with: the plan is the fresher statement of
     # intent, and it is the number the plan record will carry.
+    # Demand pattern on (27-Nov-2026): against a Lumpy guide, or where no
+    # pattern can be told, the requester's quantity stands without a reason.
+    if suggestion is not None and not suggestion.reason_required:
+        return done(f"Plan recorded. {suggestion.reason}")
+
     if suggestion is None or not suggestion.available:
         # No history to size against, so nothing supports the quantity but the
         # requester's word -- which is therefore asked for (decided 16 Oct

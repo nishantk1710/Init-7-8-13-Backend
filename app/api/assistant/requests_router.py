@@ -139,6 +139,7 @@ def preview(body: PreviewRequest, db: DbDep, settings: SettingsDep) -> PreviewRe
                     if line.price is not None
                     else None
                 ),
+                pattern=line.pattern,
             )
             for line in lines
         ],
