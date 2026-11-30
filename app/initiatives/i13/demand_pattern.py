@@ -226,7 +226,33 @@ def _fmt(value: float, digits: int = 2) -> str:
 
 
 def _pct(value: float) -> str:
-    return f"{round(value * 100)}%"
+    """Rounded half up, as the screen rounds (Python's round() goes to even)."""
+    return f"{math.floor(value * 100 + 0.5 + _EPS)}%"
+
+
+def _pct_down(value: float) -> str:
+    """A chance of being enough, never rounded up past what it is."""
+    return f"{math.floor(value * 100 + _EPS)}%"
+
+
+_MONTH_ABBR = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _month_label(month: str) -> str:
+    """``2024-04`` -> ``Apr 2024``."""
+    index = _month_index(month)
+    return month if index is None else f"{_MONTH_ABBR[index % 12]} {index // 12}"
+
+
+def _history_label(series: Sequence[MonthIssue]) -> str:
+    """``Last 24 months (Apr 2024 – Mar 2026)``: the months the suggestion reads."""
+    if not series:
+        return "Last 0 months"
+    return f"Last {len(series)} months ({_month_label(series[0].month)} – {_month_label(series[-1].month)})"
+
+
+def _months(n: int) -> str:
+    return "month" if n == 1 else "months"
 
 
 def suggest(
@@ -253,13 +279,15 @@ def suggest(
         "level": level,
     }
     pattern, n, months = classification.pattern, classification.issue_months, classification.months
+    history = _history_label(series)
 
     if pattern == UNCLASSIFIED:
         return PatternResult(
             **base, method=NONE, needs_window=False, suggested=None, advisory=False,
             reason=(
-                f"Issued in {n} of {months} months. At least 5 are needed to tell a pattern, "
-                "so no quantity is suggested."
+                f"{history}: "
+                + ("not used at all" if n == 0 else f"used in only {n} {_months(n)}")
+                + ". At least 5 are needed to see a pattern, so no quantity is suggested."
             ),
         )
 
@@ -270,9 +298,9 @@ def suggest(
             **base, method=AVERAGE, needs_window=False, suggested=suggested, advisory=False,
             raw=raw, target=raw,
             reason=(
-                f"{'Steady use' if pattern == SMOOTH else 'Used most months, amounts vary'}: "
-                f"{_fmt(monthly_use)} a month × {COVER_CEILING_MONTHS}-month ceiling = {_fmt(raw, 1)}, "
-                f"less {_fmt(held)} on hand and on order."
+                f"{history}: {'used steadily' if pattern == SMOOTH else 'used most months, amounts vary'}. "
+                f"The last 12 months averaged {_fmt(monthly_use)} a month × {COVER_CEILING_MONTHS} = {_fmt(raw, 1)}. "
+                f"Minus {_fmt(held)} in stock or on order = {suggested}."
             ),
         )
 
@@ -294,15 +322,18 @@ def suggest(
         ceiling = math.floor(monthly_use * COVER_CEILING_MONTHS + _EPS)
         capped = plan > ceiling
         target = ceiling if capped else plan
+        suggested = max(0, math.floor(target - held + _EPS))
         return PatternResult(
-            **base, method=ISSUE_MONTHS, needs_window=False, suggested=max(0, math.floor(target - held + _EPS)),
+            **base, method=ISSUE_MONTHS, needs_window=False, suggested=suggested,
             advisory=False, chance=chance, plan_months=k, typical_size=typical, raw=raw, ceiling=ceiling,
             capped=capped, target=target, table=table,
             reason=(
-                f"Used in about {_pct(chance)} of months, ~{_fmt(typical, 1)} each time. Planning for {k} of {w} "
-                f"{'month' if w == 1 else 'months'} covers {_pct(level)}: {k} × {_fmt(typical)} = {_fmt(raw, 1)} → {plan}"
-                + (f", held to the {COVER_CEILING_MONTHS}-month ceiling of {ceiling}" if capped else "")
-                + f", less {_fmt(held)} on hand and on order."
+                f"{history}: used in {n} of {months} months (a {_pct(chance)} chance in any month), "
+                f"about {_fmt(typical, 1)} each time. For your {w}-month window, planning for {k} {_months(k)} "
+                f"of use has a {_pct_down(table[k].cumulative)} chance of being enough ({_pct(level)} needed): "
+                f"{k} × {_fmt(typical, 1)} ≈ {plan}"
+                + (f", held to one year's use ({ceiling})" if capped else "")
+                + f". Minus {_fmt(held)} in stock or on order = {suggested}."
             ),
         )
 
@@ -310,13 +341,17 @@ def suggest(
     largest = max(classification.sizes)
     raw = k * typical
     target = math.ceil(raw - _EPS)
+    suggested = max(0, math.floor(target - held + _EPS))
     return PatternResult(
-        **base, method=ADVISORY, needs_window=False, suggested=max(0, math.floor(target - held + _EPS)),
+        **base, method=ADVISORY, needs_window=False, suggested=suggested,
         advisory=True, chance=chance, plan_months=k, typical_size=typical, largest_month=largest, raw=raw,
         target=target, table=table,
         reason=(
-            f"Uneven use: usually {_fmt(typical)} a month, but {_fmt(largest)} in one month. Guide only: "
-            f"{k} of {w} {'month' if w == 1 else 'months'} × {_fmt(typical)} = {target}, less {_fmt(held)} on hand and on order."
+            f"{history}: used in {n} of {months} months (a {_pct(chance)} chance in any month), usually "
+            f"{_fmt(typical)} at a time but up to {_fmt(largest)} in a month, so amounts are hard to predict. "
+            f"Rough guide for your {w}-month window: {k} {_months(k)} of use "
+            f"({_pct_down(table[k].cumulative)} chance of being enough) × {_fmt(typical)} = {target}. "
+            f"Minus {_fmt(held)} in stock or on order = {suggested}."
         ),
     )
 
