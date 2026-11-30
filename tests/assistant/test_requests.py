@@ -1217,7 +1217,7 @@ class TestPatternSuggestion:
                 assert record.justification is None
                 assert record.saving.suggested_quantity is None and record.saving.units_saved is None
             suggestion = db.execute(select(QuantitySuggestionRecord)).scalars().first()
-            assert suggestion.suggested_quantity is None and "Guide only" in suggestion.suggestion_reason
+            assert suggestion.suggested_quantity is None and "Rough guide" in suggestion.suggestion_reason
 
     def test_no_pattern_takes_the_requesters_number_without_a_reason(self, pfactory, psettings) -> None:
         with pfactory() as db:
