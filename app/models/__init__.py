@@ -64,6 +64,7 @@ from app.models.i13_zmm065_upload import Zmm065Upload, Zmm065UploadRow
 from app.models.i8_snapshot_store import I8SnapshotRun
 from app.models.ingest_watermark import IngestWatermark
 from app.models.ingestion import IngestionRun
+from app.models.material_classification import MaterialClassification, MaterialClassificationRun
 from app.models.notification import (
     NotificationConfigAudit,
     NotificationRecipient,
@@ -121,6 +122,8 @@ __all__ = [
     "I8SnapshotRun",
     "IngestionRun",
     "IngestWatermark",
+    "MaterialClassification",
+    "MaterialClassificationRun",
     "MaterialPlant",
     "NotificationConfigAudit",
     "NotificationRecipient",

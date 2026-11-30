@@ -22,6 +22,8 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import NamedTuple
 
+from app.shared.material_classification.types import ClassificationRef
+
 ALGORITHM_VERSION = "oar-similarity-12"
 """Identifies the similarity implementation behind a stored result. Not a
 semantic version -- nothing here maintains a release contract.
@@ -85,6 +87,10 @@ stored result is never compared with one built under different rules:
   shortlist is unchanged.
 """
 
+CATEGORY_GATE_SUFFIX = "+cat-gate"
+"""Appended to the run identity when the category gate is ON, so a run made with the gate is never reused as one
+made without it (and the reverse). With the gate off the identity is unchanged."""
+
 NO_SAFETY_STOCK_SUFFIX = "+no-ss"
 """Appended to ``ALGORITHM_VERSION`` for a run made with the OAR safety stock estimate deactivated
 (``PolicyDocument.safety_stock.oar_enabled`` false): no SS estimate and a Max floor of ROP. The run key and the
@@ -92,9 +98,10 @@ stored run both use it, so a run made under one setting is never reused under th
 same inputs. ``ALGORITHM_VERSION`` itself is unchanged, so re-enabling safety stock restores the previous identity."""
 
 
-def algorithm_version_for(policy) -> str:
-    """The OAR run identity for ``policy``'s safety stock setting."""
-    return ALGORITHM_VERSION if policy.safety_stock.oar_enabled else ALGORITHM_VERSION + NO_SAFETY_STOCK_SUFFIX
+def algorithm_version_for(policy, category_gate_enabled: bool = False) -> str:
+    """The OAR run identity for ``policy``'s safety stock setting, and whether the category gate is on."""
+    version = ALGORITHM_VERSION if policy.safety_stock.oar_enabled else ALGORITHM_VERSION + NO_SAFETY_STOCK_SUFFIX
+    return version + CATEGORY_GATE_SUFFIX if category_gate_enabled else version
 
 
 FEATURE_NAMES = (
@@ -123,6 +130,12 @@ class EligibilityRejection(StrEnum):
     MATERIAL_TYPE_MISMATCH = "MATERIAL_TYPE_MISMATCH"
     """Both material types are known and differ. A blank type on either side
     never produces this -- it is skipped, not counted as a mismatch."""
+    CATEGORY_MISMATCH = "CATEGORY_MISMATCH"
+    """Only with the category gate on: both materials have a reliable (HIGH or MEDIUM) component category and the
+    two differ. Applied after every check above, before scoring. A LOW classification never produces this."""
+    SUBCATEGORY_AXIS_MISMATCH = "SUBCATEGORY_AXIS_MISMATCH"
+    """Only with the category gate on: same category, both HIGH, and the two carry conflicting values on an axis
+    configured as a hard rule. An unknown value, a soft axis or an unapproved axis never produces this."""
     """Missing criticality never means "probably the same". The Solution Design
     makes same-class a hard constraint, and with 1.7% coverage a permissive
     reading would match almost everything to almost everything."""
@@ -342,6 +355,9 @@ class CandidateAttributes(NamedTuple):
     """MTART. A hard constraint when known on both sides -- a spare part is never
     sized from a consumable -- and no constraint when either side is blank: an
     unmaintained type is not evidence of a different type."""
+    classification: ClassificationRef | None = None
+    """Component category / subcategory classification (``app.shared.material_classification``), attached only
+    when the category gate is on. ``None`` -- no classification, or the gate is off -- never blocks anything."""
 
 
 class Neighbour(NamedTuple):

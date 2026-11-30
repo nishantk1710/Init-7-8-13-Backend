@@ -44,8 +44,9 @@ from app.initiatives.i7.oar.retrieval import (
     cosine_block,
 )
 from app.initiatives.i7.oar.text_similarity import EmbeddingProvider
-from app.initiatives.i7.oar.types import CandidateAttributes, OarResult, RetrievalTally
+from app.initiatives.i7.oar.types import CandidateAttributes, EligibilityRejection, OarResult, RetrievalTally
 from app.initiatives.i7.policy import PolicyDocument
+from app.shared.material_classification.gate import GateConfig
 
 
 @dataclass
@@ -73,6 +74,7 @@ def build_index(
     price_range: Decimal | None,
     policy: PolicyDocument,
     embeddings: dict[str, np.ndarray] | None,
+    category_gate: GateConfig | None = None,
 ) -> DonorIndex:
     similarity = policy.similarity
     return DonorIndex(
@@ -96,6 +98,7 @@ def build_index(
         identity=(
             identity_module.config_for(similarity) if similarity.identity_validation else None
         ),
+        category_gate=category_gate,
     )
 
 
@@ -112,6 +115,7 @@ def evaluate_targets(
     index: DonorIndex | None = None,
     stats: EngineStats | None = None,
     exclusions: Mapping[tuple[str, str], frozenset[tuple[str, str]]] | None = None,
+    category_gate: GateConfig | None = None,
 ) -> Iterator[OarResult]:
     """Every target's :class:`OarResult`, in input order.
 
@@ -128,7 +132,7 @@ def evaluate_targets(
     from app.initiatives.i7.oar.service import _score_pair, finalise_target, scored_entry
 
     index = index or build_index(
-        population, price_range=price_range, policy=policy, embeddings=embeddings
+        population, price_range=price_range, policy=policy, embeddings=embeddings, category_gate=category_gate
     )
     stats = stats if stats is not None else EngineStats()
     # The donor pool is the de-duplicated one the index holds, so the count reported is the count scored.
@@ -204,6 +208,20 @@ def evaluate_targets(
                     f"{target.sap_plant_code}: {eligible_count} eligible by count, "
                     f"{expected} in the partition"
                 )
+
+            # What the category gate removed, on top of the existing eligibility rules: they are rejections like
+            # any other (in the summary, out of the eligible count) and never reached scoring.
+            gate_rejections = {
+                reason: count
+                for reason, count in (
+                    (EligibilityRejection.CATEGORY_MISMATCH.value, shortlist.gate_category),
+                    (EligibilityRejection.SUBCATEGORY_AXIS_MISMATCH.value, shortlist.gate_axis),
+                )
+                if count
+            }
+            if gate_rejections:
+                rejections = {**rejections, **gate_rejections}
+                eligible_count -= shortlist.gate_category + shortlist.gate_axis
 
             scored = [
                 scored_entry(

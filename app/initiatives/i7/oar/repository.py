@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.initiatives.i7.oar.business_similarity import log_price
 from app.initiatives.i7.oar.types import CandidateAttributes
+from app.shared.material_classification import store as classification_store
 
 _TARGET_SQL = """
     SELECT f.sap_material_number, f.sap_plant_code, f.criticality,
@@ -103,6 +104,24 @@ def _to_attributes(row) -> CandidateAttributes:
         description=row.description,
         material_type=row.material_type,
     )
+
+
+def attach_classifications(session: Session, attributes: list[CandidateAttributes]) -> list[CandidateAttributes]:
+    """``attributes`` with each material's persisted Category / Subcategory classification attached.
+
+    Read only when the OAR category gate is on (``OAR_CATEGORY_GATE_ENABLED``). Only classifications of the CURRENT
+    classifier version are read, and a row built from a different description or MTART than the material has now is
+    ignored (``classification_store.current_ref``), so a stale classification can never gate anything. A material
+    with no usable classification keeps ``classification=None`` and is never blocked on category.
+    """
+    refs = classification_store.load_refs(session)
+    out: list[CandidateAttributes] = []
+    for attribute in attributes:
+        ref = classification_store.current_ref(
+            refs, attribute.sap_material_number, attribute.description, attribute.material_type
+        )
+        out.append(attribute._replace(classification=ref) if ref is not None else attribute)
+    return out
 
 
 def load_targets(session: Session) -> list[CandidateAttributes]:
