@@ -130,6 +130,14 @@ class TestSuggest:
         result = suggest(FIRST_AID, *SIX)
         assert (result.method, result.suggested, result.reason_required) == (dp.NONE, None, False)
 
+    def test_reason_states_the_24_months_and_the_chance(self) -> None:
+        """The same sentences as the screen (demand-pattern.test.ts)."""
+        assert suggest(FILTER, stock=4).reason == 'Last 24 months (Apr 2024 – Mar 2026): used steadily. The last 12 months averaged 9.33 a month × 12 = 112. Minus 4 in stock or on order = 108.'
+        assert suggest(SEAL, *THREE).reason == 'Last 24 months (Apr 2024 – Mar 2026): used in 7 of 24 months (a 29% chance in any month), about 3.3 each time. For your 3-month window, planning for 2 months of use has a 97% chance of being enough (90% needed): 2 × 3.3 ≈ 7. Minus 0 in stock or on order = 7.'
+        assert suggest(SEAL, *SIX).reason == "Last 24 months (Apr 2024 – Mar 2026): used in 7 of 24 months (a 29% chance in any month), about 3.3 each time. For your 6-month window, planning for 3 months of use has a 93% chance of being enough (90% needed): 3 × 3.3 ≈ 10, held to one year's use (9). Minus 0 in stock or on order = 9."
+        assert suggest(ROLLER, *SIX).reason == 'Last 24 months (Apr 2024 – Mar 2026): used in 11 of 24 months (a 46% chance in any month), usually 10 at a time but up to 37 in a month, so amounts are hard to predict. Rough guide for your 6-month window: 4 months of use (92% chance of being enough) × 10 = 40. Minus 0 in stock or on order = 40.'
+        assert suggest(FIRST_AID, *SIX).reason == 'Last 24 months (Apr 2024 – Mar 2026): used in only 3 months. At least 5 are needed to see a pattern, so no quantity is suggested.'
+
     def test_a_lower_level_plans_for_fewer_months(self) -> None:
         # 6 months, p = 29%: 2 issue months cover 76%. At 75% that is enough:
         # 2 x 3.29 = 6.6 -> 7. At 80% it is not, and 3 are planned (-> 9).
