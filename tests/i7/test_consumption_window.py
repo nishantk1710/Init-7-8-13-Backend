@@ -6,7 +6,9 @@ What is pinned here, in the order the window is built:
   hold 339, 13 and 1 movements and every one of them has rows);
 * the window's boundaries: 24 calendar months, both ends included, ending on the latest complete month;
 * a genuine zero (a complete month with no movement) against a missing month (never zero);
-* that the window moves what classification, forecasting and the stock figures read -- and **nothing OAR reads**.
+* that the window moves what classification, forecasting and the stock figures read -- and, for an OAR material-plant,
+  its demand pattern only: **nothing else OAR reads** (the donor gate, the demand-check statistics, the conversion
+  count).
 """
 
 from __future__ import annotations
@@ -237,7 +239,7 @@ def test_rows_outside_the_window_are_not_part_of_the_series():
     assert sum(o.quantity for o in series.observations) == 3
 
 
-# --- 4. The window moves the non-OAR statistics and nothing OAR reads ---------------------------------------
+# --- 4. The window moves the non-OAR statistics, and an OAR row's pattern -- nothing else OAR reads ---------
 
 
 LEGACY_WINDOW = (date(2024, 1, 1), date(2026, 8, 1))  # the extract's own first-to-last months: 32
@@ -314,22 +316,99 @@ def test_the_whole_history_gate_is_kept_because_oar_reads_it(window):
     assert out["routing_reason"].startswith("WINDOW:")
 
 
-def test_an_oar_material_plant_is_built_exactly_as_it_was(window):
-    """No window, with a usable window, and with a MISSING_DATA window: the same row, byte for byte."""
+# What an OAR row's demand pattern is allowed to move: the pattern and its routing, nothing else.
+OAR_PATTERN_COLUMNS = {
+    "adi", "adi_status", "cv_squared", "cv_squared_status", "demand_class",
+    "baseline_model", "challenger_model", "routing_reason",
+}
+
+
+def _same_but_for_the_pattern(a: dict, b: dict) -> None:
+    assert a.keys() == b.keys()
+    moved = {k for k in a if a[k] != b[k]}
+    assert moved <= OAR_PATTERN_COLUMNS, f"columns outside the pattern moved: {sorted(moved - OAR_PATTERN_COLUMNS)}"
+
+
+def test_an_oar_material_plant_without_a_window_is_built_as_it_always_was(window):
+    """No window: the older callers' path. Same row as before this change existed."""
     row = _attribute_row("4000000020", "ND", "OAR")
     months = [month(i, date(2024, 1, 1)) for i in range(0, 30, 2)]
-    broken = resolve_window({**_extract_volumes(), date(2025, 3, 1): 4}, POLICY)
-    assert broken.status is WindowStatus.MISSING_DATA
 
-    without, _ = build(row, months, None)
-    with_window, result = build(row, months, window)
-    with_broken, _ = build(row, months, broken)
+    without, result = build(row, months, None)
 
     assert without["oar_scope"] == "IN_SCOPE"
-    assert with_window == without
-    assert with_broken == without
-    assert without["window_history_status"] is None
+    assert without["total_periods"] == 32 and without["window_history_status"] is None
     assert result.window_history_status_counts == {}
+
+
+def test_an_oar_demand_pattern_follows_the_window_and_nothing_else_does(window):
+    """Everything the OAR demand check, the donor gate and the conversion trigger read is the whole-extract value."""
+    row = _attribute_row("4000000021", "ND", "OAR")
+    # 5 months of old demand outside the window, and 12 inside it: the window sees 12 issue months in 24.
+    old = [month(i, date(2024, 1, 1)) for i in range(0, 5)]
+    inside = [month(i, window.start) for i in range(0, 24, 2)]
+
+    without, _ = build(row, old + inside, None)
+    with_window, result = build(row, old + inside, window)
+
+    _same_but_for_the_pattern(without, with_window)
+    for column in (
+        "total_periods", "non_zero_periods", "total_demand", "mean_demand_all_periods",
+        "std_dev_demand_all_periods", "mean_non_zero_demand", "history_status", "data_sufficiency",
+        "consumption_count_12m", "first_period", "last_period", "history_months",
+    ):
+        assert with_window[column] == without[column], column
+    # Over 24 months: 12 issue months, ADI 2.0 -- that is what the pattern is built from.
+    assert with_window["adi"] == Decimal(24) / Decimal(12)
+    assert with_window["adi"] != without["adi"]
+    # OAR is not blocked by a window verdict: the stock-item flag stays unset.
+    assert with_window["window_history_status"] is None
+    assert result.window_history_status_counts == {}
+
+
+def test_an_oar_item_idle_in_the_window_is_unclassified_but_keeps_its_whole_history_gate(window):
+    """The common case on the real extract: enough old demand to classify over the whole extract, too little in
+    the last 24 months. The pattern says so; ``history_status`` -- the donor gate -- does not move."""
+    row = _attribute_row("4000000022", "ND", "OAR")
+    old = [month(i, date(2024, 1, 1)) for i in range(0, 5)]  # 5 months before the window
+    recent = [date(2026, 4, 1), date(2026, 5, 1)]  # 2 inside it
+
+    without, _ = build(row, old + recent, None)
+    with_window, _ = build(row, old + recent, window)
+
+    assert without["demand_class"] != "UNCLASSIFIED", "classified over the whole extract"
+    assert with_window["demand_class"] == "UNCLASSIFIED" and with_window["baseline_model"] is None
+    assert with_window["routing_reason"].startswith("WINDOW:")
+    assert with_window["history_status"] == without["history_status"] == "SUFFICIENT"
+    _same_but_for_the_pattern(without, with_window)
+
+
+def test_an_oar_item_never_consumed_stays_without_history(window):
+    row = _attribute_row("4000000023", "ND", "OAR")
+    result = FeatureBuildResult()
+
+    out = _build_one(row, {}, {}, {}, {}, LEGACY_WINDOW, DEMAND_POLICY, 1, result, consumption_window=window)
+
+    assert out["total_periods"] == 0 and out["demand_class"] == "UNCLASSIFIED"
+    assert out["window_history_status"] is None
+
+
+def test_a_missing_data_window_leaves_an_oar_item_unclassified_but_not_blocked():
+    """A month missing inside the window makes a pattern over it meaningless, as for a stock item; the OAR row's
+    other columns are untouched and ``window_history_status`` stays unset, so its recommendation is not blocked."""
+    broken = resolve_window({**_extract_volumes(), date(2025, 3, 1): 4}, POLICY)
+    assert broken.status is WindowStatus.MISSING_DATA
+    row = _attribute_row("4000000024", "ND", "OAR")
+    months = [month(i, date(2024, 6, 1)) for i in range(0, 24, 2)]
+
+    without, _ = build(row, months, None)
+    with_broken, result = build(row, months, broken)
+
+    assert with_broken["demand_class"] == "UNCLASSIFIED" and with_broken["baseline_model"] is None
+    assert with_broken["routing_reason"].startswith("MISSING_DATA:")
+    assert with_broken["window_history_status"] is None
+    assert result.window_history_status_counts == {}
+    _same_but_for_the_pattern(without, with_broken)
 
 
 def test_the_conversion_count_keeps_its_own_reference_month(window):

@@ -153,6 +153,7 @@ class TestStageOrder:
         dependency graph."""
         assert STAGES == (
             "staging",
+            "classification",
             "features",
             "forecasting",
             "inventory",
@@ -197,11 +198,13 @@ class TestStageOrder:
 
         with session_factory() as session:
             row = session.get(PipelineRun, result.run_id)
-            assert row.staging_run_id == 100
-            assert row.feature_run_id == 101
-            assert row.forecast_run_id == 102
-            assert row.inventory_run_id == 103
-            assert row.oar_run_id == 104
+            # FakeStages hands each stage the run id STAGES.index(name) + 100, so the expected value follows the
+            # stage order instead of repeating it as literals
+            assert row.staging_run_id == STAGES.index("staging") + 100
+            assert row.feature_run_id == STAGES.index("features") + 100
+            assert row.forecast_run_id == STAGES.index("forecasting") + 100
+            assert row.inventory_run_id == STAGES.index("inventory") + 100
+            assert row.oar_run_id == STAGES.index("oar") + 100
             assert row.recommendations_written == 7
 
 
@@ -247,7 +250,7 @@ class TestAFailedStageStopsTheRun:
             assert row.status == STATUS_FAILED
             assert row.failed_stage == "forecasting"
             assert row.stage_statuses == (
-                "staging=succeeded;features=succeeded;forecasting=failed"
+                "staging=succeeded;classification=succeeded;features=succeeded;forecasting=failed"
             )
             assert row.finished_at is not None
 

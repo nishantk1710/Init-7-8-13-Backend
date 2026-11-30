@@ -9,7 +9,8 @@ were being read as months in which nothing was consumed.
 
 Now the window is `window_months` (24) calendar months ending at the latest month whose SAP consumption is
 **verified complete**. It applies to classification (ADI / CV-squared), forecasting and the stock figures for every
-material-plant outside OAR scope. OAR is untouched (see below).
+material-plant outside OAR scope. For an OAR material-plant it applies to the **demand pattern only** (ADI /
+CV-squared, class, routing); everything else OAR reads is unchanged (see below).
 
 ## When a month is complete
 
@@ -62,9 +63,25 @@ OAR reads the feature store, so the window is kept away from the columns it read
 * `history_status` stays the gate over the whole extract. A donor is a material-plant with
   `history_status = 'SUFFICIENT'`; recomputing it over 24 months would have cut the material-plants that pass it by
   about 80% on the July extract (8,573 to 1,562), and with them the pool OAR draws donors from. `window_history_status` is the new, separate gate for classification and forecasting.
-* OAR material-plants are built exactly as before (a test compares the whole row with and without the window).
-* `consumption_count_12m` (the conversion trigger, 6 months) still ends at the extract's last staged month.
+* An OAR material-plant follows the window for its demand **pattern only**: `adi`, `adi_status`, `cv_squared`,
+  `cv_squared_status`, `demand_class`, `baseline_model`, `challenger_model` and `routing_reason`. Every other column is
+  built over the whole extract as before -- `total_periods`, `non_zero_periods`, `total_demand`, the means and
+  deviations (the OAR demand check reads these), `history_status`, `data_sufficiency` and `first_period` /
+  `last_period`. A test compares the whole row with and without the window and fails if any column outside that list
+  moves, so an OAR recommendation's numbers and checks are the same as before.
+* The pattern uses the same history gate as a stock item (5 months with demand, 6 months of history) **over the
+  window**. An OAR item with old demand but fewer than 5 issue months in the last 24 gets `demand_class =
+  UNCLASSIFIED` and `routing_reason = 'WINDOW: ...'` while its `history_status` stays `SUFFICIENT`. A dry run on the
+  July 2026 extract (24 months ending 2026-08, staged consumption) found about 3,300 of the 10,701 OAR material-plants
+  with consumption would lose their class this way; the rebuilt run, whose window ends 2026-05, may differ.
+* `window_history_status` stays unset for OAR rows. It exists to block a stock item's recommendation on a missing
+  month; an OAR recommendation does not use the pattern, so it is never blocked by it. On a `MISSING_DATA` window an
+  OAR row is `UNCLASSIFIED` (`routing_reason` starts `MISSING_DATA:`) and keeps its whole-history ADI / CV-squared
+  numbers, as a stock item does.
+* `consumption_count_12m` (the conversion trigger) still ends at the extract's last staged month.
 * `oar/`, `policy/oar.py`, `features/oar_scope.py` and the OAR branch of the recommendation builder are unchanged.
+* The I07 report counts material-plants by `demand_class` over every feature row, OAR included, so its classified /
+  unclassified split and per-class counts move when OAR rows are rebuilt with this change.
 
 ## Rollout
 

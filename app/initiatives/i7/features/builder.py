@@ -607,9 +607,10 @@ def build_features(policy: PolicyDocument | None = None) -> FeatureBuildResult:
             stock = _load_stock(session)
             window = observation_window(session, staging_run_id)
             # The extract's own first-to-last window above is what OAR reads (its donor gate, its
-            # target history, the conversion count's reference month) and is left exactly as it was. The
-            # demand window below is what everything outside OAR scope -- classification, forecasting and
-            # the stock figures -- reads. See _build_one.
+            # target history, the demand check's statistics, the conversion count's reference month) and is
+            # left exactly as it was. The demand window below is what everything outside OAR scope --
+            # classification, forecasting and the stock figures -- reads, and what an OAR row's demand
+            # pattern (ADI / CV-squared / class) reads. See _build_one.
             consumption_window = resolve_window_for_run(
                 session, staging_run_id, policy.consumption_window
             )
@@ -736,12 +737,17 @@ def _build_one(
     """One material-plant's features.
 
     ``consumption_window`` is the demand window (24 calendar months ending at the latest verified complete
-    month). It applies to every material-plant **outside OAR scope**: their classification (ADI / CV-squared),
-    routing, and the demand statistics the stock figures read are computed over it, and the history gate over
-    it is stored as ``window_history_status``. Two things are deliberately left over the extract's whole
-    history, because OAR reads them and the window must not move what OAR sees: ``history_status`` (a donor is
-    a material-plant with ``history_status = 'SUFFICIENT'``) and ``consumption_count_12m`` (the conversion
-    trigger). OAR material-plants themselves are built exactly as before. ``None`` -- as the older callers
+    month). For every material-plant **outside OAR scope** their classification (ADI / CV-squared), routing,
+    and the demand statistics the stock figures read are computed over it, and the history gate over it is
+    stored as ``window_history_status``. Two things are deliberately left over the extract's whole history,
+    because OAR reads them and the window must not move what OAR sees: ``history_status`` (a donor is a
+    material-plant with ``history_status = 'SUFFICIENT'``) and ``consumption_count_12m`` (the conversion
+    trigger).
+
+    An **OAR** material-plant follows the window for its demand *pattern* only: ``adi``, ``cv_squared``,
+    ``demand_class`` and the routing columns. Every other column -- including the statistics the OAR demand
+    check reads (``total_periods``, ``total_demand``, the means and deviations) -- stays over the whole
+    extract, so an OAR recommendation's numbers and checks do not move. ``None`` -- as the older callers
     pass -- builds everything as before.
     """
     from app.initiatives.i7.contracts import MaterialAttributes
@@ -803,6 +809,9 @@ def _build_one(
 
     routing_reason = routing.reason
     window_history_status: str | None = None
+    # The statistics ADI / CV-squared are read from. ``None`` means ``statistics`` (whatever it is by the end of
+    # this block); an OAR row sets it to the window's, because only its pattern follows the window.
+    pattern_statistics = None
     if consumption_window is not None and oar.scope is not ScopeDecision.IN_SCOPE:
         if consumption_window.is_usable:
             window_series = (
@@ -831,6 +840,38 @@ def _build_one(
             demand_class = DemandPattern.UNCLASSIFIED
             routing = route_models(demand_class)
             routing_reason = f"MISSING_DATA: {consumption_window.describe()}"
+    elif consumption_window is not None:
+        # An OAR material-plant: its demand PATTERN (ADI / CV-squared, class, routing) follows the 24-month window,
+        # and nothing else does. ``statistics`` and ``series`` stay over the extract's whole history, so
+        # ``total_periods`` / ``total_demand`` / the means and deviations (read by the OAR demand check),
+        # ``history_status`` (the donor gate) and ``consumption_count_12m`` (the conversion trigger) are exactly
+        # what they were. ``window_history_status`` stays ``None`` too: it blocks stock-item recommendations on a
+        # missing month, and an OAR recommendation does not use the pattern, so it is never blocked by it.
+        if consumption_window.is_usable:
+            pattern_series = (
+                _densify(rows, key, consumption_window.range)
+                if rows
+                else ConsumptionSeries(key=key, observations=())
+            )
+            pattern_statistics = demand_statistics(pattern_series)
+            pattern_history = assess_history(pattern_statistics, policy.history_gate, policy.confidence)
+            if pattern_history.status is HistoryStatus.SUFFICIENT:
+                demand_class = classify_demand(
+                    pattern_statistics.adi.value, pattern_statistics.cv_squared.value, policy.classification
+                )
+                routing_reason = route_models(demand_class).reason
+            else:
+                demand_class = DemandPattern.UNCLASSIFIED
+                routing_reason = f"WINDOW: {pattern_history.reason}"
+        else:
+            # A month of the window is missing or incomplete: a pattern over it is not evidence, as for a stock
+            # item. The row keeps its whole-history ADI / CV-squared numbers and is simply not classified.
+            demand_class = DemandPattern.UNCLASSIFIED
+            routing_reason = f"MISSING_DATA: {consumption_window.describe()}"
+        routing = route_models(demand_class)
+
+    if pattern_statistics is None:
+        pattern_statistics = statistics
 
     if window_history_status is not None:
         result.window_history_status_counts[window_history_status] = (
@@ -870,10 +911,10 @@ def _build_one(
         "std_dev_demand_all_periods": statistics.std_dev_all_periods,
         "mean_non_zero_demand": statistics.mean_non_zero,
         "std_dev_non_zero_demand": statistics.std_dev_non_zero,
-        "adi": statistics.adi.value,
-        "adi_status": statistics.adi.status.value,
-        "cv_squared": statistics.cv_squared.value,
-        "cv_squared_status": statistics.cv_squared.status.value,
+        "adi": pattern_statistics.adi.value,
+        "adi_status": pattern_statistics.adi.status.value,
+        "cv_squared": pattern_statistics.cv_squared.value,
+        "cv_squared_status": pattern_statistics.cv_squared.status.value,
         "demand_class": demand_class.value,
         "baseline_model": routing.baseline.value if routing.baseline else None,
         "challenger_model": routing.challenger.value if routing.challenger else None,
