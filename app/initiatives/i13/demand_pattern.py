@@ -15,13 +15,18 @@ instead of one rule for every part.
    months of history). Below the gate: not enough history.
 3. **Quantity**, less stock on hand and open PO, never below 0:
 
-   - Smooth / Erratic: monthly use (last 12 months) x the 12-month ceiling,
-     rounded down -- today's rule.
+   Every type plans for the consumption window from the same history months,
+   to the same safety level (90%), and never above one year's use (the
+   history's monthly average x 12) -- 30-Nov-2026.
+
+   - Smooth / Erratic: needs the consumption window. Average monthly use x
+     window months, plus a buffer of z x the monthly standard deviation x
+     sqrt(window months) (z = 1.28 at 90%, the normal quantile), rounded up.
+     Erratic's wider spread gives it the bigger buffer.
    - Intermittent: needs the consumption window. Each month has an issue with
      chance p = issue months / history months; plan for the smallest number of
      issue months k whose binomial chance over the window reaches the safety
-     level (90%), times the mean issue-month size, rounded up, held to the
-     12-month ceiling.
+     level, times the mean issue-month size, rounded up.
    - Lumpy: the same k times the *median* size -- a guide for engineering
      review. No reason is asked against it and no saving is counted.
    - Not enough history: nothing suggested, and no reason asked.
@@ -35,11 +40,11 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal
-from statistics import median, stdev
+from decimal import ROUND_HALF_UP, Decimal
+from statistics import NormalDist, median, stdev
 from typing import Any, Iterable, Sequence
 
-#: The 12-month cover ceiling, as today's rule uses it.
+#: The longest window sized, and the ceiling: never more than one year's use.
 COVER_CEILING_MONTHS = 12
 
 SMOOTH, ERRATIC, INTERMITTENT, LUMPY, UNCLASSIFIED = "SMOOTH", "ERRATIC", "INTERMITTENT", "LUMPY", "UNCLASSIFIED"
@@ -184,6 +189,7 @@ class PatternResult:
     classification: Classification
     series: tuple[MonthIssue, ...]
     monthly_use: float
+    """The average over every history month (24), the basis of the one-year ceiling."""
     held: float
     method: str
     needs_window: bool
@@ -202,6 +208,10 @@ class PatternResult:
     capped: bool = False
     target: float | None = None
     table: tuple[MonthTableRow, ...] = field(default=())
+    spread: float | None = None
+    """Smooth / Erratic: the sample standard deviation of the monthly issues."""
+    buffer: float | None = None
+    """Smooth / Erratic: z x spread x sqrt(window months)."""
 
     @property
     def pattern(self) -> str:
@@ -220,9 +230,18 @@ class PatternResult:
 
 
 def _fmt(value: float, digits: int = 2) -> str:
+    """Rounded half up on the float's exact value, as JavaScript's toFixed
+    rounds (format() goes half to even: 3.125 -> 3.12, the screen 3.13)."""
     if float(value).is_integer():
         return str(int(value))
-    return f"{value:.{digits}f}".rstrip("0").rstrip(".")
+    text = str(Decimal(float(value)).quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP))
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def z_score(level: float) -> float:
+    """The normal quantile for ``level`` (1.2816 at 90%): Wichura's AS241,
+    which the screen ports line for line."""
+    return NormalDist().inv_cdf(level)
 
 
 def _pct(value: float) -> str:
@@ -267,7 +286,8 @@ def suggest(
     """The suggestion for one material, sized by its demand pattern."""
     values = [m.quantity for m in series]
     classification = classify(values)
-    monthly_use = sum(values[-12:]) / 12
+    monthly_use = sum(values) / len(values) if values else 0.0
+    ceiling = math.floor(monthly_use * COVER_CEILING_MONTHS + _EPS)
     held = max(0.0, float(stock_on_hand or 0)) + max(0.0, float(open_po_quantity or 0))
     w = window_months(window_start, window_end)
     base: dict[str, Any] = {
@@ -291,24 +311,35 @@ def suggest(
             ),
         )
 
-    if pattern in (SMOOTH, ERRATIC):
-        raw = monthly_use * COVER_CEILING_MONTHS
-        suggested = max(0, math.floor(raw - held + _EPS))
-        return PatternResult(
-            **base, method=AVERAGE, needs_window=False, suggested=suggested, advisory=False,
-            raw=raw, target=raw,
-            reason=(
-                f"{history}: {'used steadily' if pattern == SMOOTH else 'used most months, amounts vary'}. "
-                f"The last 12 months averaged {_fmt(monthly_use)} a month × {COVER_CEILING_MONTHS} = {_fmt(raw, 1)}. "
-                f"Minus {_fmt(held)} in stock or on order = {suggested}."
-            ),
-        )
-
     if w is None:
+        method = AVERAGE if pattern in (SMOOTH, ERRATIC) else ADVISORY if pattern == LUMPY else ISSUE_MONTHS
         return PatternResult(
-            **base, method=ADVISORY if pattern == LUMPY else ISSUE_MONTHS, needs_window=True,
+            **base, method=method, needs_window=True,
             suggested=None, advisory=pattern == LUMPY,
             reason="Enter the consumption window: the suggestion depends on how many months it covers.",
+        )
+
+    if pattern in (SMOOTH, ERRATIC):
+        spread = stdev(values) if len(values) > 1 else 0.0
+        expected = monthly_use * w
+        buffer = z_score(level) * spread * math.sqrt(w)
+        raw = expected + buffer
+        plan = math.ceil(raw - _EPS)
+        capped = plan > ceiling
+        target = ceiling if capped else plan
+        suggested = max(0, math.floor(target - held + _EPS))
+        return PatternResult(
+            **base, method=AVERAGE, needs_window=False, suggested=suggested, advisory=False,
+            raw=raw, ceiling=ceiling, capped=capped, target=target, spread=spread, buffer=buffer,
+            reason=(
+                f"{history}: {'used steadily' if pattern == SMOOTH else 'used most months, amounts vary'}, "
+                f"{_fmt(monthly_use)} a month on average. For your {w}-month window: "
+                f"{_fmt(monthly_use)} × {w} = {_fmt(expected, 1)}"
+                + (f", plus {_fmt(buffer, 1)} in case use runs higher" if buffer > _EPS else "")
+                + f" ≈ {plan} (about a {_pct(level)} chance of being enough)"
+                + (f", held to one year's use ({ceiling})" if capped else "")
+                + f". Minus {_fmt(held)} in stock or on order = {suggested}."
+            ),
         )
 
     chance = n / months
@@ -319,7 +350,6 @@ def suggest(
         typical = classification.mean_size or 0.0
         raw = k * typical
         plan = math.ceil(raw - _EPS)
-        ceiling = math.floor(monthly_use * COVER_CEILING_MONTHS + _EPS)
         capped = plan > ceiling
         target = ceiling if capped else plan
         suggested = max(0, math.floor(target - held + _EPS))
