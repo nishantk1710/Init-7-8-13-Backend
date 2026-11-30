@@ -71,6 +71,10 @@ LOCK_NAME = "spares_ai_i7_pipeline"
 #: so it is also what an operator reads.
 STAGES: tuple[str, ...] = (
     "staging",
+    # Material Category / Subcategory classification, rebuilt from the freshly staged descriptions. Only new, changed
+    # or old-classifier materials are written. It never fails the pipeline (a problem is written to its own run row)
+    # and nothing reads it unless the OAR category gate is switched on, which it is not by default.
+    "classification",
     "features",
     "forecasting",
     "inventory",
@@ -160,7 +164,7 @@ def _abandon_stale(session: Session, *, lock_held: bool) -> int:
 
 
 def _stage_callables() -> dict[str, Callable[[], object]]:
-    """The eight stage entry points, imported lazily.
+    """The nine stage entry points, imported lazily.
 
     Lazy because forecasting pulls in statsmodels and LightGBM: importing this
     module must stay cheap enough for the API process, which imports it to
@@ -170,6 +174,7 @@ def _stage_callables() -> dict[str, Callable[[], object]]:
     from app.initiatives.i7.features.builder import build_features
     from app.initiatives.i7.forecasting.service import run_forecasting
     from app.initiatives.i7.inventory.service import run_inventory_calculations
+    from app.initiatives.i7.material_classification_stage import run_material_classification
     from app.initiatives.i7.oar.service import run_oar_similarity
     from app.initiatives.i7.recommendations.service import generate_recommendations
     from app.initiatives.i7.reverse_conversion.snapshot import run_reverse_conversion
@@ -177,6 +182,7 @@ def _stage_callables() -> dict[str, Callable[[], object]]:
 
     return {
         "staging": stage_extract,
+        "classification": run_material_classification,
         "features": build_features,
         "forecasting": run_forecasting,
         "inventory": run_inventory_calculations,

@@ -50,7 +50,7 @@ from app.models.i7_inventory import InventoryCalculation
 from app.models.i7_oar import OarNeighbour, OarTargetResult
 from app.models.i7_recommendation import Recommendation
 
-PHASES = ("staging", "features", "forecasting", "inventory", "oar", "reverse_conversion", "recommendations", "stockout_risk")
+PHASES = ("staging", "classification", "features", "forecasting", "inventory", "oar", "reverse_conversion", "recommendations", "stockout_risk")
 
 
 # --- terminal tables --------------------------------------------------------
@@ -218,6 +218,31 @@ def run_phases(skip: set[str], force: bool) -> dict:
         if result.error:
             print(f"\n  ERROR: {result.error}")
             return results
+
+    if "classification" not in skip:
+        heading("PHASE 2b - MATERIAL CLASSIFICATION")
+        from app.initiatives.i7.material_classification_stage import run_material_classification
+
+        result = run_material_classification()
+        results["classification"] = result
+        table(
+            ["metric", "value"],
+            [
+                ("run_id", result.run_id),
+                ("run status", result.run_status),
+                ("materials", result.materials),
+                ("(re)classified", result.classified),
+                ("unchanged", result.unchanged),
+                ("removed", result.removed),
+                ("HIGH", result.high),
+                ("MEDIUM", result.medium),
+                ("LOW", result.low),
+                ("classifier errors", result.errors),
+            ],
+        )
+        if result.error:
+            # never fatal: the classification feeds nothing while the OAR category gate is off
+            print(f"\n  WARNING (the pipeline carries on): {result.error}")
 
     if "features" not in skip:
         heading("PHASE 3 - FEATURE STORE")
