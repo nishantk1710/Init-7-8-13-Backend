@@ -68,6 +68,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
 from enum import Enum
+from typing import Any
 
 from app.core.config import Settings, get_settings
 from app.initiatives.i13.models import WatchMetric
@@ -86,6 +87,13 @@ class NoSuggestionReason(str, Enum):
     NO_CONSUMPTION_RATE = "NO_CONSUMPTION_RATE"
     """History exists but the average monthly consumption is zero or unknown,
     so there is no rate to divide a cover target by."""
+
+    PATTERN_GUIDE = "PATTERN_GUIDE"
+    """Demand pattern on, Lumpy: the number is a guide for engineering review,
+    so nothing is recorded as suggested and no override or saving follows."""
+
+    NEEDS_WINDOW = "NEEDS_WINDOW"
+    """Demand pattern on, Intermittent / Lumpy: no consumption window to size for yet."""
 
 
 @dataclass(frozen=True)
@@ -164,6 +172,16 @@ class QuantitySuggestion:
     projected_cover_if_suggested: Decimal | None
     projected_cover_if_requested: Decimal | None
 
+    pattern: Any = None
+    """With I13_QTY_PATTERN_ENABLED: the ``demand_pattern.PatternResult`` this
+    was sized from. Its reason is the sentence of record, and against a Lumpy
+    guide or no pattern at all no reason is asked."""
+
+    @property
+    def reason_required(self) -> bool:
+        """Whether keeping a different quantity needs a reason."""
+        return True if self.pattern is None else self.pattern.reason_required
+
     @property
     def available(self) -> bool:
         """Whether a suggestion could be made at all.
@@ -182,7 +200,7 @@ class QuantitySuggestion:
         manufacture a compliance finding out of a data gap -- the requester
         cannot override advice that was never given.
         """
-        if self.suggested_quantity is None:
+        if self.suggested_quantity is None or not self.reason_required:
             return False
         return self.requested_quantity > self.suggested_quantity
 
@@ -195,6 +213,8 @@ class QuantitySuggestion:
     @property
     def reason(self) -> str:
         """The sentence of record. Deterministic, and the one that gets stored."""
+        if self.pattern is not None:
+            return self.pattern.reason
         ceiling = plain(self.config.cover_ceiling_months)
 
         if self.no_suggestion_reason is NoSuggestionReason.INSUFFICIENT_HISTORY:
@@ -340,3 +360,67 @@ def suggest(
             available + requested_quantity, rate
         ),
     )
+
+
+def suggest_by_pattern(
+    metric: WatchMetric,
+    requested_quantity: Decimal,
+    history,
+    *,
+    window_start=None,
+    window_end=None,
+    level: float,
+    config: QuantitySuggestionConfig | None = None,
+    cap_at_requested: bool = True,
+) -> QuantitySuggestion:
+    """The suggestion sized by the material's demand pattern
+    (``demand_pattern.suggest``), in the shape the conversation records.
+
+    A Lumpy guide and "no pattern" carry no suggested quantity: nothing is
+    recorded as suggested, so no override exception or saving can follow.
+    Capped at what was asked for, as :func:`suggest` caps."""
+    from app.initiatives.i13 import demand_pattern
+
+    config = config or build_quantity_config()
+    result = demand_pattern.suggest(
+        history.series,
+        stock_on_hand=metric.stock_on_hand,
+        open_po_quantity=metric.open_po_quantity,
+        window_start=demand_pattern.parse_date(window_start),
+        window_end=demand_pattern.parse_date(window_end),
+        level=level,
+    )
+    no_reason: NoSuggestionReason | None = None
+    suggested: Decimal | None = None
+    if result.method == demand_pattern.NONE:
+        no_reason = NoSuggestionReason.INSUFFICIENT_HISTORY
+    elif result.needs_window:
+        no_reason = NoSuggestionReason.NEEDS_WINDOW
+    elif result.advisory:
+        no_reason = NoSuggestionReason.PATTERN_GUIDE
+    else:
+        suggested = Decimal(result.suggested or 0)
+        if cap_at_requested:
+            suggested = min(suggested, requested_quantity)
+
+    rate = Decimal(str(round(result.monthly_use, 6)))
+    stock_on_hand = metric.stock_on_hand
+    open_po_quantity = metric.open_po_quantity or ZERO
+    available = (stock_on_hand or ZERO) + open_po_quantity
+    return QuantitySuggestion(
+        material=metric.material,
+        plant=metric.plant,
+        requested_quantity=requested_quantity,
+        suggested_quantity=suggested,
+        no_suggestion_reason=no_reason,
+        stock_on_hand=stock_on_hand,
+        open_po_quantity=open_po_quantity,
+        average_monthly_consumption=rate,
+        months_of_cover=metric.months_of_cover,
+        consumption_count=metric.consumption_count_12m,
+        config=config,
+        projected_cover_if_suggested=None if suggested is None else _months_of_cover(available + suggested, rate),
+        projected_cover_if_requested=_months_of_cover(available + requested_quantity, rate),
+        pattern=result,
+    )
+

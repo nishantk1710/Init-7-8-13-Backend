@@ -81,6 +81,8 @@ import numpy as np
 from app.initiatives.i7.oar import text_match, text_similarity
 from app.initiatives.i7.oar.business_similarity import BUSINESS_CATEGORICAL_FEATURES, log_price
 from app.initiatives.i7.oar.eligibility import material_types_conflict
+from app.shared.material_classification import gate as category_gate
+from app.shared.material_classification.gate import GateConfig
 from app.initiatives.i7.oar.identity import DescriptionProfile, EMPTY_PROFILE, IdentityConfig
 from app.initiatives.i7.oar.structured_similarity import CATEGORICAL_FEATURES
 from app.initiatives.i7.oar.types import CandidateAttributes, EligibilityRejection
@@ -281,6 +283,10 @@ class DonorPartition:
     texts: list[str | None] = field(default_factory=list)
     """Each donor's description after ``text_match.normalise_for_match``, for the fuzzy half of the text score."""
 
+    gate_codes: dict[str, np.ndarray] = field(default_factory=dict)
+    """Category-gate facts per donor, integer-coded (``gate.encode``): ``category`` and, per hard axis,
+    ``family:<axis>`` and ``specific:<axis>``. Empty unless the category gate is on."""
+
     def __len__(self) -> int:
         return len(self.donors)
 
@@ -294,6 +300,8 @@ class TargetEncoding:
     """The target description after ``text_match.normalise_for_match``."""
     profile: DescriptionProfile = EMPTY_PROFILE
     """The target description's identity profile (part numbers, component types, specific words)."""
+    gate: dict[str, int] = field(default_factory=dict)
+    """The target's category-gate facts, coded against the donors' vocabularies. Empty unless the gate is on."""
 
 
 @dataclass(frozen=True)
@@ -318,6 +326,11 @@ class Shortlist:
     identity_insufficient: int | None = None
     """Eligible donors the identity stage refuses, over the whole partition. ``None`` when scoring was
     exhaustive: the exact verdicts are counted instead."""
+    gate_category: int = 0
+    gate_axis: int = 0
+    """Eligible donors (not self, not a material-type conflict) the category gate rejects: a different reliable
+    category, or a conflicting value on a hard axis. They are removed before any channel runs, so they cannot take a
+    shortlist slot. Zero when the gate is off."""
 
 
 def _unit(vector: np.ndarray) -> tuple[np.ndarray, bool]:
@@ -444,6 +457,14 @@ class DonorIdentity:
         return passed, conflict
 
 
+def _differs(target_code: int, donor_codes: np.ndarray) -> np.ndarray:
+    """Known on both sides and different -- the vectorised form of the gate's comparison. An UNSEEN target value
+    (known, but no donor has it) differs from every known donor value."""
+    if target_code == UNKNOWN:
+        return np.zeros(len(donor_codes), dtype=bool)
+    return (donor_codes != UNKNOWN) & (donor_codes != target_code)
+
+
 class DonorIndex:
     """Eligible donors partitioned by criticality, with everything Stage A needs.
 
@@ -465,6 +486,7 @@ class DonorIndex:
         identity_text_floor: float | None = None,
         identity: IdentityConfig | None = None,
         text_weights: tuple[float, float] = (1.0, 0.0),
+        category_gate: GateConfig | None = None,
     ) -> None:
         # (embedding, fuzzy): the text dimension is w_e x cosine + w_f x token_set_ratio / 100. (1, 0) is the
         # cosine alone, which is what a caller with no policy gets.
@@ -490,6 +512,9 @@ class DonorIndex:
         self.identity_text_floor = identity_text_floor
         self.embeddings = embeddings
         self.vocabularies = {feature: _Vocabulary() for feature in _ENCODED}
+        # The category gate, only when enabled; ``None`` leaves retrieval exactly as it was.
+        self.gate = category_gate if (category_gate is not None and category_gate.enabled) else None
+        self.gate_vocabularies: dict[str, _Vocabulary] = {}
 
         grouped: dict[str, list[CandidateAttributes]] = {}
         for candidate in population:
@@ -525,6 +550,12 @@ class DonorIndex:
             [_ln_price(d.unit_price) for d in donors],
             dtype=np.float64,
         )
+        gate_codes: dict[str, np.ndarray] = {}
+        if self.gate is not None:
+            facts = [category_gate.encode(d.classification, self.gate.hard_axes) for d in donors]
+            for key in category_gate.encode(None, self.gate.hard_axes):
+                vocabulary = self.gate_vocabularies.setdefault(key, _Vocabulary())
+                gate_codes[key] = np.array([vocabulary.fit(f[key]) for f in facts], dtype=np.int64)
         vectors = None
         has_vector = np.zeros(len(donors), dtype=bool)
         if self.embeddings is not None and donors:
@@ -556,6 +587,7 @@ class DonorIndex:
                 (d.sap_material_number, d.sap_plant_code): i for i, d in enumerate(donors)
             },
             identity=DonorIdentity(donors, self.identity) if self.identity is not None else None,
+            gate_codes=gate_codes,
         )
 
     def partition_for(self, target: CandidateAttributes) -> DonorPartition | None:
@@ -569,6 +601,11 @@ class DonorIndex:
         if raw is not None:
             unit, ok = _unit(raw)
             vector = unit if ok else None
+        gate: dict[str, int] = {}
+        if self.gate is not None:
+            for key, value in category_gate.encode(target.classification, self.gate.hard_axes).items():
+                vocabulary = self.gate_vocabularies.get(key)
+                gate[key] = UNKNOWN if value is None else (vocabulary.lookup(value) if vocabulary else UNSEEN)
         return TargetEncoding(
             codes={f: self.vocabularies[f].lookup(getattr(target, f) or None) for f in _ENCODED},
             price=_ln_price(target.unit_price),
@@ -579,6 +616,7 @@ class DonorIndex:
                 if self.identity is not None
                 else EMPTY_PROFILE
             ),
+            gate=gate,
         )
 
     # --- the pre-score --------------------------------------------------------
@@ -741,6 +779,32 @@ class DonorIndex:
             for channel in (fused, struct_business, text):
                 channel[conflicting] = np.nan
 
+        # The category / subcategory-axis gate: applied to the same donors the exact path applies it to (eligible:
+        # not self, not a material-type conflict), and removed here -- before any channel runs -- so a rejected
+        # donor can neither be scored nor take a shortlist slot. Same rule as ``gate.decide``, in numpy.
+        gate_category = gate_axis = 0
+        gated = np.zeros(len(partition), dtype=bool)
+        if self.gate is not None and target.gate:
+            already_out = conflicting.copy()
+            if self_index is not None:
+                already_out[self_index] = True
+            category_blocked = _differs(target.gate["category"], partition.gate_codes["category"])
+            axis_blocked = np.zeros(len(partition), dtype=bool)
+            for axis_id in sorted(self.gate.hard_axes):
+                for kind in ("family", "specific"):
+                    key = f"{kind}:{axis_id}"
+                    if key in partition.gate_codes and key in target.gate:
+                        axis_blocked |= _differs(target.gate[key], partition.gate_codes[key])
+            axis_blocked &= ~category_blocked  # a category mismatch is counted as that, once
+            category_blocked &= ~already_out
+            axis_blocked &= ~already_out
+            gate_category, gate_axis = int(category_blocked.sum()), int(axis_blocked.sum())
+            gated = category_blocked | axis_blocked
+            if gated.any():
+                evidence = evidence | gated
+                for channel in (fused, struct_business, text):
+                    channel[gated] = np.nan
+
         if self_index is not None:
             # The target's own record is SELF: rejected by eligibility, so it is
             # neither low-evidence nor allowed to take a shortlist slot.
@@ -772,7 +836,7 @@ class DonorIndex:
             indices = np.unique(np.concatenate(picked)).astype(np.int64)
             exhaustive = False
 
-            not_candidates = conflicting.copy()
+            not_candidates = conflicting | gated
             if self_index is not None:
                 not_candidates[self_index] = True
             identity_conflicts = int((scores["identity_conflict"] & ~not_candidates).sum())
@@ -782,7 +846,7 @@ class DonorIndex:
 
         if self_index is not None:
             indices = indices[indices != self_index]
-        indices = indices[~conflicting[indices]]
+        indices = indices[~conflicting[indices] & ~gated[indices]]
         return Shortlist(
             indices=indices,
             low_evidence=low_evidence,
@@ -793,6 +857,8 @@ class DonorIndex:
             fused_pool=fused_pool,
             identity_conflicts=identity_conflicts,
             identity_insufficient=identity_insufficient,
+            gate_category=gate_category,
+            gate_axis=gate_axis,
         )
 
 

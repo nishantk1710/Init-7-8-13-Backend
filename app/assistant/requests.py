@@ -70,6 +70,7 @@ from app.assistant.session import Origin, SessionError, _assessment_for
 from app.assistant.turns import AnswerError
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
+from app.initiatives.i13 import demand_pattern
 from app.initiatives.i13.config import get_i13_config
 from app.initiatives.i13.quantity import QuantitySuggestion, build_quantity_config, suggest
 from app.initiatives.i8.material_number import normalise
@@ -149,6 +150,26 @@ class PreviewLine:
     also_matched: str | None = None
     price: savings.UnitPrice | None = None
     """I13 only: the unit price a saving is valued at."""
+    pattern: dict[str, Any] | None = None
+    """I13 with I13_QTY_PATTERN_ENABLED: the demand pattern and the months it
+    was told from, so the screen sizes the suggestion as the window changes."""
+
+
+def pattern_result(assessment, window_start: Any, window_end: Any, settings: Settings):
+    """The demand-pattern suggestion for an I13 assessment over a window, or
+    ``None`` when the pattern is off (the assessment then carries no history)."""
+    history = getattr(assessment, "pattern_history", None)
+    if history is None:
+        return None
+    metric = assessment.metric
+    return demand_pattern.suggest(
+        history.series,
+        stock_on_hand=metric.stock_on_hand,
+        open_po_quantity=metric.open_po_quantity,
+        window_start=demand_pattern.parse_date(window_start),
+        window_end=demand_pattern.parse_date(window_end),
+        level=settings.i13_qty_pattern_service_level,
+    )
 
 
 def suggested_window(quantity: Decimal | None, rate: Decimal | None, today: date) -> tuple[date, date, int] | None:
@@ -213,6 +234,27 @@ def preview(
                 PreviewLine(
                     routed.material_id, plant, "i08", routed.reason,
                     facts=facts, unit_exists=assessment.verdict.exists, also_matched=also,
+                )
+            )
+            continue
+
+        result = pattern_result(assessment, None, None, settings)
+        if result is not None:
+            # Smooth / Erratic carry their number now; Intermittent / Lumpy are
+            # sized once the requester enters the window, on the screen, from
+            # the months sent here -- and again by submit.
+            history = assessment.pattern_history
+            lines.append(
+                PreviewLine(
+                    routed.material_id, plant, "i13", routed.reason, facts=facts, also_matched=also,
+                    suggestion=Suggested(
+                        quantity=None if result.needs_window or result.suggested is None else Decimal(result.suggested),
+                        reason=result.reason,
+                    ),
+                    price=savings.unit_price(db, routed.material_id, plant),
+                    pattern=demand_pattern.as_payload(
+                        history.series, history.last_month, settings.i13_qty_pattern_service_level
+                    ),
                 )
             )
             continue
@@ -298,7 +340,8 @@ class _Prepared:
     required: Decimal | None = None
     """I13 with a required quantity: checked, and a saving will be recorded."""
     offered: Decimal | None = None
-    """The suggestion as the screen showed it (uncapped), fresh."""
+    """The suggestion as the screen showed it (uncapped), fresh -- what a saving
+    is measured from. ``None`` against a Lumpy guide: nothing is counted."""
 
 
 def _decimal(value: str | None, what: str, line_no: int, *, positive: bool = False) -> Decimal:
@@ -311,13 +354,16 @@ def _decimal(value: str | None, what: str, line_no: int, *, positive: bool = Fal
     return number
 
 
-def _check_choice(line: LineAnswers, offered: Decimal | None, line_no: int) -> Decimal | None:
+def _check_choice(
+    line: LineAnswers, offered: Decimal | None, line_no: int, *, reason_below: bool = True
+) -> Decimal | None:
     """The required quantity, once the lock agrees with it. ``None``: the
     screen sent no required quantity, so there is nothing to measure from.
 
     "Use suggested" locks the suggestion the screen showed; "Use mine" locks
     the required quantity. Keeping one's own number below the suggestion needs
-    a reason, as keeping it above does (the conversation asks that one)."""
+    a reason, as keeping it above does (the conversation asks that one) --
+    except against a Lumpy guide (``reason_below`` False)."""
     if line.required_quantity is None or str(line.required_quantity).strip() == "":
         if line.quantity_choice is not None:
             raise RequestError(f"{line.material_id}: enter the quantity you need.", line=line_no)
@@ -346,7 +392,7 @@ def _check_choice(line: LineAnswers, offered: Decimal | None, line_no: int) -> D
         raise RequestError(
             f"{line.material_id}: the quantity {final} is not the {required} you entered.", line=line_no
         )
-    elif offered is not None and required < offered:
+    elif reason_below and offered is not None and required < offered:
         if not (line.reason_category and (line.free_text or "").strip()):
             raise RequestError(
                 f"A reason is needed: why {required} rather than the suggested {offered}?", line=line_no
@@ -518,8 +564,18 @@ def create(
             continue
 
         required = offered = None
+        saving_basis: Decimal | None = None
+        reason_below = True
         if routed.flow is Flow.I13:
-            offered = uncapped_suggestion(assessment).suggested_quantity
+            result = pattern_result(assessment, line.window_start, line.window_end, settings)
+            if result is None:
+                offered = uncapped_suggestion(assessment).suggested_quantity
+                saving_basis = offered
+            else:
+                # Sized for the window submitted, as the screen sized it.
+                offered = None if result.suggested is None else Decimal(result.suggested)
+                saving_basis = offered if result.counts_saving else None
+                reason_below = result.reason_required
             # The lock is checked against the suggestion the screen showed --
             # whether that is still the fresh one is the conflict check below.
             seen = offered
@@ -530,7 +586,7 @@ def create(
                     seen = offered
             elif line.check_seen:
                 seen = None
-            required = _check_choice(line, seen, submitted)
+            required = _check_choice(line, seen, submitted, reason_below=reason_below)
             if (
                 required is not None
                 and line.reason_category
@@ -547,7 +603,7 @@ def create(
                     }
                 )
         prepared.append(
-            _Prepared(len(prepared) + 1, submitted, line, routed, assessment, required=required, offered=offered)
+            _Prepared(len(prepared) + 1, submitted, line, routed, assessment, required=required, offered=saving_basis)
         )
 
     if changed:

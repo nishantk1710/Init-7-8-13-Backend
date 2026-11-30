@@ -1116,3 +1116,113 @@ class TestSavingsRoutes:
             "quantityChoice": "suggested", "unitsSaved": "4", "unitPrice": "250.5000",
             "currency": "ZAR", "valueSaved": "1002.00", "priceNote": None,
         }
+
+
+# --- the suggestion sized by demand pattern (27 Nov 2026) --------------------------
+
+from app.initiatives.i13 import demand_pattern as _dp  # noqa: E402
+
+#: Real non-prod histories, Apr 2024 - Mar 2026 (see tests/i13/test_demand_pattern.py).
+_HISTORIES = {
+    "5000021964": [5, 0, 0, 0, 0, 0, 0, 5, 0, 0, 3, 1, 0, 0, 0, 5, 0, 0, 3, 0, 0, 1, 0, 0],  # Intermittent
+    "5000021468": [10, 14, 10, 37, 6, 12, 0, 0, 0, 0, 0, 0, 0, 0, 5, 7, 20, 6, 10, 0, 0, 0, 0, 0],  # Lumpy
+    "5000014848": [0, 0, 0, 0, 0, 0, 30, 0, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0],  # none
+    "5000036928": [15, 4, 17, 5, 1, 7, 13, 12, 17, 12, 8, 9, 10, 12, 11, 14, 7, 13, 5, 9, 10, 9, 7, 5],  # Smooth
+}
+SEAL, ROLLER, FIRST_AID, FILTER = _HISTORIES
+
+
+def _pattern_assessment(material: str):
+    values = _HISTORIES[material]
+    months = [_dp._month_name(2024 * 12 + 3 + i) for i in range(len(values))]
+    history = _dp.PatternHistory(series=tuple(_dp.history_window(zip(months, values), "2026-03", 24)), last_month="2026-03")
+    stock = Decimal("4") if material == FILTER else Decimal("0")
+    return build_i13(
+        material=material,
+        plant=PLANT,
+        metric=watch_metric(material=material, stock_on_hand=stock),
+        cross_plant_stock=(),
+        requested_quantity=None,
+        pattern_history=history,
+    )
+
+
+class TestPatternSuggestion:
+    """With I13_QTY_PATTERN_ENABLED the assessment carries the months, and
+    preview, submit and the conversation size the suggestion from them."""
+
+    @pytest.fixture
+    def pfactory(self, monkeypatch):
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(engine, tables=_TABLES)
+        monkeypatch.setattr(request_service, "route", lambda db, material, plant: _routed(material))
+        monkeypatch.setattr(request_service, "_assessment_for", lambda db, routed, **kw: _pattern_assessment(routed.material_id))
+        monkeypatch.setattr(session_module, "_assessment_for", lambda db, routed, **kw: _pattern_assessment(routed.material_id))
+        monkeypatch.setattr(session_module, "route", lambda db, material, plant: _routed(material))
+        return sessionmaker(bind=engine)
+
+    @pytest.fixture
+    def psettings(self, settings):
+        return settings.model_copy(update={"i13_qty_pattern_enabled": True})
+
+    @staticmethod
+    def line(material, required, choice, quantity=None, *, end="2027-02-27", seen=None, **extra):
+        return request_service.LineAnswers(
+            material_id=material, plant=PLANT, decision="proceed",
+            quantity=quantity if quantity is not None else required,
+            window_start="2026-11-27", window_end=end, purpose="Loader cab",
+            required_quantity=required, quantity_choice=choice,
+            seen_suggested_quantity=seen, check_seen=True, **extra,
+        )
+
+    def test_preview_sends_the_months_and_sizes_only_what_needs_no_window(self, pfactory, psettings) -> None:
+        with pfactory() as db:
+            lines = {
+                line.material_id: line
+                for line in request_service.preview(db, [(SEAL, PLANT), (FILTER, PLANT)], today=TODAY, settings=psettings)
+            }
+        seal, filt = lines[SEAL], lines[FILTER]
+        assert seal.pattern["pattern"] == "INTERMITTENT" and seal.pattern["lastMonth"] == "2026-03"
+        assert len(seal.pattern["series"]) == 24 and seal.suggestion.quantity is None
+        assert filt.pattern["pattern"] == "SMOOTH" and filt.suggestion.quantity == Decimal("108")
+
+    def test_use_n_on_intermittent_is_checked_against_the_window_and_saves(self, pfactory, psettings) -> None:
+        with pfactory() as db:
+            price(db, SEAL, "434.14")
+            request_id = create(db, [self.line(SEAL, "10", "suggested", "7", seen="7")], psettings).request.id
+        with pfactory() as db:
+            record = saving_of(db, request_id, SEAL)
+            assert (record.saving.suggested_quantity, record.saving.units_saved) == (7, 3)
+            assert record.plan.planned_quantity == 7 and record.justification is None
+
+    def test_a_number_from_another_window_is_a_conflict(self, pfactory, psettings) -> None:
+        # The screen showed 7 (3 months); the window submitted is 6 months: 9.
+        with pfactory() as db, pytest.raises(request_service.RequestConflict):
+            create(db, [self.line(SEAL, "10", "suggested", "7", end="2027-05-27", seen="7")], psettings)
+
+    def test_above_an_intermittent_suggestion_still_needs_a_reason(self, pfactory, psettings) -> None:
+        with pfactory() as db, pytest.raises(request_service.RequestError) as error:
+            create(db, [self.line(SEAL, "10", "own", seen="7")], psettings)
+        assert "reason" in str(error.value).lower()
+
+    def test_lumpy_is_a_guide_no_reason_either_way_and_no_saving(self, pfactory, psettings) -> None:
+        with pfactory() as db:
+            price(db, ROLLER, "44.03")
+            above = create(db, [self.line(ROLLER, "60", "own", end="2027-05-27", seen="40")], psettings, key="k1").request.id
+            below = create(db, [self.line(ROLLER, "10", "own", end="2027-05-27", seen="40")], psettings, key="k2").request.id
+            guide = create(db, [self.line(ROLLER, "60", "suggested", "40", end="2027-05-27", seen="40")], psettings, key="k3").request.id
+        with pfactory() as db:
+            for request_id in (above, below, guide):
+                record = saving_of(db, request_id, ROLLER)
+                assert record.justification is None
+                assert record.saving.suggested_quantity is None and record.saving.units_saved is None
+            suggestion = db.execute(select(QuantitySuggestionRecord)).scalars().first()
+            assert suggestion.suggested_quantity is None and "Rough guide" in suggestion.suggestion_reason
+
+    def test_no_pattern_takes_the_requesters_number_without_a_reason(self, pfactory, psettings) -> None:
+        with pfactory() as db:
+            request_id = create(db, [self.line(FIRST_AID, "20", "own", end="2027-05-27")], psettings).request.id
+        with pfactory() as db:
+            record = saving_of(db, request_id, FIRST_AID)
+            assert record.justification is None and record.plan.planned_quantity == 20
+            assert record.saving.units_saved is None

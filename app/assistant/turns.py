@@ -342,6 +342,14 @@ def _record_justification(
     return justification
 
 
+def _planned_window(answers: Mapping[str, dict]) -> tuple[Any, Any] | None:
+    """The plan's consumption window, as typed -- what a pattern suggestion sizes for."""
+    captured = answers.get(script.I13_CAPTURE_PLAN)
+    if not captured:
+        return None
+    return captured.get("window_start"), captured.get("window_end")
+
+
 def _planned_quantity(answers: Mapping[str, dict]) -> Decimal | None:
     captured = answers.get(script.I13_CAPTURE_PLAN)
     if not captured or captured.get("planned_quantity") is None:
@@ -390,7 +398,7 @@ def current_step(
     if flow is Flow.I13:
         planned = _planned_quantity(answers)
         if planned is not None:
-            suggestion = session_module.suggestion_for(assessment, planned)
+            suggestion = session_module.suggestion_for(assessment, planned, _planned_window(answers))
 
     step = next_step(
         flow=flow,

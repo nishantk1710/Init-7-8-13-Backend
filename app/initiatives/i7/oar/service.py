@@ -32,6 +32,7 @@ from app.initiatives.i7.contracts import Criticality
 from app.initiatives.i7.errors import PolicyNotConfiguredError
 from app.initiatives.i7.oar import (
     business_similarity,
+    category_gate as category_gate_module,
     confidence as confidence_module,
     eligibility,
     estimate as estimate_module,
@@ -56,6 +57,7 @@ from app.initiatives.i7.oar.types import (
     CandidateAttributes,
     CombinedScore,
     DimensionScore,
+    EligibilityRejection,
     Neighbour,
     OarConfidence,
     OarEstimate,
@@ -67,6 +69,7 @@ from app.initiatives.i7.oar.types import (
 )
 from app.initiatives.i7.policy import PolicyDocument
 from app.models.i7_oar import OarNeighbour, OarRun, OarTargetResult
+from app.shared.material_classification.gate import GateConfig
 
 logger = logging.getLogger(__name__)
 
@@ -341,8 +344,17 @@ def finalise_target(
             rejection_counts=tuple(sorted(rejections.items())),
             best_similarity=None,
             generated_at=datetime.now(timezone.utc),
-            detail="no candidate satisfied criticality, active-status and "
-            "history hard constraints",
+            detail=(
+                "no candidate satisfied criticality, active-status and history hard constraints"
+                if not any(
+                    reason in rejections
+                    for reason in (
+                        EligibilityRejection.CATEGORY_MISMATCH.value,
+                        EligibilityRejection.SUBCATEGORY_AXIS_MISMATCH.value,
+                    )
+                )
+                else "no candidate satisfied the hard constraints and the component category / subcategory gate"
+            ),
             low_evidence_candidates=0,
             shortlisted_candidates=0,
             retrieval=retrieval,
@@ -462,6 +474,7 @@ def evaluate_target(
     inventory_values: dict[tuple[str, str], dict],
     policy: PolicyDocument,
     excluded: frozenset[tuple[str, str]] = exclusions_module.NO_EXCLUSIONS,
+    category_gate: GateConfig | None = None,
 ) -> OarResult:
     """The full similarity pipeline for one cold-start target, exhaustively.
 
@@ -473,6 +486,10 @@ def evaluate_target(
     eligible, rejections = eligibility.filter_candidates(
         target, candidate_population, policy.similarity.minimum_neighbour_history_months
     )
+    # The category / subcategory-axis gate: after every existing eligibility check, before any scoring. A no-op
+    # unless ``category_gate`` is given and enabled.
+    eligible, gate_rejections = category_gate_module.filter_eligible(target, eligible, category_gate)
+    rejections = {**rejections, **gate_rejections}
 
     scored = [
         scored_entry(
@@ -637,6 +654,7 @@ def run_oar_similarity(
 
     settings = get_settings()
     policy = policy or default_policy()
+    category_gate = GateConfig.from_settings(settings.oar_category_gate_enabled, settings.oar_category_gate_hard_axes)
     provider = provider or BgeEmbeddingProvider(batch_size=settings.i7_oar_embedding_batch_size)
     config = config or RetrievalConfig.from_settings(settings)
     session_factory = get_sessionmaker()
@@ -681,7 +699,7 @@ def run_oar_similarity(
                 OarRun.inventory_run_id == inventory_run_id,
                 OarRun.policy_id == policy.policy_id,
                 OarRun.policy_version == policy.policy_version,
-                OarRun.algorithm_version == algorithm_version_for(policy),
+                OarRun.algorithm_version == algorithm_version_for(policy, category_gate.enabled),
                 OarRun.embedding_model_version == embedding_version,
                 OarRun.retrieval_config == config.describe(),
                 OarRun.status == STATUS_SUCCEEDED,
@@ -711,7 +729,7 @@ def run_oar_similarity(
             inventory_run_id=inventory_run_id,
             policy_id=policy.policy_id,
             policy_version=policy.policy_version,
-            algorithm_version=algorithm_version_for(policy),
+            algorithm_version=algorithm_version_for(policy, category_gate.enabled),
             embedding_model=provider.model_name if provider.is_available else None,
             embedding_model_version=embedding_version,
             structured_weight=Decimal(str(policy.similarity.structural_weight)),
@@ -734,6 +752,18 @@ def run_oar_similarity(
             logger.info("OAR run %d: loading targets and candidates", run_id)
             targets = repository.load_targets(session)
             candidates = repository.load_candidate_population(session)
+            if category_gate.enabled:
+                targets = repository.attach_classifications(session, targets)
+                candidates = repository.attach_classifications(session, candidates)
+                logger.info(
+                    "OAR run %d: category gate ON (hard axes: %s); %d of %d targets and %d of %d candidates classified",
+                    run_id,
+                    ", ".join(sorted(category_gate.hard_axes)) or "none",
+                    sum(1 for t in targets if t.classification is not None),
+                    len(targets),
+                    sum(1 for c in candidates if c.classification is not None),
+                    len(candidates),
+                )
             price_span = repository.price_range(candidates)
             inventory_values = repository.load_inventory_values(session)
             active_exclusions = exclusions_module.load_active(session)
@@ -787,6 +817,7 @@ def run_oar_similarity(
                     excluded=exclusions_module.excluded_for(
                         active_exclusions, target.sap_material_number, target.sap_plant_code
                     ),
+                    category_gate=category_gate,
                 )
                 for target in targets
             )
@@ -802,6 +833,7 @@ def run_oar_similarity(
                 config=config,
                 stats=stats,
                 exclusions=active_exclusions,
+                category_gate=category_gate,
             )
 
         write_batch = max(1, settings.i7_oar_write_batch_size)

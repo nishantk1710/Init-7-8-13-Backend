@@ -1,0 +1,204 @@
+# Material Category and Subcategory classification (I07 OAR, shared)
+
+**Status: built, deterministic, and OFF in OAR by default.** The classifier, its persistence and the pipeline stage
+exist. The OAR gate that uses them is behind `OAR_CATEGORY_GATE_ENABLED` (default `false`). With it off an OAR run is
+exactly what it was: no classification is read, no candidate is filtered, the run key is unchanged.
+
+Nothing here has been validated against a human-reviewed sample, so **no accuracy is claimed**. The taxonomy,
+the lexicon and every subcategory axis are PROPOSALS awaiting business approval (see *Decisions still open*).
+
+Classifier version: `rules1/v0.3-draft` (taxonomy `v0.3-draft`, data fingerprint `0d364dba5de2bd54`).
+
+## What it does
+
+For every material, from its description and MTART, the classifier decides a **component Category** (`bearing`,
+`valve`, `nut`...), a **Subcategory** where the description names one (`Ball Bearing`, `Solenoid Valve`...), and a
+**classification confidence** -- HIGH, MEDIUM or LOW -- that says how far to trust that classification.
+It is rule-based: no model, no fuzzy matching, no LLM. The same text always gives the same answer, and the answer
+carries its evidence.
+
+| Confidence | Means | Category |
+| --- | --- | --- |
+| HIGH | one component head, category reliable, subcategory resolved where the category has one, nothing unrecognised or competing | set |
+| MEDIUM | category clear, subcategory unknown or in conflict, nothing competes with the category | set |
+| LOW | ambiguous, several competing components, an unrecognised content word, a set or kit, no component at all, or not a part | **never set** |
+
+A LOW result has no category -- the classifier does not force one. Where it leans is in `tentative_category`,
+for a reviewer; no rule reads it. **Classification confidence is not `OarConfidence`**, which grades an OAR estimate
+from neighbour count and similarity.
+
+## How a description is classified
+
+`app/shared/material_classification/` -- `normalise.py`, `taxonomy.py`, `lexicon.py`, `item_class.py`, `engine.py`,
+`gate.py`, `store.py`, `version.py`.
+
+1. **Item class** from MTART and the wording (`item_class.py`): ERSA spare component, ZREP repairable, HIBE operating
+   supply, ROH raw/mining consumable, ZUSE used, UNBW scrap/waste/non-stock, FERT product, KMAT configurable, HALB
+   semi-finished, ZMPX unknown custom. MTART is an *attribute*, never the category. ZREP is not assumed to be a whole
+   unit; ROH is not excluded. Classes that are not part names (used, scrap, product, semi-finished, configurable,
+   placeholder) are not classified (LOW); `ClassifierOptions.skip_item_classes` makes that configurable.
+2. **Normalise**: upper-case; garbled characters removed; multi-word synonyms (`O RING`, `FLOOD LIGHT`); synonyms and
+   abbreviations (`ADAPTOR`->`ADAPTER`, `ASSY`->`ASSEMBLY`, `HEX`/`HEXAGONAL`->`HEXAGON`, `BUSH`->`BUSHING`); a table of
+   misspellings actually seen; plurals. `BRG` is deliberately NOT expanded (unconfirmed). Any token containing a digit
+   is a CODE (part number, size, rating, model) and is never read as a word, so `KIT000562` is not KIT.
+3. **Regions**: NAME (the part), APPLICATION (after `FOR`/`F/`: where it is fitted), ACCESSORY (after
+   `WITH`/`C/W`/`W/`), TAIL (after `PN:`). Only the NAME region names the part.
+4. **Components**: taxonomy terms and phrases, longest first. A machine phrase (`FILTER PRESS`, `BATTERY CHARGER`) is
+   context when anything else names a component. A word straight after a dimension (`25MM SHAFT`) is a specification
+   when another component exists. A weak term (`ROLLER` in `BEARING ROLLER`) is a qualifier when another exists.
+5. **Head**: one distinct category is the head. Several categories is AMBIGUOUS (LOW). There is **no general dominance
+   rule** -- an ambiguity is never settled by ranking one noun above another. The one explicit exception: an equipment
+   noun, then a maker/model word, then exactly one other component (`PUMP KSB LCC-R O-RING` is an O-ring).
+6. **Unrecognised words**: a content word that is not in the taxonomy, a qualifier of the head's category, or one of the
+   lexicon's known non-component lists makes the result LOW (before the head: it may be the real noun; after the head:
+   it may change what the part is). A gap in the lexicon therefore costs coverage, never correctness.
+7. **Subcategory**: the head category's axis values are read from the name phrase, longest phrase first. A generic
+   value never conflicts with one of its own kinds; two different values on one axis is a conflict (MEDIUM), not a choice.
+
+## Taxonomy (106 categories, 27 axes) -- PROPOSED
+
+| Family | Categories |
+| --- | --- |
+| Bearings and drive | Bearing (8 sub), Bearing Housing, Adapter Sleeve, Bushing (1 sub), Clutch, Hub, Spring, Shaft, Gear, Gearbox, Coupling, Pulley, Belt (3 sub), Chain, Sprocket, Idler, Roller |
+| Fasteners | Bolt (5 sub), Screw (4 sub), Nut (4 sub), Washer, Stud, Pin, Circlip, Clamp |
+| Sealing | Seal (4 sub), O-Ring, Gasket, Packing, Seal Kit |
+| Fluid handling | Valve (12 sub), Pump (6 sub), Impeller, Casing, Pipe, Tube, Hose (4 sub), Fitting (6 sub), Elbow, Flange, Nipple (2 sub), Nozzle, Strainer, Accumulator, Cylinder, Piston, Actuator, Compressor, Engine, Fan, Cooler |
+| Filtration | Filter (7 sub), Filter Cloth |
+| Wear and structure | Liner, Plate, Wear Plate, Bracket, Cover, Housing, Sleeve, Spacer, Shim, Support, Guard, Frame, Hinge, Handle, Steel Section (5 sub) |
+| Electrical | Cable (3 sub), Harness, Connector, Gland, Circuit Breaker (3 sub), Fuse, Relay, Contactor, Electrical Contact, Switch (6 sub), Motor (1 sub), Transformer, Drive / Inverter, Battery, Charger, Starter, Terminal, Light (7 sub), Socket / Plug, Alternator, Stator, Ferrule, Joystick, Wiper |
+| Instrumentation | Sensor (5 sub), Gauge (3 sub), Transmitter, Flowmeter, Controller, PLC, Card / Module |
+| Tools and consumables | Drill Bit (3 sub), Abrasive Wheel, Tool (4 sub), Reagent / Chemical, Lubricant, Sign / Sticker, Tyre |
+
+Bolt, screw and stud are separate categories; so are seal, O-ring, gasket, packing and seal kit. Whole equipment and
+its components are separate (pump / impeller / casing). Open granularity decisions are listed below.
+
+### Subcategory axes
+
+An axis is a mutually exclusive attribute of one category. `enforcement` is what the taxonomy PROPOSES; none is
+approved. Light's *form* and *technology* are separate axes on purpose: LED and floodlight are never rivals.
+
+| Axis | Label | Proposed enforcement | Values |
+| --- | --- | --- | --- |
+| `bearing.element` | Bearing element | **hard** | ball, roller, cylindrical_roller (a kind of roller), tapered_roller (a kind of roller), spherical_roller (a kind of roller), needle, thrust, plain |
+| `valve.type` | Valve type | **hard** | ball, butterfly, check, gate, knife_gate, globe, pinch, relief, directional, float, dart |
+| `valve.actuation` | Valve actuation | **soft** | solenoid, pneumatic, manual |
+| `nut.shape` | Nut shape | **hard** | hexagon, square, wing |
+| `nut.locking` | Nut locking | **soft** | lock |
+| `screw.head` | Screw head type | **hard** | hexagon, socket, countersunk, headless |
+| `bolt.type` | Bolt type | **soft** | hexagon, anchor, eye, tee, countersunk |
+| `filter.medium` | Filter medium | **hard** | air, oil, fuel, hydraulic, water |
+| `filter.form` | Filter form | **soft** | element, cartridge, spin_on, breather |
+| `seal.type` | Seal type | **soft** | oil, mechanical, lip, dust |
+| `pump.type` | Pump type | **hard** | slurry, hydraulic, dosing, gear, submersible, vacuum |
+| `hose.application` | Hose application | **soft** | hydraulic, air, suction, water |
+| `nipple.type` | Nipple type | **hard** | grease, pipe |
+| `fitting.type` | Fitting type | **soft** | adapter, reducer, tee, union, lateral, stub_end |
+| `breaker.type` | Circuit breaker type | **hard** | miniature, moulded_case, earth_leakage |
+| `switch.function` | Switch function | **hard** | pressure, limit, level, float, isolator, pushbutton |
+| `sensor.measurand` | Sensor measurand | **hard** | proximity, pressure, temperature, level, speed |
+| `belt.profile` | Belt profile | **hard** | v_belt, timing, conveyor |
+| `light.form` | Lamp form | **hard** | flood, panel, strip, bulkhead, highbay |
+| `light.technology` | Lamp technology | **soft** | led, fluorescent, incandescent |
+| `drill_bit.type` | Drill bit type | **hard** | twist, masonry, rock |
+| `gauge.type` | Gauge type | **soft** | pressure, temperature, level |
+| `tool.type` | Tool type | **soft** | wrench, hammer, plier, chisel, punch |
+| `steel_section.shape` | Section shape | **hard** | angle, flat, round, channel, beam |
+| `motor.type` | Motor type | **soft** | geared |
+| `bushing.type` | Bushing type | **soft** | taper_lock |
+| `cable.use` | Cable use | **soft** | welding, control, power |
+
+## Persistence and the pipeline
+
+* Table `material_classification` (one row per SAP material number; model `app/models/material_classification.py`,
+  migration `e1b7a3c94d20`) and `material_classification_run`. Each row stores category, subcategory, axes,
+  confidence, reason, evidence, normalised description, `classifier_version`, a `description_hash`, `classified_at`
+  and `review_status` (reserved; nothing writes anything but `UNREVIEWED` yet).
+* **The migration has been written but NOT run.** Migrations are not run by CI or deploy; they run from `startup.sh`
+  when `RUN_MIGRATIONS_ON_STARTUP=true`.
+* Pipeline stage **`classification`**, second, right after `staging` (`app/initiatives/i7/material_classification_stage.py`).
+  `store.sync` writes only new materials, materials whose description or MTART hash changed, and rows from an older
+  classifier version, and removes rows for materials that no longer exist. A second run changes nothing.
+* The stage **never fails the pipeline** (the reverse-conversion convention): a problem is written to its run row and
+  logged. A classifier that raises on one material stores that material as LOW / `CLASSIFIER_ERROR`, never a guess.
+* A consumer ignores a row whose version is not the current one or whose hash no longer matches the material's
+  current description, so a stale classification can never gate anything.
+* Reusable outside OAR: `classify_material(...)`, `store.sync`, `store.load_refs`; I08/I13 can read the same table.
+
+## OAR integration
+
+Unchanged and still first: self, criticality, MTART, active status, consumption history. Only then, if
+`OAR_CATEGORY_GATE_ENABLED` is on, and before any scoring:
+
+* **Category**: both classifications reliable (HIGH or MEDIUM) and different -> `CATEGORY_MISMATCH`.
+* **Subcategory axis**: same category, both HIGH, both carry a value on the same axis, the axis is configured hard
+  (`OAR_CATEGORY_GATE_HARD_AXES`, default = every proposed hard axis), and the values genuinely conflict ->
+  `SUBCATEGORY_AXIS_MISMATCH`. Unknown value, soft axis, unapproved axis: never.
+* **LOW or missing classification: never blocks.**
+
+One pure rule (`gate.decide`) serves both retrieval paths. The exact path applies it in `oar/category_gate.py` after
+`filter_candidates`; the vectorised path integer-codes the same facts onto each donor partition (`retrieval.py`) and
+removes gated donors BEFORE the shortlist channels run, so a rejected donor cannot consume a slot. The two report the
+same rejection counts and select the same neighbours (`tests/i7/test_oar_category_gate.py`, with mutation checks).
+Similarity scoring, ranking and the ROP / Max estimate are unchanged. With the gate on the run key gets the suffix
+`+cat-gate`, so a gated run is never reused as an ungated one.
+
+The older `oar/identity.py` vocabulary (22 types) is **left as it is**, as a pair-level backstop. Both only ever reject,
+so the stricter wins; `tests/i7/test_oar_identity_taxonomy_consistency.py` pins that they never contradict (if identity
+says two types conflict, the taxonomy never puts them in one category) and lists where the taxonomy is stricter
+(bolt/screw/stud, seal/gasket/O-ring). Whether to retire or derive the identity vocabulary from the taxonomy is a
+decision for after approval.
+
+## Shadow mode -- see the effect before turning anything on
+
+`python -m scripts.oar_category_shadow [--csv blocked.csv]` (needs the database; read-only). It runs the same targets
+through the engine twice in memory -- gate off, gate on -- and reports classification coverage, pairs retained and
+rejected (by category and by axis), targets that would lose every eligible candidate or the neighbours an estimate
+needs, recommendations that would differ, and a sample of the rejected pairs with both descriptions. It writes nothing.
+The stored recommendations are unaffected whether or not it is run. **It reports effects, not correctness**: a
+reviewer must read the rejected pairs for the *correct* matches the gate removed as well as the wrong ones.
+
+## Enabling and rolling back
+
+1. Run the migration (`alembic upgrade head`, normally via `RUN_MIGRATIONS_ON_STARTUP=true`).
+2. Run the pipeline (or `python -m scripts.run_full_pipeline`) so the `classification` stage fills the table.
+3. Run `scripts/oar_category_shadow.py`; have the sampled pairs reviewed.
+4. Get the decisions below approved; set `OAR_CATEGORY_GATE_HARD_AXES` to the approved axes.
+5. Set `OAR_CATEGORY_GATE_ENABLED=true`. **Roll back by setting it to `false`** -- nothing else changes.
+
+## Maintaining the taxonomy
+
+Edit `taxonomy.py` / `lexicon.py` (data), bump `TAXONOMY_VERSION`, update `EXPECTED_FINGERPRINT` in
+`tests/test_material_classification.py` (a test fails if you forget). The next pipeline run reclassifies every row from the old
+version. Words the classifier could not place are the review queue:
+
+```sql
+SELECT unresolved_words, COUNT(*) AS materials FROM material_classification
+ WHERE confidence = 'LOW' AND unresolved_words IS NOT NULL GROUP BY unresolved_words ORDER BY materials DESC;
+```
+
+Add a word only after the taxonomy owner has said what it is (component, modifier, maker, specification); never on
+frequency alone.
+
+## Decisions still open (business approval required)
+
+1. **HIBE, UNBW, ZUSE, FERT, HALB, ROH in OAR.** The evidence says UNBW/ZUSE/FERT/HALB/ROH produce no estimate and have no
+   donor today, and HIBE produces almost none. The classifier skips the non-part classes by default; whether to
+   *exclude* any of them from OAR scope is a scope change that belongs in `app/initiatives/i7/policy/oar.py`, not here.
+   ZREP overlap with I08.
+2. **Category granularity**: bolt+screw as one headed-fastener category; the fittings split; gauge/thermometer/flowmeter;
+   the tool split; the cable family; bearing housing / adapter sleeve.
+3. **Low-confidence handling**: the gate lets LOW through (Option 3). Alternatives: no estimate for LOW targets, or flag
+   them as lower confidence.
+4. **Every subcategory axis**: which are hard, soft or ignored. All are `proposed`.
+5. **Owner and reviewers** of the taxonomy, how disagreements are settled, and the process for new descriptions.
+6. Whether to retire or derive the `identity.py` vocabulary from the taxonomy.
+
+## Limitations
+
+* **Coverage is deliberately limited.** On a replay of 53 real production pairs, 57 of 106 descriptions were LOW
+  (an unrecognised word, a set, an ambiguity). A LOW material is not gated, so the wrong matches among them remain until
+  the lexicon grows through review.
+* Truncated descriptions (exactly 40 characters) can lose the noun. A word that was cut makes the result LOW.
+* No SAP long text or manufacturer part number exists in production to complete a description.
+* The rules were tuned against descriptions from plants 1300 and 1500 but never measured against verified answers.
+* Tested on SQLite for the persistence logic and on the in-memory engine; the MSSQL migration has not been run.

@@ -1118,6 +1118,17 @@ class Settings(BaseSettings):
     # exhaustively -- retrieval would save nothing there.
     i7_oar_exhaustive_below: int = 200
 
+    # The OAR Category / Subcategory gate (docs/i07_material_classification.md). OFF by default: with it off the OAR
+    # run is exactly what it was -- no classification is read, no candidate is filtered, and the run key is unchanged.
+    # On, a candidate whose reliable (HIGH or MEDIUM) category differs from the target's is rejected after the
+    # existing eligibility checks and before similarity scoring, and so is one whose HIGH subcategory value on an
+    # approved exclusive axis conflicts. LOW classifications never block. Turn it on only after the shadow report
+    # (scripts/oar_category_shadow.py) has been reviewed and the business decisions in the doc are approved.
+    oar_category_gate_enabled: bool = False
+    # Comma-separated axis ids that may reject (e.g. "bearing.element,valve.type"). Blank = every axis the taxonomy
+    # proposes as hard -- none of which is business-approved yet, so name the approved ones here when enabling.
+    oar_category_gate_hard_axes: str = ""
+
     # Targets pre-scored together (one matrix product per batch). Bounds the
     # batch x donors similarity block held at once.
     i7_oar_target_batch_size: int = 256
@@ -1442,6 +1453,18 @@ class Settings(BaseSettings):
     i13_quantity_cover_ceiling_months: Decimal = Decimal("12.0")
     i13_quantity_lookback_months: int = 12
     i13_quantity_min_history_consumptions: int = 3
+
+    # The OAR suggestion sized by demand pattern (27-Nov-2026), read by
+    # app/initiatives/i13/demand_pattern.py. Off: today's rule, unchanged. On:
+    # Smooth/Erratic keep today's rule, Intermittent is sized by issue months in
+    # the consumption window, Lumpy gets a guide (no reason, no saving), and a
+    # part with under 5 issue months gets no suggestion (and no reason asked).
+    # LAST_MONTH is the last full month of usage; blank = the month before the
+    # snapshot's reference date. Non-prod's extract ends in 2026-03.
+    i13_qty_pattern_enabled: bool = False
+    i13_qty_pattern_history_months: int = 24
+    i13_qty_pattern_service_level: float = 0.9
+    i13_qty_pattern_last_month: str | None = None
 
     # --- WS7: the shared reservation-time assistant ------------------------
     #
