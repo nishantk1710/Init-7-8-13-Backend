@@ -451,6 +451,14 @@ def get_register(
     ),
     material: str | None = Query(None),
     repair_status: str | None = Query(None, alias="status"),
+    line_type: str | None = Query(
+        None,
+        alias="lineType",
+        description=(
+            "REPAIR or NEW_PURCHASE. Only meaningful while the unified "
+            "register is on; with it off every line is a repair."
+        ),
+    ),
     overdue_only: bool = Query(False, alias="overdueOnly"),
     overdue_status: str | None = Query(
         None,
@@ -575,6 +583,18 @@ def get_register(
     facets = register_facets(
         lines, cfg, lambda row: _criticality_of(row, lookup), requests=requests
     )
+
+    if line_type:
+        wanted_type = line_type.strip().upper()
+        if wanted_type not in LINE_TYPES:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"lineType must be one of {', '.join(LINE_TYPES)} -- not {line_type!r}",
+            )
+        lines = tuple(line for line in lines if line.line_type == wanted_type)
+        # A repair PR with no PO is a repair, so asking for new purchases
+        # empties the PR rows rather than filtering them one by one.
+        requests = requests if wanted_type == REPAIR else ()
 
     if plant:
         lines = tuple(line for line in lines if line.plant == plant)
