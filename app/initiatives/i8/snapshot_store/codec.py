@@ -85,7 +85,14 @@ from typing import Any
 # payload would construct -- the field defaults -- but would go on serving
 # received lines as out for repair, and reversed dispatches as at the vendor,
 # until the next rebuild.
-CODEC_VERSION = 8
+# 9 since 1-Dec-2026: the Snapshot gained purchase_lines (the new-purchase PO
+# lines of the unified register) and RepairLine gained line_type. A version-8
+# payload constructs -- both default -- and that is precisely the problem: the
+# register would serve repairs only, with every row typed REPAIR, until the
+# source data next changed. Seen on the first local run of the branch, where
+# turning I8_UNIFIED_REGISTER_ENABLED on changed nothing because the stored
+# snapshot was still being served.
+CODEC_VERSION = 9
 _ALLOWED = "app.initiatives.i8."
 
 

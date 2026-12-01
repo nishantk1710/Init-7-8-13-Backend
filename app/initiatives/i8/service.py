@@ -555,6 +555,17 @@ def build_snapshot(
                     db, cfg, today=reference_date, candidates=candidates,
                     sources=sources, line_type=NEW_PURCHASE,
                 )
+            # Said out loud, every build, because "the switch is on but the
+            # register looks the same" has three causes that look identical
+            # from the screen -- the setting not reaching the process, a stored
+            # snapshot being served instead of a fresh one, and the build
+            # genuinely finding nothing. This line tells them apart.
+            logger.info(
+                "I08 unified register: %s -- %d repair lines, %d new-purchase lines",
+                "ON" if cfg.unified_register_enabled else "OFF",
+                len(lines),
+                len(purchase_lines),
+            )
             # The repair orders' lines, read once: they name the open repair
             # PRs, and they tell a repair PR from a new-buy one.
             reservation_lines = fetch_repair_order_lines(db, cfg, sources=sources)
