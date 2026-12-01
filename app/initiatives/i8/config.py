@@ -106,6 +106,41 @@ class I8Settings(BaseSettings):
     # and the direct purchases the Justifications screen matches reasons to.
     new_purchase_item_category: str = "0"
 
+    # --- Repair vs new purchase, at the REQUISITION (1-Dec-2026) ---------
+    #
+    # SAP team's answer, 30-Nov-2026, to "whether demand arrives as a
+    # reservation, a direct PR or a direct PO, how do we tell a repairable
+    # apart, and then repair from new purchase": RESB cannot identify a
+    # repairable, direct POs are not created, so filter the 80-series material
+    # on EBAN and let the PR's document type decide.
+    #
+    # Verified on the 24-Nov-2026 production export before this was written.
+    # PR document type against the PSTYP=3 repair gate SAP confirmed 15-Oct,
+    # over 14,863 in-scope 80-series PO lines:
+    #
+    #     pstyp 3  <- ZMNP  5,852      pstyp 0  <- NB    4,825
+    #     pstyp 3  <- NB        0      pstyp 0  <- ZMNP      0
+    #     pstyp 3  <- ZMPR      0      pstyp 0  <- ZMPR    228
+    #
+    # Zero crossovers: on an 80-series material ZMNP and item category 3
+    # select exactly the same lines. The reservation agrees independently --
+    # 6,340 of 6,343 ZMNP PRs carry an RSNUM, and none of the 6,724 others.
+    #
+    # This does not replace repair_item_category, it reaches further back.
+    # PSTYP exists only once a PO has been raised: EBAN.PSTYP is empty on all
+    # 13,067 in-scope 80-series PR rows and is not in SAP's projection, so it
+    # cannot tell a repair request from a purchase request. BSART can, which
+    # is what lets the register hold a repair that has no PO yet. Item
+    # category still gates the PO leg of every row.
+    #
+    # An earlier note here said ZMNP also covers service and standard lines.
+    # That was measured WITHOUT the material filter: a service line carries no
+    # material number at all and falls out the moment 80-series is required.
+    repair_pr_doc_type: str = "ZMNP"
+    """EBAN.BSART of a request to send a unit out for repair. Every other
+    document type on an 80-series PR is a new purchase (NB 6,446, ZMPR 278 on
+    the 24-Nov-2026 export) -- ZMPR counts as a new purchase, ruled 1-Dec."""
+
     # --- Movement conventions (W5.2 lifecycle) ---------------------------
     #
     # Standard SAP movement types rather than VZI conventions, so these are far
@@ -191,6 +226,22 @@ class I8Settings(BaseSettings):
     (27-Oct-2026). On by default since 3-Nov-2026, when the complete flow became
     permanent: nonprod already served them, and production should not depend
     on somebody remembering to set it."""
+
+    unified_register_enabled: bool = False
+    """Build the register from EBAN -- every in-scope 80-series requisition
+    line, repair and new purchase, open and received -- instead of from the
+    open repair PO lines alone.
+
+    **Off by default, deliberately.** The register this replaces passed UAT and
+    its count reconciles with SAP's own open-PO list; turning this on takes it
+    from 52 rows to 7,889 (24-Nov-2026 production export), which reads as a
+    regression to anyone who has been reconciling the two. It goes on in
+    nonprod first, and production is one `.env` line behind it either way --
+    the same shape as the retired I8_COMPLETE_FLOW_ENABLED.
+
+    With it off, every count on every I08 screen is byte-identical to the
+    register before this branch; ``tests/test_i8_register_unified.py`` holds
+    that promise."""
 
     # --- Stock by condition (27-Oct-2026) ---------------------------------
     #

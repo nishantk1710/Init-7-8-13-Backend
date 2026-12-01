@@ -674,3 +674,52 @@ class TestNothingIsHardCoded:
         # I08 drifting back to its own shorter spelling of Black Mountain.
         assert cfg.plant_name_map == {"1300": "Black Mountain Mining", "1500": "Gamsberg"}
         assert "3000" not in cfg.plant_name_map
+
+
+class TestRepairVersusNewPurchaseAtTheRequisition:
+    """The 30-Nov-2026 SAP ruling: on an 80-series part, EBAN.BSART decides.
+
+    ZMNP is "send this unit out for repair"; every other document type is a new
+    purchase. Verified on the 24-Nov-2026 production export against the
+    item-category gate SAP confirmed on 15-Oct: with the 80-series filter
+    applied the two select exactly the same lines, zero crossovers.
+
+    This is the rule that lets the register hold a repair with no PO, which
+    item category cannot do -- EBAN.PSTYP is empty on every in-scope 80-series
+    PR row.
+    """
+
+    CFG = I8Settings(_env_file=None)
+
+    def test_zmnp_is_a_repair_request(self) -> None:
+        assert register.is_repair_requisition({"bsart": "ZMNP"}, self.CFG) is True
+
+    @pytest.mark.parametrize("doc_type", ["NB", "ZMPR"])
+    def test_every_other_document_type_is_a_new_purchase(self, doc_type: str) -> None:
+        """NB 6,446 and ZMPR 278 on the 24-Nov export. ZMPR counts as a new
+        purchase, ruled 1-Dec-2026."""
+        assert register.is_repair_requisition({"bsart": doc_type}, self.CFG) is False
+
+    @pytest.mark.parametrize("missing", ["", None])
+    def test_a_requisition_with_no_document_type_is_not_a_repair(self, missing) -> None:
+        assert register.is_repair_requisition({"bsart": missing}, self.CFG) is False
+
+    def test_the_document_type_is_configuration(self) -> None:
+        """VZI can rename the convention in one .env line, as with every other
+        SAP value I08 reads."""
+        cfg = I8Settings(_env_file=None, repair_pr_doc_type="ZREPAIR")
+        assert register.is_repair_requisition({"bsart": "ZREPAIR"}, cfg) is True
+        assert register.is_repair_requisition({"bsart": "ZMNP"}, cfg) is False
+
+    def test_it_agrees_with_the_item_category_gate_on_the_po_leg(self) -> None:
+        """The two rules are independent readings of the same fact, so a line
+        that passes one must pass the other. This is the property the 24-Nov
+        cross-tab measured over 14,863 PO lines; here it is asserted on the
+        pairs that cross-tab found, so a change to either setting that breaks
+        the correspondence fails loudly.
+        """
+        pairs = [("ZMNP", "3"), ("NB", "0"), ("ZMPR", "0")]
+        for bsart, pstyp in pairs:
+            by_requisition = register.is_repair_requisition({"bsart": bsart}, self.CFG)
+            by_item_category = register.is_repair_line({"pstyp": pstyp}, self.CFG)
+            assert by_requisition is by_item_category, f"{bsart} and item category {pstyp} disagree"

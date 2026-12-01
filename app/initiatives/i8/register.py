@@ -309,6 +309,31 @@ def is_repair_line(row: Mapping, cfg: I8Settings) -> bool:
     return row["pstyp"] == cfg.repair_item_category
 
 
+def is_repair_requisition(row: Mapping, cfg: I8Settings) -> bool:
+    """Whether this PR line asks for a repair. THE Bsart ruling, in one place.
+
+    SAP team, 30-Nov-2026: on an 80-series material the requisition's document
+    type decides -- ZMNP means "send this unit out for repair", and every other
+    type means "buy a new one". RESB cannot identify a repairable and direct
+    POs are not created, so this is the whole rule at requisition stage.
+
+    The companion to :func:`is_repair_line`, one stage earlier. Item category
+    gates a PO line; this gates the requisition that line was raised from, and
+    unlike item category it still answers for a requisition that has no PO at
+    all. ``EBAN.PSTYP`` is empty on every in-scope 80-series PR row and is not
+    in SAP's projection, so nothing else at this stage could answer.
+
+    **It does not stand alone: the caller must have narrowed to 80-series
+    first.** ZMNP is a maintenance requisition type and covers service lines
+    too. Those carry no material number, so the 80-series filter removes them
+    -- but a caller that forgets it will count them. Measured on the
+    24-Nov-2026 production export, with the filter applied: ZMNP and item
+    category 3 select exactly the same 5,852 PO lines, zero crossovers in
+    either direction.
+    """
+    return row["bsart"] == cfg.repair_pr_doc_type
+
+
 def is_deleted_line(row: Mapping, cfg: I8Settings) -> bool:
     """Whether SAP has deleted this PO line (EKPO.LOEKZ).
 
