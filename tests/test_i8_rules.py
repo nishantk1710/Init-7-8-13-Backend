@@ -804,3 +804,51 @@ class TestRequisitionStatus:
         ]
         for row, po in cases:
             assert register.requisition_status(row, po, self.CFG) in register.REQUISITION_STATUSES
+
+
+class TestTheNewPurchaseGate:
+    """The mirror of the repair gate, for the other half of the register.
+
+    The asymmetry is the point: :func:`is_repair_line` tests the item category
+    alone because category 3 occurs only on 80-series parts, measured across
+    62,000+ other lines. Category 0 is the ordinary standard purchase line and
+    occurs on everything SAP buys, so this gate must test the material too or
+    it drags the whole purchasing history into the register.
+    """
+
+    CFG = I8Settings(_env_file=None)
+
+    def test_a_standard_line_on_a_repairable_part_is_a_new_purchase(self) -> None:
+        row = {"pstyp": "0", "matnr": "8000000007"}
+        assert register.is_new_purchase_po_line(row, self.CFG) is True
+
+    def test_a_standard_line_on_any_other_part_is_not_in_the_register(self) -> None:
+        """The test that stops 80-series becoming "every purchase SAP has made"."""
+        row = {"pstyp": "0", "matnr": "5000073675"}
+        assert register.is_new_purchase_po_line(row, self.CFG) is False
+
+    def test_a_repair_line_is_not_a_new_purchase(self) -> None:
+        row = {"pstyp": "3", "matnr": "8000000007"}
+        assert register.is_new_purchase_po_line(row, self.CFG) is False
+        assert register.is_repair_line(row, self.CFG) is True
+
+    def test_the_two_gates_never_both_match(self) -> None:
+        """A line is one or the other, never both -- the register would list it
+        twice, once under each type."""
+        for pstyp in ["0", "3", "2", "9", ""]:
+            row = {"pstyp": pstyp, "matnr": "8000000007"}
+            both = register.is_repair_line(row, self.CFG) and register.is_new_purchase_po_line(
+                row, self.CFG
+            )
+            assert both is False, f"item category {pstyp!r} matched both gates"
+
+    def test_the_item_category_is_configuration(self) -> None:
+        cfg = I8Settings(_env_file=None, new_purchase_item_category="7")
+        assert register.is_new_purchase_po_line({"pstyp": "7", "matnr": "8000000007"}, cfg) is True
+        assert register.is_new_purchase_po_line({"pstyp": "0", "matnr": "8000000007"}, cfg) is False
+
+    def test_a_line_defaults_to_repair(self) -> None:
+        """Every caller that predates the unified register builds repairs, and
+        says nothing about it."""
+        assert register.REPAIR in register.LINE_TYPES
+        assert register.NEW_PURCHASE in register.LINE_TYPES

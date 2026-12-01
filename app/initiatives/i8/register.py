@@ -133,6 +133,16 @@ AT_VENDOR = "At Vendor"
 OPEN = "OPEN"
 CLOSED = "CLOSED"
 
+#: What a register line IS, once the register holds new purchases as well as
+#: repairs (1-Dec-2026). Decided by the requisition's document type
+#: (:func:`is_repair_requisition`) at PR stage and by the PO item category
+#: (:func:`is_repair_line`) at PO stage -- two readings of the same fact, which
+#: the 24-Nov-2026 cross-tab measured agree on every in-scope 80-series line.
+REPAIR = "REPAIR"
+NEW_PURCHASE = "NEW_PURCHASE"
+
+LINE_TYPES: tuple[str, ...] = (REPAIR, NEW_PURCHASE)
+
 
 @dataclass(frozen=True)
 class RepairLine:
@@ -252,6 +262,13 @@ class RepairLine:
     received_qty: Decimal = Decimal(0)
     """MSEG 101 less 102, less 122 plus 123, on this PO line. Above zero only
     on a line received in part: one received in full is not built."""
+
+    # --- repair or new purchase (1-Dec-2026) ------------------------------
+    line_type: str = REPAIR
+    """``REPAIR`` or ``NEW_PURCHASE``. Defaults to REPAIR because for most of
+    this module's life every line was one: the register was built from repair
+    PO lines alone, and the default keeps every caller that predates the
+    unified register correct without naming it."""
 
     @property
     def is_overdue(self) -> bool:
@@ -428,6 +445,23 @@ def is_repair_requisition(row: Mapping, cfg: I8Settings) -> bool:
     either direction.
     """
     return row["bsart"] == cfg.repair_pr_doc_type
+
+
+def is_new_purchase_po_line(row: Mapping, cfg: I8Settings) -> bool:
+    """Whether this PO line buys a new unit. The mirror of :func:`is_repair_line`.
+
+    **It tests the material as well as the item category, and that is not
+    symmetry for its own sake.** Item category 3 occurs only on 80-series parts
+    -- measured across 62,000+ other lines, which is what made it a safe gate
+    on its own. Item category 0 is the ordinary standard purchase line and
+    occurs on everything SAP buys, so without the series test this gate would
+    pull the whole purchasing history into the register.
+
+    The same predicate as ``acquisitions.is_new_purchase_line`` minus the
+    deletion test, which the register's pipeline applies separately so that a
+    deleted line is counted as deleted rather than silently skipped here.
+    """
+    return row["pstyp"] == cfg.new_purchase_item_category and is_eighty_series(row["matnr"], cfg)
 
 
 def is_deleted_line(row: Mapping, cfg: I8Settings) -> bool:
@@ -755,6 +789,7 @@ def _build_line(
     lead_time: int | None,
     today: date,
     cfg: I8Settings,
+    line_type: str = REPAIR,
 ) -> RepairLine:
     ordered_qty = row["menge"] if row["menge"] is not None else ZERO
 
@@ -800,6 +835,7 @@ def _build_line(
         item_category=row["pstyp"],
         pr_number=row["banfn"],
         pr_item=row["bnfpo"],
+        line_type=line_type,
         line_status=CLOSED if is_delivery_completed(row, cfg) else OPEN,
         # Filled in by load_repair_lines once the requisitions are keyed by
         # PR; _build_line sees one row and has no reservation to read.
@@ -953,6 +989,7 @@ def load_repair_lines(
     material: str | None = None,
     candidates: Sequence[Mapping] | None = None,
     sources: Sources | None = None,
+    line_type: str = REPAIR,
 ) -> tuple[list[RepairLine], RegisterStats]:
     """Build the register. Layers 1 and 2, then the Layer 3 arithmetic.
 
@@ -992,7 +1029,14 @@ def load_repair_lines(
     # tiles above all, which passed UAT on the ELIKZ rule -- is that the API
     # filters to open by DEFAULT: see ``status`` in app/api/i8/router.py. A
     # caller that says nothing still sees exactly what it saw before.
-    repair_candidates = [row for row in candidates if is_repair_line(row, cfg)]
+    # Which half of the register is being built. REPAIR is the gate this module
+    # has always used and the default, so every existing caller is unchanged;
+    # NEW_PURCHASE builds the other half of the unified register (1-Dec-2026).
+    # Everything after the gate is identical either way -- deleted, blocked, on
+    # an RFQ and received-in-full mean the same thing for a purchase as for a
+    # repair -- which is why this is a parameter and not a second pipeline.
+    gate = is_repair_line if line_type == REPAIR else is_new_purchase_po_line
+    repair_candidates = [row for row in candidates if gate(row, cfg)]
     live = [row for row in repair_candidates if not is_deleted_line(row, cfg)]
     repair_rows = [row for row in live if not is_blocked_line(row, cfg)]
     excluded = {
@@ -1030,6 +1074,7 @@ def load_repair_lines(
             lead_time=_lead_time_days(lead_times.get((row["matnr"], row["werks"]))),
             today=today,
             cfg=cfg,
+            line_type=line_type,
         )
         for row in order_rows
     ]
@@ -1094,10 +1139,11 @@ def load_repair_lines(
         **excluded,
     )
     logger.info(
-        "I08 register: %d repair lines of %d candidates -- %d open, %d closed "
+        "I08 register: %d %s lines of %d candidates -- %d open, %d closed "
         "(%d overdue; left out: %d blocked, %d deleted in SAP, %d on an RFQ, "
         "%d received in full but not closed)",
         stats.total_lines,
+        "repair" if line_type == REPAIR else "new-purchase",
         stats.candidates_scanned,
         stats.open_lines,
         stats.total_lines - stats.open_lines,
