@@ -50,7 +50,13 @@ from app.initiatives.i8.coding_candidates import (
 from app.initiatives.i8.config import I8Settings
 from app.initiatives.i8.declarations import DeclarationRow
 from app.initiatives.i8.models import RepairAttestation
-from app.initiatives.i8.register import RegisterStats, RepairLine, is_placeholder_price, repair_cost
+from app.initiatives.i8.register import (
+    OPEN,
+    RegisterStats,
+    RepairLine,
+    is_placeholder_price,
+    repair_cost,
+)
 from app.initiatives.i8.requisitions import NOT_ORDERED, PR_RAISED, RepairRequest
 from app.initiatives.i8.service import Snapshot
 from app.initiatives.i8.universe import UniverseRow, UniverseStats
@@ -156,6 +162,8 @@ def repair_chain(
         repair_po=SAPDocumentReference(
             type="PO", document_number=line.purchasing_document, line=line.item
         ),
+        line_status=line.line_status,
+        reservation=line.reservation,
         vendor=line.vendor,
         vendor_name=line.vendor_name,
         repair_status=line.repair_status,
@@ -240,6 +248,11 @@ def request_chain(
             type="PR", document_number=request.purchase_requisition, line=request.item
         ),
         repair_po=None,
+        # A PR with no PO has nothing SAP can have marked delivery-completed,
+        # and the requisition loader only serves ones whose reservation lines
+        # are still open -- so these rows are open by construction.
+        line_status=OPEN,
+        reservation=request.reservation,
         vendor=None,
         vendor_name=None,
         repair_status=PR_RAISED,

@@ -127,6 +127,12 @@ ZERO = Decimal(0)
 PO_ISSUED = "PO Issued"
 AT_VENDOR = "At Vendor"
 
+# RepairLine.line_status. Two values, not three: "Cancelled" was proposed on
+# 19-Oct-2026 but a deleted line is still never built, so there is nothing for
+# a third value to describe. Add it when deleted lines are listed, not before.
+OPEN = "OPEN"
+CLOSED = "CLOSED"
+
 
 @dataclass(frozen=True)
 class RepairLine:
@@ -150,6 +156,19 @@ class RepairLine:
 
     pr_number: str | None
     pr_item: str | None
+
+    line_status: str
+    """``OPEN`` or ``CLOSED``, SAP's "Delivery completed" flag by another name
+    (:func:`is_delivery_completed`). Before 23-Nov-2026 a closed line was never
+    built, so this field reads as the answer to a question the register used to
+    settle by omission. Every open-only figure now depends on the API's
+    ``status`` filter defaulting to open rather than on the line not existing."""
+
+    reservation: str | None
+    """``RESB.RSNUM`` of the repair order whose 543 line raised this line's PR,
+    via :mod:`app.initiatives.i8.requisitions`. None on a line whose PR no
+    reservation names -- every new-buy PR (3 of 6,259 carry one, 26-Oct-2026)
+    and any repair raised outside the reservation flow."""
 
     requisitioner: str | None
     """EKPO.AFNAM -- who asked for it. A code, not a name: no person directory
@@ -781,6 +800,10 @@ def _build_line(
         item_category=row["pstyp"],
         pr_number=row["banfn"],
         pr_item=row["bnfpo"],
+        line_status=CLOSED if is_delivery_completed(row, cfg) else OPEN,
+        # Filled in by load_repair_lines once the requisitions are keyed by
+        # PR; _build_line sees one row and has no reservation to read.
+        reservation=None,
         requisitioner=row["afnam"],
         doc_type=doc_type,
         corroborated_by_doc_type=doc_type == cfg.repair_doc_type,
@@ -838,10 +861,15 @@ class RegisterStats:
 
     total_lines: int = 0
     open_lines: int = 0
-    """The same number as ``total_lines``: every line in the register is open in
-    SAP. Kept under its own name because it is the figure the screens quote."""
+    """The lines SAP still has open. Was the same number as ``total_lines``
+    until 23-Nov-2026, when closed lines started being listed; it is the figure
+    the screens quote, so it keeps its old meaning and they keep theirs."""
 
     overdue_lines: int = 0
+    """Overdue lines among the OPEN ones. A closed line cannot be late: its
+    promised date is behind it because the repair finished, so counting it
+    would turn every historical line into a breach -- 5,062 of them against 24
+    on the 23-Nov production copy."""
 
     no_due_date_lines: int = 0
     """Lines with no promised date -- the NO_DUE_DATE queue."""
@@ -955,18 +983,26 @@ def load_repair_lines(
     )
 
     # Layer 1. The Pstyp ruling: in Python, over rows already fetched. Then
-    # what SAP still has open, in the same place and for the same reason:
-    # not deleted, not "Delivery completed", not blocked. In that order, so a
-    # line is counted under the first of the three that applies to it.
+    # what SAP has deleted or blocked, in the same place and for the same
+    # reason. In that order, so a line is counted under the first that applies.
+    #
+    # "Delivery completed" NO LONGER REMOVES A LINE (23-Nov-2026). The register
+    # lists closed lines too, and each line carries :attr:`RepairLine.line_status`
+    # saying which it is. What protects every open-only figure -- the Overview's
+    # tiles above all, which passed UAT on the ELIKZ rule -- is that the API
+    # filters to open by DEFAULT: see ``status`` in app/api/i8/router.py. A
+    # caller that says nothing still sees exactly what it saw before.
     repair_candidates = [row for row in candidates if is_repair_line(row, cfg)]
     live = [row for row in repair_candidates if not is_deleted_line(row, cfg)]
-    undelivered = [row for row in live if not is_delivery_completed(row, cfg)]
-    repair_rows = [row for row in undelivered if not is_blocked_line(row, cfg)]
+    repair_rows = [row for row in live if not is_blocked_line(row, cfg)]
     excluded = {
         "candidates_scanned": scanned,
         "excluded_deleted_lines": len(repair_candidates) - len(live),
-        "excluded_delivery_completed_lines": len(live) - len(undelivered),
-        "excluded_blocked_lines": len(undelivered) - len(repair_rows),
+        # Set once the register is built, below: it now counts the closed
+        # lines the register HOLDS, so it cannot be taken here, before the
+        # rows that are dropped for other reasons have gone.
+        "excluded_delivery_completed_lines": 0,
+        "excluded_blocked_lines": len(live) - len(repair_rows),
     }
 
     if not repair_rows:
@@ -1000,19 +1036,46 @@ def load_repair_lines(
     # Received in full but not closed in SAP: back on the shelf, not out for
     # repair (ruled 4-Nov-2026). Counted last, so a line SAP has also closed,
     # deleted or blocked is counted as that.
-    lines = [line for line in built if not is_fully_received(line.ordered_qty, line.received_qty)]
+    # OPEN lines only (23-Nov-2026). The 4-Nov ruling is about a line SAP has
+    # NOT closed -- its name says so -- where full receipt means the part is
+    # back on the shelf rather than out for repair. A closed line is finished,
+    # and full receipt is the ordinary way a repair finishes: applying the
+    # test to closed lines would drop almost every one of them and quietly
+    # undo listing them at all.
+    lines = [
+        line
+        for line in built
+        if line.line_status == CLOSED
+        or not is_fully_received(line.ordered_qty, line.received_qty)
+    ]
     excluded["excluded_received_lines"] = len(built) - len(lines)
+    # The closed lines the register holds. Taken here, over the rows that
+    # survived every drop, so it never double-counts a line already counted as
+    # deleted, blocked or an RFQ -- the exclusion counts stay a partition, and
+    # this one reads as total_lines - open_lines.
+    excluded["excluded_delivery_completed_lines"] = sum(
+        1 for line in lines if line.line_status == CLOSED
+    )
 
     vendors = {line.vendor for line in lines if line.vendor}
+    # Since 23-Nov-2026 total_lines and open_lines are no longer the same
+    # number: closed lines are built. ``open_lines`` keeps its old meaning,
+    # which is what the Overview and the UAT notes rest on.
+    #
+    # The three "how is it going" counts below are taken over the OPEN lines
+    # for the same reason: lateness is a question about work still in flight.
+    # Measured on the 23-Nov production copy, counting closed lines too turned
+    # 24 overdue into 5,062 -- not a worse number, a different question.
+    open_rows = [line for line in lines if line.line_status == OPEN]
     stats = RegisterStats(
         total_lines=len(lines),
-        open_lines=len(lines),
-        overdue_lines=sum(1 for line in lines if line.is_overdue),
+        open_lines=len(open_rows),
+        overdue_lines=sum(1 for line in open_rows if line.is_overdue),
         no_due_date_lines=sum(
-            1 for line in lines if line.overdue_status == "NO_DUE_DATE"
+            1 for line in open_rows if line.overdue_status == "NO_DUE_DATE"
         ),
         lines_with_lead_time=sum(1 for line in lines if line.lead_time_days),
-        lines_beyond_lead_time=sum(1 for line in lines if line.is_beyond_lead_time),
+        lines_beyond_lead_time=sum(1 for line in open_rows if line.is_beyond_lead_time),
         # Measured, not assumed: this is how the register proves the two
         # signals agree rather than taking it on trust.
         lines_on_eighty_series=sum(
@@ -1031,13 +1094,14 @@ def load_repair_lines(
         **excluded,
     )
     logger.info(
-        "I08 register: %d open repair lines of %d candidates (%d overdue; "
-        "left out: %d delivery completed, %d blocked, %d deleted in SAP, %d on an RFQ, "
+        "I08 register: %d repair lines of %d candidates -- %d open, %d closed "
+        "(%d overdue; left out: %d blocked, %d deleted in SAP, %d on an RFQ, "
         "%d received in full but not closed)",
         stats.total_lines,
         stats.candidates_scanned,
+        stats.open_lines,
+        stats.total_lines - stats.open_lines,
         stats.overdue_lines,
-        stats.excluded_delivery_completed_lines,
         stats.excluded_blocked_lines,
         stats.excluded_deleted_lines,
         stats.excluded_rfq_lines,
@@ -1066,24 +1130,39 @@ def open_repair_index(
 def with_requisition_details(
     lines: Sequence[RepairLine],
     requisitions: Mapping[tuple[str, str], Mapping],
+    reservations: Mapping[tuple[str, str], str] | None = None,
 ) -> list[RepairLine]:
-    """Each line with its repair PR's date and department filled in.
+    """Each line with its repair PR's date, department and reservation filled in.
 
     ``requisitions`` maps (BANFN, BNFPO) to a PR row with ``badat`` and
     ``afnam`` -- the rows the requisition loader reads anyway (27-Oct-2026), so
     EBAN is not read twice. A line whose PR is not among them keeps None: the
     PR was not read, which is not the same as "no department".
+
+    ``reservations`` maps the same key to RESB.RSNUM
+    (:func:`app.initiatives.i8.requisitions.index_reservations`). It is a
+    SEPARATE lookup rather than another column on the PR row because the two
+    answer differently: the PR row comes from EBAN and is absent when the PR
+    was not read, while the reservation comes from RESB and is absent when no
+    repair order names the PR -- which is the normal case for a new-buy line,
+    not a gap. Folding them together would make "no reservation" and "PR not
+    read" the same empty cell.
     """
+    reservations = reservations or {}
     out: list[RepairLine] = []
     for line in lines:
-        pr = (
-            requisitions.get((line.pr_number, line.pr_item))
-            if line.pr_number and line.pr_item
-            else None
-        )
+        key = (line.pr_number, line.pr_item) if line.pr_number and line.pr_item else None
+        pr = requisitions.get(key) if key is not None else None
+        reservation = reservations.get(key) if key is not None else None
+        if pr is None and reservation is None:
+            out.append(line)
+            continue
         out.append(
-            replace(line, pr_requested_on=pr["badat"], pr_department=pr["afnam"])
-            if pr is not None
-            else line
+            replace(
+                line,
+                pr_requested_on=pr["badat"] if pr is not None else line.pr_requested_on,
+                pr_department=pr["afnam"] if pr is not None else line.pr_department,
+                reservation=reservation,
+            )
         )
     return out

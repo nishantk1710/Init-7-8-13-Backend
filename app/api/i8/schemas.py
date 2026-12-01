@@ -189,6 +189,15 @@ class RepairChain(I8Model):
     repair_pr: SAPDocumentReference
     repair_po: SAPDocumentReference | None = None
 
+    line_status: str = "OPEN"
+    """OPEN or CLOSED -- SAP's "Delivery completed" flag. Defaults to OPEN so a
+    row built before closed lines were listed (23-Nov-2026) still validates."""
+
+    reservation: str | None = None
+    """RESB.RSNUM of the repair order this line's PR came from. Null is normal,
+    not a gap: a new-buy PR names no reservation, and nor does a repair raised
+    outside the reservation flow."""
+
     vendor: str | None = None
     vendor_name: str | None = None
 

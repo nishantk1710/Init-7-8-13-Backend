@@ -64,6 +64,7 @@ from app.initiatives.i8.config import I8Settings, get_i8_settings
 from app.initiatives.i8.declarations import DeclarationRow, build_queue
 from app.initiatives.i8.new_item_price import MissingPrice
 from app.initiatives.i8.register import (
+    OPEN,
     RegisterStats,
     RepairLine,
     fetch_candidate_lines,
@@ -73,7 +74,12 @@ from app.initiatives.i8.register import (
     timed_step,
 )
 from app.initiatives.i8.repair_references import load_repair_references
-from app.initiatives.i8.requisitions import RepairRequest, fetch_repair_order_lines, load_repair_requests
+from app.initiatives.i8.requisitions import (
+    RepairRequest,
+    fetch_repair_order_lines,
+    index_reservations,
+    load_repair_requests,
+)
 from app.initiatives.i8.session_jobs import SessionJob, load_session_jobs
 from app.initiatives.i8.staged import staged_sources
 from app.initiatives.i8.universe import UniverseRow, UniverseStats, load_universe
@@ -417,7 +423,9 @@ def build_snapshot(
                 also_read=(line.pr_number for line in lines if line.pr_number),
                 requisitions_out=requisitions,
             )
-            lines = with_requisition_details(lines, requisitions)
+            lines = with_requisition_details(
+                lines, requisitions, index_reservations(reservation_lines, cfg)
+            )
             del requisitions
             # The new-buy PRs, and the direct PO lines in the same pull.
             acquisitions = load_new_acquisitions(
@@ -443,9 +451,11 @@ def build_snapshot(
 
     elapsed = time.monotonic() - started
     logger.info(
-        "I08 snapshot built in %.2fs: %d open repair lines, %d open repair PRs, %d universe rows",
+        "I08 snapshot built in %.2fs: %d repair lines (%d open), %d open repair PRs, "
+        "%d universe rows",
         elapsed,
         len(lines),
+        sum(1 for line in lines if line.line_status == OPEN),
         len(repair_requests),
         len(universe),
     )

@@ -67,6 +67,8 @@ def repair_line(n: int, **overrides) -> RepairLine:
         item_category="3",
         pr_number=f"100000{n:02d}",
         pr_item="10",
+        line_status="OPEN",
+        reservation=None,
         requisitioner="10316",
         doc_type="ZREP",
         corroborated_by_doc_type=True,

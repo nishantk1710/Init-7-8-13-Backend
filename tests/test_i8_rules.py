@@ -217,10 +217,21 @@ class TestOpenIsSapsCall:
         assert is_blocked_line({"loekz": "L"}, self.CFG) is False
         assert is_blocked_line({"loekz": None}, self.CFG) is False
 
-    def test_closed_lines_are_counted_and_never_built(self) -> None:
-        """Each left-out line is counted under the first reason that applies:
-        deleted, then delivery completed, then blocked. Nothing here reaches
-        the database -- with no open line there is nothing to look up."""
+    def test_a_closed_line_is_built_and_tagged_while_deleted_and_blocked_are_not(
+        self, monkeypatch
+    ) -> None:
+        """Since 23-Nov-2026 "delivery completed" tags a line rather than
+        dropping it; deleted and blocked still drop it.
+
+        The left-out lines are still counted under the first reason that
+        applies -- but "closed" is no longer one of those reasons, so a line
+        that is both blocked and closed is now counted as blocked, where it
+        used to be counted as closed. ``excluded_delivery_completed_lines``
+        becomes the closed lines the register HOLDS, which keeps the exclusion
+        counts a partition. What keeps the open-only figures still is
+        ``open_lines``, and the API's ``lineStatus`` default on top of it.
+        """
+        monkeypatch.setattr(register, "_evidence", lambda *args, **kwargs: ({}, {}, {}, {}, {}))
         candidates = [
             _row(ebelp="10", loekz="L", elikz="X"),  # deleted, and closed
             _row(ebelp="20", elikz="X"),  # closed, nothing received
@@ -229,16 +240,26 @@ class TestOpenIsSapsCall:
             _row(ebelp="50", pstyp="0"),  # not a repair line at all
         ]
         lines, stats = load_repair_lines(None, self.CFG, today=TODAY, candidates=candidates)
-        assert lines == []
-        assert stats.total_lines == stats.open_lines == 0
+        # Only the closed-but-otherwise-sound line survives: deleted and
+        # blocked are counted before "closed" is even asked.
+        assert [line.item for line in lines] == ["20"]
+        assert lines[0].line_status == "CLOSED"
+        assert stats.total_lines == 1
+        assert stats.open_lines == 0
         assert stats.excluded_deleted_lines == 1
-        assert stats.excluded_delivery_completed_lines == 2
-        assert stats.excluded_blocked_lines == 1
+        # The one closed line the register kept -- not the two rows that are
+        # closed, since the blocked one was dropped as blocked.
+        assert stats.excluded_delivery_completed_lines == 1
+        assert stats.excluded_blocked_lines == 2
         assert stats.candidates_scanned == 5
 
-    def test_only_the_open_line_is_built(self, monkeypatch) -> None:
+    def test_the_open_line_is_built_as_it_always_was(self, monkeypatch) -> None:
         """The whole ordered quantity is out, the clock runs to today, and the
-        line has no receipt to stop it -- goods receipts are not read."""
+        line has no receipt to stop it -- goods receipts are not read.
+
+        The closed line beside it is now built too, so what distinguishes them
+        is ``line_status`` and ``open_lines``, not presence.
+        """
         monkeypatch.setattr(register, "_evidence", lambda *args, **kwargs: ({}, {}, {}, {}, {}))
         candidates = [
             _row(ebelp="10", elikz="X"),
@@ -246,12 +267,13 @@ class TestOpenIsSapsCall:
             _row(ebelp="30", loekz="S"),
         ]
         lines, stats = load_repair_lines(None, self.CFG, today=TODAY, candidates=candidates)
-        [line] = lines
+        [line] = [row for row in lines if row.line_status == "OPEN"]
         assert line.item == "20"
         assert line.repair_status == PO_ISSUED
         assert line.qty_under_repair == Decimal(2)
         assert line.days_open == days_between(date(2026, 6, 1), TODAY)
-        assert stats.total_lines == stats.open_lines == 1
+        assert stats.open_lines == 1
+        assert stats.total_lines == 2
         assert stats.excluded_delivery_completed_lines == 1
         assert stats.excluded_blocked_lines == 1
 
@@ -304,8 +326,15 @@ class TestAnRfqIsNotAnOrder:
         # The two figures the Overview put side by side agree again.
         assert sum(line.qty_under_repair for line in lines) == stats.open_lines
 
-    def test_an_rfq_sap_has_closed_is_counted_as_closed(self, monkeypatch) -> None:
-        """Counted under the first reason that applies, and the RFQ test is last."""
+    def test_an_rfq_sap_has_closed_is_counted_as_an_rfq(self, monkeypatch) -> None:
+        """Both RFQ lines are counted as RFQs now (23-Nov-2026).
+
+        "Closed" used to be a reason to leave a line out, and being the
+        earlier test it took this row. Now it only tags, so the RFQ test --
+        still last among the reasons to DROP a line -- is the first that
+        applies to a closed RFQ. Either way the line is not listed, which is
+        what the 21-Oct ruling was about.
+        """
         monkeypatch.setattr(
             register,
             "_evidence",
@@ -317,8 +346,9 @@ class TestAnRfqIsNotAnOrder:
         ]
         lines, stats = load_repair_lines(None, self.CFG, today=TODAY, candidates=candidates)
         assert lines == []
-        assert stats.excluded_delivery_completed_lines == 1
-        assert stats.excluded_rfq_lines == 1
+        assert stats.excluded_rfq_lines == 2
+        # Nothing was kept, so no closed line is held.
+        assert stats.excluded_delivery_completed_lines == 0
 
 
 # --- configuration discipline --------------------------------------------

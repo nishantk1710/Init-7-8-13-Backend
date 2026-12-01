@@ -77,7 +77,7 @@ from app.initiatives.i8.coding_candidates import (
 )
 from app.initiatives.i8.config import I8Settings, get_i8_settings
 from app.initiatives.i8.material_number import is_eighty_series, normalise
-from app.initiatives.i8.register import RepairLine
+from app.initiatives.i8.register import CLOSED, OPEN, RepairLine
 from app.initiatives.i8.repairable_unit import assess as assess_repairable_unit
 from app.initiatives.i8.requisitions import NOT_ORDERED, PR_RAISED, RepairRequest
 from app.initiatives.i8.service import (
@@ -504,6 +504,16 @@ def get_register(
             "one before it is applied."
         ),
     ),
+    line_status: str = Query(
+        "open",
+        alias="lineStatus",
+        description=(
+            "open (the default), closed, or all. Open is SAP's 'Delivery "
+            "completed' flag. The default is what keeps every caller that "
+            "says nothing -- the Overview above all -- seeing the open-only "
+            "register it saw before closed lines were listed (23-Nov-2026)."
+        ),
+    ),
     q: str | None = Query(
         None,
         max_length=200,
@@ -512,10 +522,11 @@ def get_register(
     page: int = Query(1, ge=1),
     page_size: int = Query(None, alias="pageSize", ge=1),
 ) -> RegisterResponse:
-    """Repair lines SAP still has open, one page at a time.
+    """Repair lines, one page at a time -- open only unless ``lineStatus`` says
+    otherwise.
 
-    Open is SAP's "Delivery completed" flag, since 19-Oct-2026: a line SAP has
-    closed, deleted or blocked is not listed, and ``meta`` counts each kind.
+    Open is SAP's "Delivery completed" flag, since 19-Oct-2026. A line SAP has
+    deleted or blocked is still never listed, and ``meta`` counts each kind.
 
     ``meta`` describes the register whatever the filters. ``facets`` are taken
     before every filter, so a screen showing one page can still offer every
@@ -536,6 +547,23 @@ def get_register(
     # their row shows: no vendor, PR Raised, NOT_ORDERED, Required, days from
     # the PR date, no expected return date.
     requests = snapshot.repair_requests if cfg.repair_requests_enabled else ()
+
+    # Open/closed first, before the facets are taken: a dropdown offering a
+    # vendor that only appears on closed lines would come back empty on the
+    # open register. A repair PR with no PO has nothing SAP can have closed,
+    # so "closed" empties the PR rows rather than filtering them.
+    wanted_line_status = (line_status or "open").strip().lower()
+    if wanted_line_status not in {"open", "closed", "all"}:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"lineStatus must be open, closed or all -- not {line_status!r}",
+        )
+    if wanted_line_status == "open":
+        lines = tuple(line for line in lines if line.line_status == OPEN)
+    elif wanted_line_status == "closed":
+        lines = tuple(line for line in lines if line.line_status == CLOSED)
+        requests = ()
+
     facets = register_facets(
         lines, cfg, lambda row: _criticality_of(row, lookup), requests=requests
     )
@@ -652,10 +680,15 @@ def get_register(
     # overdue or at the vendor, but it can be declared on.
     # "Undeclared" is Required only -- Historical is not waiting, and Flagged
     # has its declaration. The PO tests below see PO lines only.
+    # "Overdue" and "At vendor" ask where a repair has got to, so both are put
+    # to OPEN lines only (23-Nov-2026). A closed line keeps the promised date
+    # it was given and the stage it last reached, and on the closed register
+    # that made the quick views read "Overdue 5,019" and "At vendor 3,103" --
+    # of work that is finished. Same rule as RegisterStats.overdue_lines.
     view_tests = {
-        "overdue": lambda line: line.overdue_status == "OVERDUE",
+        "overdue": lambda line: line.line_status == OPEN and line.overdue_status == "OVERDUE",
         "undeclared": lambda line: _declaration_status_of(line, view) == "Required",
-        "atVendor": lambda line: line.repair_status == "At Vendor",
+        "atVendor": lambda line: line.line_status == OPEN and line.repair_status == "At Vendor",
         "notOrdered": lambda line: False,
     }
     view_counts = RegisterViewCounts(

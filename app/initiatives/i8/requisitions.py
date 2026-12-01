@@ -161,6 +161,35 @@ def is_reservation_line_closed(resb_row: Mapping, cfg: I8Settings) -> bool:
     )
 
 
+def index_reservations(
+    resb_rows: Iterable[Mapping], cfg: I8Settings
+) -> dict[tuple[str, str], str]:
+    """``(BANFN, BNFPO) -> RESB.RSNUM``: the repair order each PR came from.
+
+    The register shows this beside every line (23-Nov-2026). The rows are
+    already read once per build for the open-PR and new-buy checks, so this is
+    an index over them rather than a second pass at RESB.
+
+    **A PR can be named by lines of more than one reservation.** Two repair
+    orders raising one PR is unusual but real, and the register has one cell
+    for it. The lowest number wins -- the earliest reservation, and stable
+    across builds, which a set's iteration order would not be. The detail page
+    is where several would belong if anyone asks for them.
+    """
+    reservations: dict[tuple[str, str], str] = {}
+    for row in resb_rows:
+        if not is_repair_reservation_line(row, cfg):
+            continue
+        rsnum = (row["rsnum"] or "").strip()
+        if not rsnum:
+            continue
+        key = (row["banfn"], row["bnfpo"])
+        current = reservations.get(key)
+        if current is None or rsnum < current:
+            reservations[key] = rsnum
+    return reservations
+
+
 def is_requisition_deleted(eban_row: Mapping, cfg: I8Settings) -> bool:
     """Whether SAP has deleted this PR item (EBAN.LOEKZ). EBAN marks it 'X',
     not EKPO's 'L' -- hence its own setting."""
