@@ -245,6 +245,7 @@ class TestTheMaterialHistoryPanel:
             purchasing_document="4100106799", item="00010", net_price=Decimal("3156820.00"),
             line_type=register.NEW_PURCHASE, line_status=register.CLOSED,
             raised_at=date(2025, 2, 3), pr_requested_on=date(2025, 1, 31),
+            due_date=date(2025, 2, 22),
         )
         values.update(over)
         return SimpleNamespace(**values)

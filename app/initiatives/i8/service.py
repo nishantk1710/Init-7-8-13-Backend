@@ -294,6 +294,9 @@ class MaterialHistoryEntry:
     raised_at: date | None
     line_type: str
     status: str
+    due_date: date | None
+    """The PO line's promised date, where there is one. The signals need it to
+    say whether a repair still out is merely slow or genuinely late."""
     plant: str | None
     purchase_requisition: str | None
     requisition_item: str | None
@@ -422,6 +425,7 @@ class Snapshot:
                     raised_at=getattr(line, "pr_requested_on", None) or line.raised_at,
                     line_type=line.line_type,
                     status=ORDERED_RECEIVED if line.line_status == CLOSED else ORDERED_OPEN,
+                    due_date=line.due_date,
                     plant=line.plant,
                     purchase_requisition=line.pr_number,
                     requisition_item=line.pr_item,
@@ -441,6 +445,7 @@ class Snapshot:
                     raised_at=request.requested_on,
                     line_type=REPAIR,
                     status=PR_RAISED,
+                    due_date=request.need_date,
                     plant=request.plant,
                     purchase_requisition=request.purchase_requisition,
                     requisition_item=request.item,
@@ -462,6 +467,7 @@ class Snapshot:
                     raised_at=purchase.raised_at,
                     line_type=NEW_PURCHASE,
                     status=PR_RAISED,
+                    due_date=None,
                     plant=purchase.plant,
                     purchase_requisition=purchase.purchasing_document,
                     requisition_item=purchase.item,
