@@ -299,6 +299,50 @@ def fetch_candidate_lines(
     )
 
 
+# The requisition pull, for the register built on EBAN (1-Dec-2026). The LIKE
+# is the usual loose prefilter (material_number.series_like_patterns) and the
+# only narrowing done in SQL, exactly as in the EKPO pull above and in
+# acquisitions._REQUISITION_SQL: 80-series detection and the repair/new-purchase
+# split are Python predicates that a test can point at.
+#
+# v_eban already carries every column this needs -- bsart, statu, badat, lfdat,
+# ebeln/ebelp, rsnum and afnam were exposed on 27-Oct-2026 for the open repair
+# PRs -- so there is no view change behind this.
+_REQUISITION_CANDIDATES_SQL = """
+select
+    banfn, bnfpo, matnr, werks, txz01, menge, meins, badat, lfdat,
+    loekz, statu, bsart, ebeln, ebelp, rsnum, afnam, lifnr
+from v_eban
+where {matnr_like}
+"""
+
+
+def fetch_requisition_candidates(
+    db: Session,
+    cfg: I8Settings,
+    *,
+    sources: Sources | None = None,
+) -> list[Mapping]:
+    """Pull PR lines, unfiltered by document type or deletion. Deliberately.
+
+    The counterpart of :func:`fetch_candidate_lines` for the register built on
+    requisitions. What is NOT here is the same list as there: no predicate on
+    the document type, none on the deletion flag, none on 80-series beyond the
+    loose LIKE. Each of those is a named Python predicate so the rule lives in
+    one testable place and the counts reconcile.
+    """
+    matnr_like, params = like_any("matnr", "pattern", series_like_patterns(cfg))
+    with timed_step("register candidates (EBAN)"):
+        return list(
+            db.execute(
+                text(reading(_REQUISITION_CANDIDATES_SQL.format(matnr_like=matnr_like), sources)),
+                params,
+            )
+            .mappings()
+            .all()
+        )
+
+
 def is_repair_line(row: Mapping, cfg: I8Settings) -> bool:
     """Whether this PO line is a repair line. THE Pstyp ruling, in one place.
 
@@ -307,6 +351,39 @@ def is_repair_line(row: Mapping, cfg: I8Settings) -> bool:
     ``$filter`` at cutover, and a function is something a test can point at.
     """
     return row["pstyp"] == cfg.repair_item_category
+
+
+#: What a register line is doing, once the register holds requisitions and not
+#: only the repair PO lines SAP still has open (1-Dec-2026). Four values, and
+#: deliberately not five: "deleted in SAP" is not a state a line is shown in,
+#: it is a reason a line is left out (ruled 1-Dec-2026), and it is counted in
+#: RegisterStats like every other exclusion.
+PR_RAISED = "PR_RAISED"
+RFQ_RAISED = "RFQ_RAISED"
+ORDERED_OPEN = "ORDERED_OPEN"
+ORDERED_RECEIVED = "ORDERED_RECEIVED"
+
+REQUISITION_STATUSES: tuple[str, ...] = (PR_RAISED, RFQ_RAISED, ORDERED_OPEN, ORDERED_RECEIVED)
+
+
+def requisition_status(row: Mapping, po_line: Mapping | None, cfg: I8Settings) -> str:
+    """Where a requisition line has got to: one of :data:`REQUISITION_STATUSES`.
+
+    ``po_line`` is the ``v_ekpo`` row the requisition became, or None when it
+    has not become one. A requisition that names a PO SAP no longer holds is
+    treated as not ordered -- the register describes what SAP has now, not what
+    it once had.
+
+    **"Ordered -- received" is SAP's "Delivery completed" flag and nothing
+    else**, exactly as :func:`is_delivery_completed` has decided open since
+    19-Oct-2026. Goods receipts are not read here either: the register said
+    ~732 lines were open where SAP counted ~106 the last time it decided from
+    receipts. The word on screen changes from "open" to "received" but the rule
+    underneath is the one that passed UAT.
+    """
+    if po_line is None:
+        return RFQ_RAISED if row["statu"] == cfg.requisition_rfq_status else PR_RAISED
+    return ORDERED_RECEIVED if is_delivery_completed(po_line, cfg) else ORDERED_OPEN
 
 
 def is_repair_requisition(row: Mapping, cfg: I8Settings) -> bool:

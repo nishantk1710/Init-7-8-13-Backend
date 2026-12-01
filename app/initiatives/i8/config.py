@@ -219,6 +219,17 @@ class I8Settings(BaseSettings):
     the PR table marks deletion 'X' -- 4,820 of the 12,369 in-scope 80-series
     PR lines on the 15-Oct extract, and none of them 'L'."""
 
+    requisition_rfq_status: str = "A"
+    """EBAN.STATU where a request for quotation has been raised from the PR but
+    no purchase order has. It is a stage of its own on the register, not a kind
+    of "waiting": somebody is asking vendors for a price.
+
+    69 of the 7,889 live in-scope 80-series PR lines on the 24-Nov-2026 export
+    (5 repair, 64 new purchase). The other values there are 'B' (a PO was
+    created, 10,310 rows, which agrees with EBAN.EBELN to within one row) and
+    'N' (not edited, 2,594). Not to be confused with rfq_doc_type, which is the
+    EKKO document type of the RFQ itself."""
+
     repair_requests_enabled: bool = True
     """Serve the open repair PRs: rows with no PO yet on the register, their
     detail page, and (BE6) the PRs in the assistant's verdict. The snapshot

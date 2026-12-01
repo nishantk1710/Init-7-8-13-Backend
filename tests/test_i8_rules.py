@@ -723,3 +723,54 @@ class TestRepairVersusNewPurchaseAtTheRequisition:
             by_requisition = register.is_repair_requisition({"bsart": bsart}, self.CFG)
             by_item_category = register.is_repair_line({"pstyp": pstyp}, self.CFG)
             assert by_requisition is by_item_category, f"{bsart} and item category {pstyp} disagree"
+
+
+class TestRequisitionStatus:
+    """Where a register line has got to, once the register holds requisitions.
+
+    Four states and deliberately not five: "deleted in SAP" is a reason a line
+    is left out (ruled 1-Dec-2026), not a state it is shown in.
+
+    The shape on the 24-Nov-2026 production export, over the 7,889 live
+    in-scope 80-series PR lines: ordered 7,106, PR raised 714, RFQ raised 69.
+    """
+
+    CFG = I8Settings(_env_file=None)
+
+    def test_no_purchase_order_is_pr_raised(self) -> None:
+        assert register.requisition_status({"statu": "N"}, None, self.CFG) == register.PR_RAISED
+
+    def test_a_quotation_is_a_stage_of_its_own(self) -> None:
+        """Somebody is asking vendors for a price; that is not the same as a
+        requisition nobody has touched."""
+        assert register.requisition_status({"statu": "A"}, None, self.CFG) == register.RFQ_RAISED
+
+    def test_an_order_sap_still_has_open(self) -> None:
+        status = register.requisition_status({"statu": "B"}, {"elikz": None}, self.CFG)
+        assert status == register.ORDERED_OPEN
+
+    def test_delivery_completed_is_received(self) -> None:
+        """The same flag that has decided "open" since 19-Oct-2026, under a new
+        label. Goods receipts are not read here either."""
+        status = register.requisition_status({"statu": "B"}, {"elikz": "X"}, self.CFG)
+        assert status == register.ORDERED_RECEIVED
+
+    def test_a_requisition_naming_a_po_sap_no_longer_holds_is_not_ordered(self) -> None:
+        """The register describes what SAP has now, not what it once had."""
+        assert register.requisition_status({"statu": "B"}, None, self.CFG) == register.PR_RAISED
+
+    def test_the_quotation_status_is_configuration(self) -> None:
+        cfg = I8Settings(_env_file=None, requisition_rfq_status="Q")
+        assert register.requisition_status({"statu": "Q"}, None, cfg) == register.RFQ_RAISED
+        assert register.requisition_status({"statu": "A"}, None, cfg) == register.PR_RAISED
+
+    def test_every_status_is_one_of_the_four(self) -> None:
+        cases = [
+            ({"statu": "N"}, None),
+            ({"statu": "A"}, None),
+            ({"statu": "B"}, {"elikz": None}),
+            ({"statu": "B"}, {"elikz": "X"}),
+            ({"statu": None}, None),
+        ]
+        for row, po in cases:
+            assert register.requisition_status(row, po, self.CFG) in register.REQUISITION_STATUSES
