@@ -51,6 +51,7 @@ from app.initiatives.i8.config import I8Settings
 from app.initiatives.i8.declarations import DeclarationRow
 from app.initiatives.i8.models import RepairAttestation
 from app.initiatives.i8.register import (
+    NEW_PURCHASE,
     OPEN,
     REPAIR,
     RegisterStats,
@@ -406,6 +407,16 @@ def timeline(
     open in SAP, and goods receipts are not read. The line leaves the register
     when SAP marks it "Delivery completed".
 
+    **A new purchase gets a shorter lifecycle** (1-Dec-2026). It has no vendor
+    leg to show: 541 is the goods issue of a faulty unit to a repairer, and a
+    new unit is never sent anywhere, so "Sent to vendor" and "At vendor" would
+    be permanently blank on every purchase row. The same reasoning retired
+    "Removed from machine" above -- a stage that cannot ever be filled is
+    worse than absent, because the reader cannot tell it apart from one whose
+    data is missing. The condition declaration goes for the same reason: it
+    assesses a repairable unit coming off a machine, and nothing comes off a
+    machine when a new one is bought.
+
     **The declaration stage is no longer a hook.** It read "W5.3 owns this.
     Hook only." until W5.3 landed; it now carries the real attestation where one covers this line,
     and says what was searched for where none does. That distinction is the
@@ -427,20 +438,27 @@ def timeline(
                 days_since=days_between(getattr(line, "pr_requested_on", None), today),
             )
         )
+    purchase = getattr(line, "line_type", REPAIR) == NEW_PURCHASE
+    if not purchase:
+        stages.append(_declared_stage(attestation, today, link, reference))
     stages += [
-        _declared_stage(attestation, today, link, reference),
         LifecycleStage(
             stage="po_raised",
-            label="Repair PO raised",
+            label="Purchase order raised" if purchase else "Repair PO raised",
             occurred_at=line.raised_at,
             evidence=(
-                f"Repair PO {line.purchasing_document}/{line.item} "
+                f"{'Purchase order' if purchase else 'Repair PO'} "
+                f"{line.purchasing_document}/{line.item} "
                 f"(item category {line.item_category}"
                 + (f", document type {line.doc_type}" if line.doc_type else "")
                 + ")"
             ),
             days_since=days_between(line.raised_at, today),
         ),
+    ]
+    if purchase:
+        return stages
+    stages += [
         LifecycleStage(
             stage="dispatched",
             label="Sent to vendor",

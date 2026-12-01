@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import inspect
 
+from datetime import date
+
 from app.initiatives.i8 import register, requisitions, service
 from app.initiatives.i8.config import I8Settings
 
@@ -138,3 +140,66 @@ class TestTheApiSaysWhichKindOfLineItIs:
         from app.api.i8.schemas import RepairChain
 
         assert RepairChain.model_fields["line_type"].default == "REPAIR"
+
+
+class TestANewPurchaseGetsAShorterLifecycle:
+    """A stage that can never be filled is worse than one that is absent: the
+    reader cannot tell it from a stage whose data is missing. That reasoning
+    retired "Removed from machine" on 26-Oct-2026 and applies again here.
+
+    541 is the goods issue of a faulty unit to a repairer. Nothing is sent
+    anywhere when a new unit is bought, so "Sent to vendor" and "At vendor"
+    would be blank on every purchase row for ever.
+    """
+
+    @staticmethod
+    def _line(**over):
+        from types import SimpleNamespace
+
+        values = dict(
+            purchasing_document="4100106268", item="10", item_category="0",
+            doc_type="ZDOM", raised_at=date(2026, 9, 5), dispatched_at=None,
+            due_date=None, days_at_vendor=None, pr_number="1000293920",
+            pr_item="10", pr_requested_on=date(2026, 9, 1), pr_department=None,
+            line_type=register.NEW_PURCHASE,
+        )
+        values.update(over)
+        return SimpleNamespace(**values)
+
+    def stages(self, **over) -> list[str]:
+        from app.api.i8.mappers import timeline
+
+        return [s.stage for s in timeline(self._line(**over), date(2026, 10, 1))]
+
+    def test_a_purchase_has_no_vendor_leg(self) -> None:
+        stages = self.stages()
+        assert "dispatched" not in stages
+        assert "at_vendor" not in stages
+
+    def test_a_purchase_has_no_condition_declaration(self) -> None:
+        """It assesses a repairable unit coming off a machine, and nothing
+        comes off a machine when a new one is bought."""
+        assert "declared" not in self.stages()
+
+    def test_a_repair_keeps_every_stage_it_had(self) -> None:
+        stages = self.stages(line_type=register.REPAIR, item_category="3")
+        for stage in ("pr_raised", "po_raised", "dispatched", "at_vendor"):
+            assert stage in stages, stage
+
+    def test_a_line_that_does_not_say_is_treated_as_a_repair(self) -> None:
+        """An older snapshot's rows carry no line_type at all."""
+        from types import SimpleNamespace
+
+        from app.api.i8.mappers import timeline
+
+        bare = self._line()
+        del bare.line_type
+        assert isinstance(bare, SimpleNamespace)
+        assert "dispatched" in [s.stage for s in timeline(bare, date(2026, 10, 1))]
+
+    def test_the_order_stage_is_not_called_a_repair_po(self) -> None:
+        from app.api.i8.mappers import timeline
+
+        po = next(s for s in timeline(self._line(), date(2026, 10, 1)) if s.stage == "po_raised")
+        assert po.label == "Purchase order raised"
+        assert "Repair PO" not in (po.evidence or "")
