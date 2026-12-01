@@ -23,6 +23,7 @@ sample; no accuracy is claimed here.
 
 from __future__ import annotations
 
+import dataclasses
 import random
 from collections import Counter
 from dataclasses import dataclass, field
@@ -34,7 +35,7 @@ from app.initiatives.i7.oar.retrieval import RetrievalConfig
 from app.initiatives.i7.oar.text_similarity import EmbeddingProvider
 from app.initiatives.i7.oar.types import CandidateAttributes, EligibilityRejection, OarResult
 from app.initiatives.i7.policy import PolicyDocument
-from app.shared.material_classification.gate import GateConfig, GateOutcome, conflicting_axes, decide
+from app.shared.material_classification.gate import GateConfig, GateOutcome, PassReason, conflicting_axes, explain
 from app.shared.material_classification.types import ClassificationRef
 
 CATEGORY = EligibilityRejection.CATEGORY_MISMATCH.value
@@ -109,6 +110,17 @@ class ShadowReport:
     blocked_sample: list[BlockedPair] = field(default_factory=list)
     sampled_targets: int = 0
     axis_rejections_in_sample: Counter = field(default_factory=Counter)
+    unapproved_axes_preview: bool = False
+    """True when the axes applied are a PREVIEW of unapproved proposals, not an approved list."""
+    sample_pairs: int = 0
+    sample_rejected_category: int = 0
+    sample_rejected_axis: int = 0
+    sample_passed_low: int = 0
+    """Pairs that passed because at least one side is LOW or unclassified: nothing was checked."""
+    sample_passed_medium: int = 0
+    """Pairs that passed because the category matches and at least one side is MEDIUM: no hard axis was checked."""
+    sample_passed_high: int = 0
+    """Pairs that passed with both sides HIGH and the same category: no approved hard axis conflicted."""
     baseline: list[OarResult] = field(default_factory=list)
     proposed: list[OarResult] = field(default_factory=list)
 
@@ -132,9 +144,15 @@ def build_report(
     sample_targets: int = 300,
     seed: int = 1,
 ) -> ShadowReport:
-    """Compare the recommendations with the gate off and on. ``gate`` must be an ENABLED config; the baseline run
-    is always made without any gate. Nothing is persisted."""
-    on = GateConfig(enabled=True, hard_axes=gate.hard_axes)
+    """Compare the recommendations with the gate off and on. ``gate`` is the configuration to evaluate; the baseline
+    run is always made without any gate. Nothing is persisted.
+
+    A normal ``gate`` carries only APPROVED axes (empty = category-only). To size a PROPOSAL, pass
+    ``GateConfig.preview()``: the report is then headed as a preview of unapproved axes. That flag lives on the config,
+    and a preview config is refused by ``GateConfig.ensure_approved``, so it can never reach a real OAR run."""
+    # An enabled config is used as it is (it was validated, or flagged as a preview, when it was built). A disabled one
+    # is enabled by ``replace``, which validates it again: approved stays approved, a preview stays a preview.
+    on = gate if gate.enabled else dataclasses.replace(gate, enabled=True)
 
     def run(g):
         return list(
@@ -148,7 +166,7 @@ def build_report(
     proposed = run(on)
 
     report = ShadowReport(gate_hard_axes=tuple(sorted(on.hard_axes)), targets_total=len(targets),
-                          baseline=baseline, proposed=proposed)
+                          baseline=baseline, proposed=proposed, unapproved_axes_preview=on.is_preview)
     report.targets_classified = summarise_classifications(t.classification for t in targets)
     report.donors_classified = summarise_classifications(d.classification for d in population)
     minimum = policy.similarity.minimum_neighbours
@@ -179,9 +197,20 @@ def build_report(
     for target in chosen:
         eligible, _ = eligibility.filter_candidates(target, list(population), policy.similarity.minimum_neighbour_history_months)
         for donor in eligible:
-            outcome = decide(target.classification, donor.classification, on.hard_axes)
+            outcome, why_passed = explain(target.classification, donor.classification, on.hard_axes)
+            report.sample_pairs += 1
             if outcome is GateOutcome.PASS:
+                if why_passed is PassReason.NOT_CLASSIFIED_OR_LOW:
+                    report.sample_passed_low += 1
+                elif why_passed is PassReason.SAME_CATEGORY_MEDIUM:
+                    report.sample_passed_medium += 1
+                else:
+                    report.sample_passed_high += 1
                 continue
+            if outcome is GateOutcome.CATEGORY_MISMATCH:
+                report.sample_rejected_category += 1
+            else:
+                report.sample_rejected_axis += 1
             axes = tuple(conflicting_axes(target.classification, donor.classification, on.hard_axes)) if outcome is GateOutcome.SUBCATEGORY_AXIS_MISMATCH else ()
             for axis_id in axes:
                 report.axis_rejections_in_sample[axis_id] += 1
@@ -205,7 +234,15 @@ def render(report: ShadowReport, *, limit: int = 40) -> str:
     lines = [
         "OAR CATEGORY GATE -- SHADOW REPORT (nothing was written; the stored recommendations are unchanged)",
         "These are the EFFECTS of the gate on the data, not a measurement of whether it is right.",
-        f"hard axes applied: {', '.join(report.gate_hard_axes) or 'none'}",
+        (f"approved hard axes applied: {', '.join(report.gate_hard_axes)}" if report.gate_hard_axes
+         else "approved hard axes applied: none -- the gate is category-only (no axis is approved)"),
+    ]
+    if report.unapproved_axes_preview:
+        lines += [
+            "*** PREVIEW OF UNAPPROVED AXES: the axes above are the taxonomy's PROPOSALS, shown to size their effect. "
+            "They are NOT approved and the real gate never applies them. ***",
+        ]
+    lines += [
         "",
         f"== Classification coverage  (targets: {report.targets_total})",
     ]
@@ -234,7 +271,16 @@ def render(report: ShadowReport, *, limit: int = 40) -> str:
     ]
     for change, n in report.estimate_status_changes.most_common():
         lines.append(f"      {change}: {n}")
+    sp = report.sample_pairs
     lines += [
+        "",
+        f"== Why pairs passed or were rejected  (eligible pairs of the {report.sampled_targets} sampled targets: {sp} pairs)",
+        f"  rejected: different category (both HIGH/MEDIUM)  : {report.sample_rejected_category} ({pct(report.sample_rejected_category, sp)})",
+        f"  rejected: approved hard-axis conflict (both HIGH): {report.sample_rejected_axis} ({pct(report.sample_rejected_axis, sp)})",
+        f"  passed: a side is LOW or unclassified (not checked): {report.sample_passed_low} ({pct(report.sample_passed_low, sp)})",
+        f"  passed: same category, a side is MEDIUM (axes not checked): {report.sample_passed_medium} ({pct(report.sample_passed_medium, sp)})",
+        f"  passed: same category, both HIGH, no approved axis conflicts: {report.sample_passed_high} ({pct(report.sample_passed_high, sp)})",
+        "  (a pair passed for being LOW is not shown to be right: it is simply not checked)",
         "",
         f"== Rejected pairs to review (sampled from {report.sampled_targets} targets; {len(report.blocked_sample)} pairs found)",
         "  A reviewer must judge BOTH ways: wrong matches rightly removed, and correct matches wrongly removed.",
