@@ -96,3 +96,45 @@ class TestTheTwoIdentificationRulesAgree:
             by_pr = register.is_repair_requisition({"bsart": bsart}, self.CFG)
             by_po = register.is_repair_line({"pstyp": pstyp}, self.CFG)
             assert by_pr is by_po, f"{bsart} and item category {pstyp} disagree"
+
+
+class TestTheRegisterEndpointServesBothHalves:
+    """The step that was missing on the first pass: the build created the
+    new-purchase lines and the endpoint never read them, so turning the switch
+    on changed nothing anyone could see.
+
+    Asserted on the source because the handler needs a snapshot and a database.
+    What these catch is the same omission happening again.
+    """
+
+    def test_the_endpoint_adds_the_purchase_half_when_the_switch_is_on(self) -> None:
+        from app.api.i8 import router
+
+        source = inspect.getsource(router.get_register)
+        assert "snapshot.purchase_lines" in source, (
+            "the register endpoint does not read the new-purchase lines; the "
+            "switch would build them and show nobody"
+        )
+        assert "cfg.unified_register_enabled" in source
+
+    def test_it_is_the_only_place_the_two_halves_meet(self) -> None:
+        """Everywhere else they stay apart, so a new purchase can never answer
+        "is a repair already open for this part"."""
+        from app.api.i8 import router
+
+        readers = [
+            name
+            for name, fn in vars(router).items()
+            if inspect.isfunction(fn)
+            and "snapshot.purchase_lines" in (inspect.getsource(fn) or "")
+        ]
+        assert readers == ["get_register"], readers
+
+
+class TestTheApiSaysWhichKindOfLineItIs:
+    def test_a_row_defaults_to_repair(self) -> None:
+        """So a row stored by an older build still validates, and a frontend
+        that does not read the field is unaffected."""
+        from app.api.i8.schemas import RepairChain
+
+        assert RepairChain.model_fields["line_type"].default == "REPAIR"

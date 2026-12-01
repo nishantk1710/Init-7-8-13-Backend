@@ -540,7 +540,15 @@ def get_register(
     page_size = min(page_size or cfg.default_page_size, cfg.max_page_size)
     lookup = _stock_lookup(snapshot)
 
+    # The repair PO lines, and -- while I8_UNIFIED_REGISTER_ENABLED is on --
+    # the new-purchase ones beside them. This is the ONLY place the two halves
+    # meet. They are built and stored apart (Snapshot.purchase_lines) because
+    # `lines` feeds open_repair_index and through it the reservation
+    # assistant's "is a repair already open for this part"; joining them any
+    # earlier would let a new purchase answer that question.
     lines = snapshot.lines
+    if cfg.unified_register_enabled and snapshot.purchase_lines:
+        lines = tuple(lines) + tuple(snapshot.purchase_lines)
     # The open repair PRs with no PO yet, served after every PO row while the
     # switch is on. Never read while it is off, so the register is then exactly
     # what it was before they existed. Every filter below narrows them by what

@@ -193,6 +193,12 @@ class RepairChain(I8Model):
     """OPEN or CLOSED -- SAP's "Delivery completed" flag. Defaults to OPEN so a
     row built before closed lines were listed (23-Nov-2026) still validates."""
 
+    line_type: str = "REPAIR"
+    """REPAIR or NEW_PURCHASE -- whether this line sends a unit out for repair
+    or buys a new one. Defaults to REPAIR because every row was one until the
+    register was rebuilt on EBAN (1-Dec-2026), so a row stored by an older
+    build still validates, and a frontend that does not read it is unaffected."""
+
     reservation: str | None = None
     """RESB.RSNUM of the repair order this line's PR came from. Null is normal,
     not a gap: a new-buy PR names no reservation, and nor does a repair raised

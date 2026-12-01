@@ -52,6 +52,7 @@ from app.initiatives.i8.declarations import DeclarationRow
 from app.initiatives.i8.models import RepairAttestation
 from app.initiatives.i8.register import (
     OPEN,
+    REPAIR,
     RegisterStats,
     RepairLine,
     is_placeholder_price,
@@ -163,6 +164,7 @@ def repair_chain(
             type="PO", document_number=line.purchasing_document, line=line.item
         ),
         line_status=line.line_status,
+        line_type=line.line_type,
         reservation=line.reservation,
         vendor=line.vendor,
         vendor_name=line.vendor_name,
@@ -252,6 +254,9 @@ def request_chain(
         # and the requisition loader only serves ones whose reservation lines
         # are still open -- so these rows are open by construction.
         line_status=OPEN,
+        # A repair PR row. The requisition loader serves repairs only, whether
+        # it recognises them by reservation or by document type.
+        line_type=REPAIR,
         reservation=request.reservation,
         vendor=None,
         vendor_name=None,
