@@ -79,7 +79,7 @@ from app.initiatives.i8.coding_candidates import (
 )
 from app.initiatives.i8.config import I8Settings, get_i8_settings
 from app.initiatives.i8.material_number import is_eighty_series, normalise
-from app.initiatives.i8.register import CLOSED, OPEN, RepairLine
+from app.initiatives.i8.register import CLOSED, LINE_TYPES, OPEN, REPAIR, RepairLine
 from app.initiatives.i8.repairable_unit import assess as assess_repairable_unit
 from app.initiatives.i8.requisitions import NOT_ORDERED, PR_RAISED, RepairRequest
 from app.initiatives.i8.service import (
@@ -573,7 +573,8 @@ def get_register(
     wanted_line_status = (line_status or "open").strip().lower()
     if wanted_line_status not in {"open", "closed", "all"}:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            # A bare 422, as elsewhere here: Starlette renamed the constant.
+                status_code=422,
             detail=f"lineStatus must be open, closed or all -- not {line_status!r}",
         )
     if wanted_line_status == "open":
@@ -590,7 +591,8 @@ def get_register(
         wanted_type = line_type.strip().upper()
         if wanted_type not in LINE_TYPES:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                # A bare 422, as elsewhere here: Starlette renamed the constant.
+                status_code=422,
                 detail=f"lineType must be one of {', '.join(LINE_TYPES)} -- not {line_type!r}",
             )
         lines = tuple(line for line in lines if line.line_type == wanted_type)

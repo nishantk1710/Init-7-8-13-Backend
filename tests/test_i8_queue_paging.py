@@ -1200,3 +1200,33 @@ class TestStockSplitOnTheRegister:
 
         assert (Decimal(row["usableStock"]), Decimal(row["damagedStock"])) == (0, 2)
         assert row["stockConditionKnown"] is True
+
+
+class TestTheUnifiedRegisterListing:
+    """The lineType filter, end to end through the endpoint.
+
+    Added after `GET /register?lineType=NEW_PURCHASE` answered 500 on the
+    first local run: every check until then was on the rules and the mapper
+    in isolation, and the endpoint itself had none.
+    """
+
+    def test_the_repair_half_still_answers(self, queues) -> None:
+        queues.lines = (repair_line(1),)
+        assert queues.client.get(REGISTER, params={"lineType": "REPAIR"}).status_code == 200
+
+    def test_asking_for_new_purchases_answers(self, queues) -> None:
+        queues.lines = (repair_line(1),)
+        response = queues.client.get(REGISTER, params={"lineType": "NEW_PURCHASE"})
+        assert response.status_code == 200, response.text
+
+    def test_a_new_purchase_line_is_listed_and_typed(self, queues) -> None:
+        queues.lines = (
+            repair_line(1),
+            repair_line(2, line_type="NEW_PURCHASE", item_category="0"),
+        )
+        body = queues.client.get(REGISTER, params={"lineType": "NEW_PURCHASE"}).json()
+        assert [item["lineType"] for item in body["items"]] == ["NEW_PURCHASE"]
+
+    def test_an_unknown_line_type_is_refused_not_crashed(self, queues) -> None:
+        queues.lines = (repair_line(1),)
+        assert queues.client.get(REGISTER, params={"lineType": "SPARES"}).status_code == 422
