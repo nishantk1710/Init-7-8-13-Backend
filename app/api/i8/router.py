@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.i8.mappers import (
+    material_history,
     attestation_item,
     coding_candidate_item,
     coding_candidate_meta,
@@ -805,6 +806,9 @@ def get_repair_line(
                 getattr(view.coverage, "request_links", {}).get(request.key),
                 _reference_typed(snapshot, request.purchase_requisition, request.item),
             ),
+            material_history=material_history(
+                snapshot.history_for_material(request.material_id, plant=request.plant)
+            ),
         )
 
     line = snapshot.line(document, item)
@@ -821,6 +825,9 @@ def get_repair_line(
             view.coverage.covered.get(line.key),
             getattr(view.coverage, "links", {}).get(line.key),
             _reference_typed(snapshot, line.pr_number, line.pr_item),
+        ),
+        material_history=material_history(
+            snapshot.history_for_material(line.material_id, plant=line.plant)
         ),
     )
 

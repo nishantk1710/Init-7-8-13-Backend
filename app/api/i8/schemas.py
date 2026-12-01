@@ -496,9 +496,27 @@ class LifecycleStage(I8Model):
     days_since: int | None = None
 
 
+class MaterialHistoryItem(I8Model):
+    """One earlier repair or purchase of the same material."""
+
+    raised_at: date | None
+    line_type: str
+    status: str
+    plant: str | None = None
+    purchase_requisition: str | None = None
+    requisition_item: str | None = None
+    purchase_order: str | None = None
+    order_item: str | None = None
+    value: Decimal | None = None
+
+
 class RepairDetail(I8Model):
     line: RepairChain
     timeline: list[LifecycleStage]
+    material_history: list[MaterialHistoryItem] = []
+    """Everything asked for on this material, newest first -- repairs and
+    purchases together. Empty from a backend that predates it, and empty where
+    the register holds nothing else for the part."""
 
 
 # --- Attestation and declarations (W5.3) ------------------------------------

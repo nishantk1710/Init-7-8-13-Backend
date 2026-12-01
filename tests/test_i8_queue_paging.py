@@ -207,6 +207,13 @@ def queues(factory):
             request=lambda banfn, bnfpo: next(
                 (r for r in state.requests if r.key == (banfn, bnfpo)), None
             ),
+            # The real Snapshot merges four sources and de-duplicates a
+            # converted PR (1-Dec-2026); none of that is what these tests are
+            # about, so the stub answers with nothing. Present rather than
+            # absent so the detail route is exercised as it really runs.
+            purchase_lines=(),
+            acquisitions=(),
+            history_for_material=lambda material_id, plant=None: (),
         )
 
     app.dependency_overrides[get_db] = _db

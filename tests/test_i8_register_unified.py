@@ -203,3 +203,114 @@ class TestANewPurchaseGetsAShorterLifecycle:
         po = next(s for s in timeline(self._line(), date(2026, 10, 1)) if s.stage == "po_raised")
         assert po.label == "Purchase order raised"
         assert "Repair PO" not in (po.evidence or "")
+
+
+class TestTheMaterialHistoryPanel:
+    """Everything asked for on one material, repair and purchase together.
+
+    The panel the detail page needs to answer the question the register exists
+    to raise: has this part been repaired over and over, or bought new over and
+    over, and which was happening when.
+    """
+
+    @staticmethod
+    def _snapshot(**over):
+        from datetime import datetime, timezone
+        from decimal import Decimal
+
+        from app.initiatives.i8.acquisitions import NewAcquisition
+        from app.initiatives.i8.register import RegisterStats
+        from app.initiatives.i8.universe import UniverseStats
+
+        fields = dict(
+            reference_date=date(2026, 11, 24),
+            built_at=datetime(2026, 11, 24, tzinfo=timezone.utc),
+            build_seconds=1.0,
+            lines=(),
+            register_stats=RegisterStats(),
+            universe=(),
+            universe_stats=UniverseStats(rows=0, materials=0, plants=0),
+            acquisitions=(),
+        )
+        fields.update(over)
+        return service.Snapshot(**fields)
+
+    @staticmethod
+    def _po_line(**over):
+        from decimal import Decimal
+        from types import SimpleNamespace
+
+        values = dict(
+            material_id="8000000944", plant="1300", pr_number="1000295350", pr_item="00010",
+            purchasing_document="4100106799", item="00010", net_price=Decimal("3156820.00"),
+            line_type=register.NEW_PURCHASE, line_status=register.CLOSED,
+            raised_at=date(2025, 2, 3), pr_requested_on=date(2025, 1, 31),
+        )
+        values.update(over)
+        return SimpleNamespace(**values)
+
+    @staticmethod
+    def _acquisition(**over):
+        from decimal import Decimal
+
+        from app.initiatives.i8.acquisitions import NewAcquisition
+
+        values = dict(
+            purchasing_document="1000295350", item="00010", material_id="8000000944",
+            plant="1300", description="SCREEN DABMAR", ordered_qty=Decimal("1"),
+            raised_at=date(2025, 1, 31), document_type="PR", requested_by="BINCO",
+        )
+        values.update(over)
+        return NewAcquisition(**values)
+
+    def test_a_converted_new_buy_pr_is_listed_once_not_twice(self) -> None:
+        """It is in acquisitions as the requisition AND in purchase_lines as
+        the order. Listing both would make the part look bought twice as often
+        as it was -- which is the number a reader of this panel is counting."""
+        snap = self._snapshot(
+            purchase_lines=(self._po_line(),),
+            acquisitions=(self._acquisition(),),
+        )
+        history = snap.history_for_material("8000000944")
+        assert len(history) == 1
+
+    def test_the_order_wins_because_it_knows_more(self) -> None:
+        """Vendor, price and whether it has been received are on the order."""
+        snap = self._snapshot(
+            purchase_lines=(self._po_line(),), acquisitions=(self._acquisition(),)
+        )
+        entry = snap.history_for_material("8000000944")[0]
+        assert entry.purchase_order == "4100106799"
+        assert entry.status == register.ORDERED_RECEIVED
+        assert entry.value is not None
+
+    def test_an_unconverted_new_buy_pr_is_still_listed(self) -> None:
+        snap = self._snapshot(acquisitions=(self._acquisition(purchasing_document="1000326982"),))
+        history = snap.history_for_material("8000000944")
+        assert len(history) == 1
+        assert history[0].status == register.PR_RAISED
+        assert history[0].purchase_order is None
+
+    def test_direct_purchase_orders_are_left_out(self) -> None:
+        """As they are left out of the register itself (ruled 1-Dec-2026)."""
+        snap = self._snapshot(acquisitions=(self._acquisition(document_type="PO"),))
+        assert snap.history_for_material("8000000944") == ()
+
+    def test_repairs_and_purchases_appear_together_newest_first(self) -> None:
+        repair = self._po_line(
+            material_id="8000000944", pr_number="2000028722", purchasing_document="4500001706",
+            line_type=register.REPAIR, line_status=register.OPEN,
+            pr_requested_on=date(2025, 7, 17),
+        )
+        snap = self._snapshot(
+            lines=(repair,),
+            purchase_lines=(self._po_line(),),
+            acquisitions=(self._acquisition(),),
+        )
+        history = snap.history_for_material("8000000944")
+        assert [e.line_type for e in history] == [register.REPAIR, register.NEW_PURCHASE]
+        assert [e.raised_at for e in history] == [date(2025, 7, 17), date(2025, 1, 31)]
+
+    def test_another_material_is_not_in_it(self) -> None:
+        snap = self._snapshot(purchase_lines=(self._po_line(material_id="8000000493"),))
+        assert snap.history_for_material("8000000944") == ()

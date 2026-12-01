@@ -42,6 +42,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
+from decimal import Decimal
 
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -64,8 +65,13 @@ from app.initiatives.i8.config import I8Settings, get_i8_settings
 from app.initiatives.i8.declarations import DeclarationRow, build_queue
 from app.initiatives.i8.new_item_price import MissingPrice
 from app.initiatives.i8.register import (
+    CLOSED,
     NEW_PURCHASE,
     OPEN,
+    ORDERED_OPEN,
+    ORDERED_RECEIVED,
+    PR_RAISED,
+    REPAIR,
     RegisterStats,
     RepairLine,
     fetch_candidate_lines,
@@ -275,6 +281,30 @@ def activity_coverage(db: Session, *, reference_date: date) -> date | None:
 
 
 @dataclass(frozen=True)
+class MaterialHistoryEntry:
+    """One thing that was asked for, for one material: a repair or a purchase.
+
+    The detail page's "every requisition for this material" panel. It is the
+    one view that answers the question the register exists to raise -- has this
+    part been repaired over and over, or bought new over and over, and which
+    was happening when -- and it is assembled from what the snapshot already
+    holds rather than read again.
+    """
+
+    raised_at: date | None
+    line_type: str
+    status: str
+    plant: str | None
+    purchase_requisition: str | None
+    requisition_item: str | None
+    purchase_order: str | None
+    order_item: str | None
+    value: Decimal | None
+    """The PO line's net price where there is a PO line. None on a requisition
+    nobody has priced yet -- never zero, which would read as free."""
+
+
+@dataclass(frozen=True)
 class Snapshot:
     """Everything I08 serves, as of one reference date."""
 
@@ -357,13 +387,116 @@ class Snapshot:
     def lines_for_material(self, material_id: str) -> tuple[RepairLine, ...]:
         return tuple(line for line in self.lines if line.material_id == material_id)
 
+    def history_for_material(
+        self, material_id: str, *, plant: str | None = None
+    ) -> tuple[MaterialHistoryEntry, ...]:
+        """Everything asked for on one material, newest first.
+
+        Merged from what the build already produced -- repair PO lines, new
+        purchase PO lines, repair PRs with no PO, and the new-buy PRs in
+        ``acquisitions`` -- so no query is run for it.
+
+        **The trap this handles:** a new-buy PR that became a PO is in BOTH
+        ``acquisitions`` (as the requisition) and ``purchase_lines`` (as the
+        order). Listing both would show one purchase twice, and would make a
+        part look bought more often than it was -- which is exactly the number
+        a reader of this panel is counting. The order wins: it knows the
+        vendor, the price and whether it has been received.
+
+        Direct PO lines in ``acquisitions`` are left out, as they are left out
+        of the register itself (ruled 1-Dec-2026): ~102 across the whole
+        80-series, all but a handful before 2019.
+        """
+        entries: list[MaterialHistoryEntry] = []
+        ordered_from: set[tuple[str, str]] = set()
+
+        for line in tuple(self.lines) + tuple(self.purchase_lines):
+            if line.material_id != material_id:
+                continue
+            if plant is not None and line.plant != plant:
+                continue
+            if line.pr_number and line.pr_item:
+                ordered_from.add((line.pr_number, line.pr_item))
+            entries.append(
+                MaterialHistoryEntry(
+                    raised_at=getattr(line, "pr_requested_on", None) or line.raised_at,
+                    line_type=line.line_type,
+                    status=ORDERED_RECEIVED if line.line_status == CLOSED else ORDERED_OPEN,
+                    plant=line.plant,
+                    purchase_requisition=line.pr_number,
+                    requisition_item=line.pr_item,
+                    purchase_order=line.purchasing_document,
+                    order_item=line.item,
+                    value=line.net_price,
+                )
+            )
+
+        for request in self.repair_requests:
+            if request.material_id != material_id:
+                continue
+            if plant is not None and request.plant != plant:
+                continue
+            entries.append(
+                MaterialHistoryEntry(
+                    raised_at=request.requested_on,
+                    line_type=REPAIR,
+                    status=PR_RAISED,
+                    plant=request.plant,
+                    purchase_requisition=request.purchase_requisition,
+                    requisition_item=request.item,
+                    purchase_order=None,
+                    order_item=None,
+                    value=None,
+                )
+            )
+
+        for purchase in self.acquisitions:
+            if purchase.material_id != material_id or purchase.document_type != "PR":
+                continue
+            if plant is not None and purchase.plant != plant:
+                continue
+            if (purchase.purchasing_document, purchase.item) in ordered_from:
+                continue
+            entries.append(
+                MaterialHistoryEntry(
+                    raised_at=purchase.raised_at,
+                    line_type=NEW_PURCHASE,
+                    status=PR_RAISED,
+                    plant=purchase.plant,
+                    purchase_requisition=purchase.purchasing_document,
+                    requisition_item=purchase.item,
+                    purchase_order=None,
+                    order_item=None,
+                    value=None,
+                )
+            )
+
+        # Newest first, and a stable order among entries raised the same day --
+        # several items of one PR routinely share a date.
+        return tuple(
+            sorted(
+                entries,
+                key=lambda e: (
+                    e.raised_at or date.min,
+                    e.purchase_requisition or "",
+                    e.requisition_item or "",
+                ),
+                reverse=True,
+            )
+        )
+
     @property
     def _lines_by_key(self) -> dict[tuple[str, str], RepairLine]:
         # Built lazily and memoised on the instance. The dataclass is frozen,
         # so object.__setattr__ is how a cached attribute gets there.
         cached = self.__dict__.get("_key_index")
         if cached is None:
-            cached = {line.key: line for line in self.lines}
+            # Both halves: a new-purchase row is a row somebody can click, and
+            # indexing only `lines` made its detail page 404. This index is a
+            # lookup by (EBELN, EBELP), not a population anything counts, so
+            # joining them here carries none of the risk that keeps them apart
+            # in `lines` itself.
+            cached = {line.key: line for line in tuple(self.lines) + tuple(self.purchase_lines)}
             object.__setattr__(self, "_key_index", cached)
         return cached
 

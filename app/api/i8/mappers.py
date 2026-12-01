@@ -22,6 +22,7 @@ from app.api.i8.schemas import (
     DeclarationMeta,
     DepartmentOption,
     LifecycleStage,
+    MaterialHistoryItem,
     MaterialReference,
     PlantReference,
     RegisterFacets,
@@ -385,6 +386,29 @@ def _declared_stage(
         evidence=evidence,
         days_since=days_between(attestation.attested_at.date(), today),
     )
+
+
+def material_history(entries) -> list[MaterialHistoryItem]:
+    """The detail page's "every requisition for this material" panel.
+
+    A straight projection of what ``Snapshot.history_for_material`` assembled;
+    the merging, the de-duplication of a converted PR and the ordering all
+    happen there, once per build, rather than per request.
+    """
+    return [
+        MaterialHistoryItem(
+            raised_at=entry.raised_at,
+            line_type=entry.line_type,
+            status=entry.status,
+            plant=entry.plant,
+            purchase_requisition=entry.purchase_requisition,
+            requisition_item=entry.requisition_item,
+            purchase_order=entry.purchase_order,
+            order_item=entry.order_item,
+            value=entry.value,
+        )
+        for entry in entries
+    ]
 
 
 def timeline(
