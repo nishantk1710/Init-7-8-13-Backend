@@ -23,6 +23,7 @@ from app.api.i8.schemas import (
     DepartmentOption,
     LifecycleStage,
     MaterialHistoryItem,
+    RegisterSignal,
     MaterialReference,
     PlantReference,
     RegisterFacets,
@@ -386,6 +387,20 @@ def _declared_stage(
         evidence=evidence,
         days_since=days_between(attestation.attested_at.date(), today),
     )
+
+
+def register_signals(found) -> list[RegisterSignal]:
+    """The signals, as the API sends them. The rules live in
+    :mod:`app.initiatives.i8.signals`; this only shapes them."""
+    return [
+        RegisterSignal(
+            code=signal.code,
+            headline=signal.headline,
+            detail=signal.detail,
+            evidence=list(signal.evidence),
+        )
+        for signal in found
+    ]
 
 
 def material_history(entries) -> list[MaterialHistoryItem]:

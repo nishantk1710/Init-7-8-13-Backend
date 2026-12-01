@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.api.i8.mappers import (
     material_history,
+    register_signals,
     attestation_item,
     coding_candidate_item,
     coding_candidate_meta,
@@ -809,6 +810,9 @@ def get_repair_line(
             material_history=material_history(
                 snapshot.history_for_material(request.material_id, plant=request.plant)
             ),
+            signals=register_signals(
+                snapshot.signals_for_material(request.material_id, plant=request.plant)
+            ),
         )
 
     line = snapshot.line(document, item)
@@ -828,6 +832,9 @@ def get_repair_line(
         ),
         material_history=material_history(
             snapshot.history_for_material(line.material_id, plant=line.plant)
+        ),
+        signals=register_signals(
+            snapshot.signals_for_material(line.material_id, plant=line.plant)
         ),
     )
 

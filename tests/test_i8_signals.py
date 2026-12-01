@@ -26,6 +26,7 @@ TODAY = date(2026, 11, 24)
 
 def entry(**over) -> MaterialHistoryEntry:
     values = dict(
+        material_id="8000000944",
         raised_at=date(2026, 1, 10),
         line_type=REPAIR,
         status=ORDERED_OPEN,

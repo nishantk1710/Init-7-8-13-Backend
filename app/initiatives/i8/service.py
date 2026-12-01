@@ -81,6 +81,7 @@ from app.initiatives.i8.register import (
     timed_step,
 )
 from app.initiatives.i8.repair_references import load_repair_references
+from app.initiatives.i8.signals import Signal, signals_for
 from app.initiatives.i8.requisitions import (
     RepairRequest,
     fetch_repair_order_lines,
@@ -291,6 +292,7 @@ class MaterialHistoryEntry:
     holds rather than read again.
     """
 
+    material_id: str
     raised_at: date | None
     line_type: str
     status: str
@@ -410,18 +412,50 @@ class Snapshot:
         of the register itself (ruled 1-Dec-2026): ~102 across the whole
         80-series, all but a handful before 2019.
         """
+        entries = [
+            entry
+            for entry in self._history_index.get(material_id, ())
+            if plant is None or entry.plant == plant
+        ]
+        return tuple(entries)
+
+    def signals_for_material(
+        self, material_id: str, *, plant: str | None = None
+    ) -> tuple[Signal, ...]:
+        """What the register noticed about this part at this plant.
+
+        Read off the indexed history, so this costs a dict lookup and a pass
+        over one material's entries. ``reference_date`` is the snapshot's own,
+        never today's: a signal that says "287 days late" must mean 287 days
+        late as at the data, or it drifts every time the page is opened.
+        """
+        return signals_for(
+            self.history_for_material(material_id, plant=plant),
+            today=self.reference_date,
+        )
+
+    @property
+    def _history_index(self) -> dict[str, tuple[MaterialHistoryEntry, ...]]:
+        """Every material's history, built once per snapshot.
+
+        The signals ask for one material's history about 1,500 times per build.
+        Rescanning both halves of the register each time is quadratic in the
+        number of lines, which at 7,889 is the difference between a build that
+        notices and one that does not.
+        """
+        cached = self.__dict__.get("_history_by_material")
+        if cached is not None:
+            return cached
+
         entries: list[MaterialHistoryEntry] = []
         ordered_from: set[tuple[str, str]] = set()
 
         for line in tuple(self.lines) + tuple(self.purchase_lines):
-            if line.material_id != material_id:
-                continue
-            if plant is not None and line.plant != plant:
-                continue
             if line.pr_number and line.pr_item:
                 ordered_from.add((line.pr_number, line.pr_item))
             entries.append(
                 MaterialHistoryEntry(
+                    material_id=line.material_id,
                     raised_at=getattr(line, "pr_requested_on", None) or line.raised_at,
                     line_type=line.line_type,
                     status=ORDERED_RECEIVED if line.line_status == CLOSED else ORDERED_OPEN,
@@ -436,12 +470,9 @@ class Snapshot:
             )
 
         for request in self.repair_requests:
-            if request.material_id != material_id:
-                continue
-            if plant is not None and request.plant != plant:
-                continue
             entries.append(
                 MaterialHistoryEntry(
+                    material_id=request.material_id,
                     raised_at=request.requested_on,
                     line_type=REPAIR,
                     status=PR_RAISED,
@@ -456,14 +487,13 @@ class Snapshot:
             )
 
         for purchase in self.acquisitions:
-            if purchase.material_id != material_id or purchase.document_type != "PR":
-                continue
-            if plant is not None and purchase.plant != plant:
+            if purchase.document_type != "PR":
                 continue
             if (purchase.purchasing_document, purchase.item) in ordered_from:
                 continue
             entries.append(
                 MaterialHistoryEntry(
+                    material_id=purchase.material_id,
                     raised_at=purchase.raised_at,
                     line_type=NEW_PURCHASE,
                     status=PR_RAISED,
@@ -479,17 +509,20 @@ class Snapshot:
 
         # Newest first, and a stable order among entries raised the same day --
         # several items of one PR routinely share a date.
-        return tuple(
-            sorted(
-                entries,
-                key=lambda e: (
-                    e.raised_at or date.min,
-                    e.purchase_requisition or "",
-                    e.requisition_item or "",
-                ),
-                reverse=True,
-            )
+        entries.sort(
+            key=lambda e: (
+                e.raised_at or date.min,
+                e.purchase_requisition or "",
+                e.requisition_item or "",
+            ),
+            reverse=True,
         )
+        grouped: dict[str, list[MaterialHistoryEntry]] = {}
+        for entry in entries:
+            grouped.setdefault(entry.material_id, []).append(entry)
+        index = {key: tuple(value) for key, value in grouped.items()}
+        object.__setattr__(self, "_history_by_material", index)
+        return index
 
     @property
     def _lines_by_key(self) -> dict[tuple[str, str], RepairLine]:

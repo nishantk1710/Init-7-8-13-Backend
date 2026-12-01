@@ -510,9 +510,22 @@ class MaterialHistoryItem(I8Model):
     value: Decimal | None = None
 
 
+class RegisterSignal(I8Model):
+    """One thing the register noticed about this part, and what says so."""
+
+    code: str
+    headline: str
+    detail: str
+    evidence: list[str] = []
+
+
 class RepairDetail(I8Model):
     line: RepairChain
     timeline: list[LifecycleStage]
+    signals: list[RegisterSignal] = []
+    """What the register noticed about this part. Empty is the normal case and
+    means nothing is wrong, not that nothing was checked -- the screen says so
+    in those words."""
     material_history: list[MaterialHistoryItem] = []
     """Everything asked for on this material, newest first -- repairs and
     purchases together. Empty from a backend that predates it, and empty where

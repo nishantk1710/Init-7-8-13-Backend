@@ -214,6 +214,7 @@ def queues(factory):
             purchase_lines=(),
             acquisitions=(),
             history_for_material=lambda material_id, plant=None: (),
+            signals_for_material=lambda material_id, plant=None: (),
         )
 
     app.dependency_overrides[get_db] = _db
