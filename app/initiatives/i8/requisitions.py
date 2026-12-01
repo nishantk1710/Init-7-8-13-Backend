@@ -464,6 +464,7 @@ def load_repair_requests(
     reservation_lines: Sequence[Mapping] | None = None,
     also_read: Iterable[str] = (),
     requisitions_out: dict[tuple[str, str], Mapping] | None = None,
+    by_document_type: bool = False,
 ) -> tuple[tuple[RepairRequest, ...], RequestStats]:
     """The open repair PRs, read in three batches and classified in Python.
 
@@ -520,7 +521,8 @@ def load_repair_requests(
             ((row["banfn"], row["bnfpo"]), row) for row in eban_rows if row["banfn"] and row["bnfpo"]
         )
     requests, stats = classify_repair_requests(
-        resb_rows, eban_rows, back_pointers, headers, cfg, reference_date, forward_pointers
+        resb_rows, eban_rows, back_pointers, headers, cfg, reference_date, forward_pointers,
+        by_document_type=by_document_type,
     )
     logger.info(
         "I08 repair PRs: %d open with no PO yet (left out: %d deleted, %d with a live PO, "

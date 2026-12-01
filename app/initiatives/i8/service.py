@@ -64,6 +64,7 @@ from app.initiatives.i8.config import I8Settings, get_i8_settings
 from app.initiatives.i8.declarations import DeclarationRow, build_queue
 from app.initiatives.i8.new_item_price import MissingPrice
 from app.initiatives.i8.register import (
+    NEW_PURCHASE,
     OPEN,
     RegisterStats,
     RepairLine,
@@ -312,6 +313,13 @@ class Snapshot:
     """The newest activity in the data (:func:`activity_coverage`). None when
     no activity view could be read."""
 
+    purchase_lines: tuple[RepairLine, ...] = ()
+    """The new-purchase PO lines, when I8_UNIFIED_REGISTER_ENABLED is on; empty
+    otherwise. Held apart from ``lines`` on purpose: ``lines`` feeds
+    ``open_repair_index``, and through it the reservation assistant's answer to
+    "is a repair already open for this part". A new purchase must never be able
+    to answer that, so the two never merge outside the register's own response."""
+
     repair_requests: tuple[RepairRequest, ...] = ()
     """Open repair PRs with no PO yet (requisitions.py), ordered by PR date.
     Kept apart from ``lines`` on purpose: every reader of ``lines`` -- the
@@ -404,6 +412,16 @@ def build_snapshot(
             lines, register_stats = load_repair_lines(
                 db, cfg, today=reference_date, candidates=candidates, sources=sources
             )
+            # The other half of the unified register (1-Dec-2026): the same
+            # pipeline over the same pull, gated on the standard item category
+            # instead of the repair one. Kept in its own list -- see
+            # Snapshot.purchase_lines for why it must not join `lines`.
+            purchase_lines: list[RepairLine] = []
+            if cfg.unified_register_enabled:
+                purchase_lines, _ = load_repair_lines(
+                    db, cfg, today=reference_date, candidates=candidates,
+                    sources=sources, line_type=NEW_PURCHASE,
+                )
             # The repair orders' lines, read once: they name the open repair
             # PRs, and they tell a repair PR from a new-buy one.
             reservation_lines = fetch_repair_order_lines(db, cfg, sources=sources)
@@ -422,6 +440,7 @@ def build_snapshot(
                 reservation_lines=reservation_lines,
                 also_read=(line.pr_number for line in lines if line.pr_number),
                 requisitions_out=requisitions,
+                by_document_type=cfg.unified_register_enabled,
             )
             lines = with_requisition_details(
                 lines, requisitions, index_reservations(reservation_lines, cfg)
@@ -464,6 +483,7 @@ def build_snapshot(
         built_at=datetime.now(timezone.utc),
         build_seconds=round(elapsed, 2),
         lines=tuple(lines),
+        purchase_lines=tuple(purchase_lines),
         register_stats=register_stats,
         universe=tuple(universe),
         universe_stats=universe_stats,
