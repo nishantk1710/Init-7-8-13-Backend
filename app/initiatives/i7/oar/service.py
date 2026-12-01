@@ -654,7 +654,11 @@ def run_oar_similarity(
 
     settings = get_settings()
     policy = policy or default_policy()
-    category_gate = GateConfig.from_settings(settings.oar_category_gate_enabled, settings.oar_category_gate_hard_axes)
+    # Built from settings, then checked AGAIN at the point of use: the axes must be approved in the taxonomy, and a
+    # preview (shadow-only) configuration is refused. Both raise before any run row is created or any work is done.
+    category_gate = GateConfig.from_settings(
+        settings.oar_category_gate_enabled, settings.oar_category_gate_hard_axes
+    ).ensure_approved()
     provider = provider or BgeEmbeddingProvider(batch_size=settings.i7_oar_embedding_batch_size)
     config = config or RetrievalConfig.from_settings(settings)
     session_factory = get_sessionmaker()
@@ -699,7 +703,7 @@ def run_oar_similarity(
                 OarRun.inventory_run_id == inventory_run_id,
                 OarRun.policy_id == policy.policy_id,
                 OarRun.policy_version == policy.policy_version,
-                OarRun.algorithm_version == algorithm_version_for(policy, category_gate.enabled),
+                OarRun.algorithm_version == algorithm_version_for(policy, category_gate),
                 OarRun.embedding_model_version == embedding_version,
                 OarRun.retrieval_config == config.describe(),
                 OarRun.status == STATUS_SUCCEEDED,
@@ -729,7 +733,7 @@ def run_oar_similarity(
             inventory_run_id=inventory_run_id,
             policy_id=policy.policy_id,
             policy_version=policy.policy_version,
-            algorithm_version=algorithm_version_for(policy, category_gate.enabled),
+            algorithm_version=algorithm_version_for(policy, category_gate),
             embedding_model=provider.model_name if provider.is_available else None,
             embedding_model_version=embedding_version,
             structured_weight=Decimal(str(policy.similarity.structural_weight)),

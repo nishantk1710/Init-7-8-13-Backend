@@ -3,6 +3,10 @@
     python -m scripts.oar_category_shadow                       # the whole population, report on the terminal
     python -m scripts.oar_category_shadow --csv blocked.csv     # also write the sampled rejected pairs for review
     python -m scripts.oar_category_shadow --limit 100 --sample-targets 500
+    python -m scripts.oar_category_shadow --hard-axes bearing.element,valve.type   # apply these APPROVED axes
+    python -m scripts.oar_category_shadow --hard-axes proposed                     # PREVIEW of unapproved axes
+
+By default no axis is applied (none is approved): the report shows the category check alone.
 
 It loads the targets and donors exactly as an OAR run does, attaches the PERSISTED classifications, runs the engine
 twice in memory (gate off, gate on) and prints the comparison. It writes NOTHING to the database and does not touch
@@ -33,7 +37,12 @@ from app.shared.material_classification.gate import GateConfig
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Shadow report for the OAR category gate (read-only).")
-    parser.add_argument("--hard-axes", default="", help="comma-separated axis ids to apply as hard (default: every proposed hard axis)")
+    parser.add_argument(
+        "--hard-axes", default="",
+        help="comma-separated axis ids to apply as hard; each must be APPROVED in the taxonomy (default: none, so the "
+             "gate is category-only; naming a proposed axis is an error). 'proposed' is a shadow-only PREVIEW of every "
+             "proposed hard axis, labelled as unapproved; it can never be used for a real run.",
+    )
     parser.add_argument("--sample-targets", type=int, default=300, help="targets whose rejected pairs are listed")
     parser.add_argument("--limit", type=int, default=40, help="rejected pairs printed")
     parser.add_argument("--csv", help="write the sampled rejected pairs to this file for review")
@@ -45,7 +54,17 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = get_settings()
     policy = default_policy()
-    gate = GateConfig.from_settings(True, args.hard_axes)
+    # Two separate constructions. A normal gate takes APPROVED axes only (the taxonomy's ``Axis.status``); naming a
+    # proposed one is refused. A PREVIEW applies the proposals to size them: flagged, shadow-only, and refused by the
+    # real OAR run.
+    try:
+        gate = (
+            GateConfig.preview() if args.hard_axes.strip().lower() == "proposed"
+            else GateConfig.from_settings(True, args.hard_axes)
+        )
+    except ValueError as exc:
+        print(f"{exc}\n(use --hard-axes proposed to PREVIEW unapproved axes in the shadow report)", file=sys.stderr)
+        return 2
     config = RetrievalConfig.from_settings(settings)
 
     with get_sessionmaker()() as session:

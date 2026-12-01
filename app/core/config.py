@@ -1120,13 +1120,16 @@ class Settings(BaseSettings):
 
     # The OAR Category / Subcategory gate (docs/i07_material_classification.md). OFF by default: with it off the OAR
     # run is exactly what it was -- no classification is read, no candidate is filtered, and the run key is unchanged.
-    # On, a candidate whose reliable (HIGH or MEDIUM) category differs from the target's is rejected after the
-    # existing eligibility checks and before similarity scoring, and so is one whose HIGH subcategory value on an
-    # approved exclusive axis conflicts. LOW classifications never block. Turn it on only after the shadow report
-    # (scripts/oar_category_shadow.py) has been reviewed and the business decisions in the doc are approved.
+    # On, a candidate is checked after the existing eligibility checks and before similarity scoring, by how sure the
+    # classification is of BOTH materials: LOW (or unclassified) on either side -> not checked; both reliable
+    # (HIGH or MEDIUM) and different categories -> rejected; both HIGH and the same category -> also rejected if an
+    # APPROVED exclusive axis conflicts. MEDIUM never takes part in an axis check. Turn it on only after the shadow
+    # report (scripts/oar_category_shadow.py) has been reviewed and the business decisions in the doc are approved.
     oar_category_gate_enabled: bool = False
-    # Comma-separated axis ids that may reject (e.g. "bearing.element,valve.type"). Blank = every axis the taxonomy
-    # proposes as hard -- none of which is business-approved yet, so name the approved ones here when enabling.
+    # Comma-separated ids of the approved exclusive axes to SWITCH ON (e.g. "bearing.element,valve.type"). Blank = no
+    # hard-axis check, so the gate is category-only. This only SELECTS: an axis must already be approved in the taxonomy
+    # (Axis.status == "approved"), and naming a proposed, soft or unknown axis raises ValueError when an OAR run starts.
+    # Nothing is approved today.
     oar_category_gate_hard_axes: str = ""
 
     # Targets pre-scored together (one matrix product per batch). Bounds the

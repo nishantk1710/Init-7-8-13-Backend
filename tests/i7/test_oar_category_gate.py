@@ -39,9 +39,14 @@ from app.initiatives.i7.policy.dev_fixtures import load_mock_max_stock_policy, l
 from app.initiatives.i7.policy.thresholds import SimilarityPolicy
 from app.shared.material_classification import ClassificationRef, GateConfig, GateOutcome, decide
 from app.shared.material_classification.gate import GateConfig as _GateConfig
+from app.shared.material_classification.taxonomy import TAXONOMY
+from tests.i7.gate_approval import approved_gate
 
 NO_TEXT = PrecomputedEmbeddingProvider(None)
-GATE = GateConfig.from_settings(True)
+# These tests exercise the axis check, so the gate is built with every axis the taxonomy proposes as hard marked
+# approved FOR THE DURATION OF THE BUILD (tests/i7/gate_approval.py). Nothing is approved in production:
+# ``GateConfig.from_settings(True)`` is category-only (see test_oar_confidence_matching.py).
+GATE = approved_gate(*TAXONOMY.hard_axes())
 GATE_OFF = GateConfig.from_settings(False)
 CATEGORY = EligibilityRejection.CATEGORY_MISMATCH.value
 AXIS = EligibilityRejection.SUBCATEGORY_AXIS_MISMATCH.value
@@ -139,7 +144,7 @@ def test_a_hard_axis_conflict_is_rejected_and_an_unknown_value_is_not():
 
 
 def test_an_axis_that_is_not_configured_as_hard_never_rejects():
-    only_valves = GateConfig.from_settings(True, "valve.type")
+    only_valves = approved_gate("valve.type")
     target = part("T", classification=H("bearing", bearing__element="ball"))
     population = [part("TAPER", classification=H("bearing", bearing__element="tapered_roller"))]
     assert chosen(exact(target, population, only_valves)) == ["TAPER"]
@@ -207,8 +212,9 @@ def test_with_the_gate_off_the_two_stage_path_is_identical_too(exhaustive_below)
 
 def test_the_run_identity_changes_only_when_the_gate_is_on():
     pol = policy()
-    assert algorithm_version_for(pol) == algorithm_version_for(pol, False)
-    assert algorithm_version_for(pol, True) == algorithm_version_for(pol) + CATEGORY_GATE_SUFFIX
+    assert algorithm_version_for(pol) == algorithm_version_for(pol, None) == algorithm_version_for(pol, GATE_OFF)
+    on = algorithm_version_for(pol, GATE)
+    assert on.startswith(algorithm_version_for(pol) + CATEGORY_GATE_SUFFIX + ":") and on != algorithm_version_for(pol)
     assert algorithm_version_for(pol).startswith(ALGORITHM_VERSION)
 
 
