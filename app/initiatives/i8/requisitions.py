@@ -57,7 +57,7 @@ from app.core.logging import get_logger
 from app.initiatives.i8.aging import aging_bucket, elapsed_days
 from app.initiatives.i8.config import I8Settings, get_i8_settings
 from app.initiatives.i8.material_number import is_eighty_series
-from app.initiatives.i8.register import _HEADER_SQL, timed_step
+from app.initiatives.i8.register import _HEADER_SQL, is_repair_requisition, timed_step
 from app.initiatives.i8.staged import Sources, reading
 from app.shared.sql_lists import fetch_in_chunks
 
@@ -285,6 +285,7 @@ def classify_repair_requests(
     cfg: I8Settings,
     reference_date: date,
     forward_pointers: Mapping[tuple[str, str], Sequence[Mapping]] | None = None,
+    by_document_type: bool = False,
 ) -> tuple[tuple[RepairRequest, ...], RequestStats]:
     """The open repair PRs among ``resb_rows``, and how the rest fell out.
 
@@ -297,6 +298,19 @@ def classify_repair_requests(
     80-series parts only, in Python as everywhere else: the staged copies are
     narrowed with a superset LIKE, so the exact test has to happen here for a
     staged build and a direct one to agree.
+
+    ``by_document_type`` switches how a repair PR is RECOGNISED (1-Dec-2026,
+    behind ``I8_UNIFIED_REGISTER_ENABLED``). Off, it is a PR that a repair
+    order's 543 line names, which is how this module has always worked. On, it
+    is a PR whose document type says so (``is_repair_requisition``) -- SAP's
+    ruling of 30-Nov-2026, which also says RESB cannot identify a repairable.
+
+    The reservation does not stop being read when it is on. It stops being the
+    way a repair is identified and stays what it always was underneath: the
+    evidence that the repair order still wants the unit. A PR that names no
+    reservation at all is no longer excluded for it -- 3 of 6,343 repair PRs
+    on the 24-Nov-2026 export name none, and under the old rule those three
+    could not be seen at all.
     """
     reservation_lines: dict[tuple[str, str], list[Mapping]] = defaultdict(list)
     read = 0
@@ -312,9 +326,22 @@ def classify_repair_requests(
         if row["banfn"] and row["bnfpo"] and is_eighty_series(row["matnr"], cfg)
     }
 
+    # Which PRs are even candidates: the ones a repair order names, or -- since
+    # 1-Dec-2026, behind the switch -- the ones whose document type says they
+    # are repairs. Under the second rule a candidate may have no reservation
+    # lines at all, which is a state the loop below now has to allow.
+    if by_document_type:
+        candidates: dict[tuple[str, str], Sequence[Mapping]] = {
+            key: reservation_lines.get(key, [])
+            for key, pr in requisitions.items()
+            if is_repair_requisition(pr, cfg)
+        }
+    else:
+        candidates = dict(reservation_lines)
+
     counts = {"deleted": 0, "live_po": 0, "closed": 0, "not_found": 0}
     found: list[RepairRequest] = []
-    for key, lines in reservation_lines.items():
+    for key, lines in candidates.items():
         pr = requisitions.get(key)
         if pr is None:
             counts["not_found"] += 1
@@ -327,7 +354,12 @@ def classify_repair_requests(
             counts["live_po"] += 1
             continue
         open_lines = [line for line in lines if not is_reservation_line_closed(line, cfg)]
-        if not open_lines:
+        # Only a PR whose reservation lines are ALL closed is excluded for it.
+        # A PR with none at all is not: there is no repair order saying the
+        # unit is no longer wanted, so there is nothing to exclude it on. In
+        # the reservation-first path every candidate has at least one line, so
+        # this reads exactly as it did before.
+        if lines and not open_lines:
             counts["closed"] += 1
             continue
         found.append(_build_request(pr, open_lines, reference_date, cfg))
@@ -349,7 +381,17 @@ def _build_request(
 ) -> RepairRequest:
     # Two open 543 lines for one PR would be one repair asked for twice; the
     # lowest reservation and item is taken so the choice is stable.
-    line = min(open_lines, key=lambda r: (r["rsnum"] or "", r["rspos"] or ""))
+    #
+    # There may be none at all once a repair is recognised by its document type
+    # (1-Dec-2026): 3 of 6,343 repair PRs on the 24-Nov-2026 export name no
+    # reservation. Then the repair order and its reservation are simply not
+    # known, and the PR's own RSNUM -- empty on exactly those rows -- is what
+    # the request carries, rather than this raising on an empty sequence.
+    line = (
+        min(open_lines, key=lambda r: (r["rsnum"] or "", r["rspos"] or ""))
+        if open_lines
+        else None
+    )
     days = elapsed_days(raised_at=pr["badat"], today=reference_date)
     return RepairRequest(
         purchase_requisition=pr["banfn"],
@@ -364,8 +406,8 @@ def _build_request(
         department=pr["afnam"],
         requisition_status=pr["statu"],
         document_type=pr["bsart"],
-        repair_order=line["aufnr"],
-        reservation=line["rsnum"] or pr["rsnum"],
+        repair_order=line["aufnr"] if line else None,
+        reservation=(line["rsnum"] if line else None) or pr["rsnum"],
         days_open=days,
         aging_bucket=aging_bucket(days, cfg.aging_band_boundaries_list),
     )
