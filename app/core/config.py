@@ -146,6 +146,19 @@ class Settings(BaseSettings):
     # first thing here that needs the stronger grant.
     ingest_prefix: str = "odata"
 
+    # --- Training videos (home page) -----------------------------------------
+    #
+    # One how-to video per module, in a private container. The browser plays
+    # each straight from storage through a read-only link the backend signs
+    # with the app's managed identity (app/api/training.py), so no video byte
+    # passes through the app. Empty account: the one STORAGE_URL names.
+    training_storage_account: str = ""
+    training_container: str = "training"
+
+    # How long a play link works. Longer than any video, so a paused video
+    # still resumes; the page asks for fresh links when it is opened again.
+    training_link_minutes: int = 180
+
     # --- Delta schedule ---------------------------------------------------
     #
     # The timer runs inside this application rather than in a Logic App or a
