@@ -92,7 +92,12 @@ from typing import Any
 # source data next changed. Seen on the first local run of the branch, where
 # turning I8_UNIFIED_REGISTER_ENABLED on changed nothing because the stored
 # snapshot was still being served.
-CODEC_VERSION = 9
+# 10 since 2-Dec-2026: the Snapshot gained new_item_prices (MaterialPrice,
+# what each register part costs new) and RepairChain a `flagged` row marker. A
+# version-9 payload constructs -- it defaults to empty -- and would serve a
+# register that flags nothing and never raises the repair-above-new-price
+# signal, with no way to tell that from a register with nothing to say.
+CODEC_VERSION = 10
 _ALLOWED = "app.initiatives.i8."
 
 

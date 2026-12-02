@@ -36,6 +36,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from typing import Iterable, Sequence
 
 from app.initiatives.i8.config import I8Settings
@@ -55,7 +56,14 @@ REPAIR_STILL_OUT = "REPAIR_STILL_OUT"
 #: oldest of them for a long time. Backlog and duplication together.
 UNORDERED_BACKLOG = "UNORDERED_BACKLOG"
 
-SIGNAL_CODES: tuple[str, ...] = (REPAIR_STILL_OUT, UNORDERED_BACKLOG)
+#: A repair of this part was ordered for more than a new one costs.
+REPAIR_ABOVE_NEW_PRICE = "REPAIR_ABOVE_NEW_PRICE"
+
+SIGNAL_CODES: tuple[str, ...] = (
+    REPAIR_STILL_OUT,
+    UNORDERED_BACKLOG,
+    REPAIR_ABOVE_NEW_PRICE,
+)
 
 #: How many waiting requests it takes before the backlog is worth naming. Two,
 #: because one request waiting is a queue and two for the same part is a queue
@@ -111,12 +119,16 @@ def signals_for(
     history: Sequence,
     *,
     today: date,
+    new_price: Decimal | None = None,
     cfg: I8Settings | None = None,
 ) -> tuple[Signal, ...]:
     """What is worth saying about one material at one plant.
 
     ``history`` is a ``Snapshot.history_for_material`` result: everything asked
-    for on that part, newest first.
+    for on that part, newest first. ``new_price`` is what one costs new at this
+    plant (MBEW ``NEW``), or None where SAP does not price it -- which includes
+    the R1.00 placeholder, so a placeholder can never make a repair look
+    extravagant.
     """
     found: list[Signal] = []
 
@@ -182,5 +194,39 @@ def signals_for(
                 ),
             )
         )
+
+    # --- a repair dearer than a replacement --------------------------------
+    #
+    # Only against a real price. MBEW carries R1.00 as a placeholder on parts
+    # nobody has priced, and comparing against that would flag every repair
+    # ever ordered.
+    if new_price is not None and new_price > 0:
+        dearest = max(
+            (
+                entry
+                for entry in history
+                if entry.line_type == REPAIR and entry.value and entry.value > new_price
+            ),
+            key=lambda entry: entry.value,
+            default=None,
+        )
+        if dearest is not None:
+            over = (dearest.value / new_price * 100).quantize(Decimal("1"))
+            found.append(
+                Signal(
+                    code=REPAIR_ABOVE_NEW_PRICE,
+                    headline="A repair of this part cost more than a new one",
+                    detail=(
+                        f"The repair was ordered at {dearest.value:,.2f} against a new "
+                        f"price of {new_price:,.2f} -- {over}% of replacing it. Worth "
+                        "checking the price unit on the order before reading it as a "
+                        "loss, but as it stands repairing cost more than buying."
+                    ),
+                    evidence=(
+                        f"{_document(dearest)} -- raised {dearest.raised_at or 'date not recorded'}",
+                        f"MBEW NEW at this plant -- {new_price:,.2f}",
+                    ),
+                )
+            )
 
     return tuple(found)

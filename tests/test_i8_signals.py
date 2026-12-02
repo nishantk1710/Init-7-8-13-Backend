@@ -9,6 +9,7 @@ the rotable cycle working properly".
 from __future__ import annotations
 
 from datetime import date
+from decimal import Decimal
 
 from app.initiatives.i8 import signals
 from app.initiatives.i8.register import (
@@ -155,3 +156,53 @@ class TestWhatMustNeverRaiseASignal:
 
     def test_an_empty_history_raises_nothing(self) -> None:
         assert codes([]) == []
+
+
+class TestARepairDearerThanAReplacement:
+    """The WARMAN pump case: a repair ordered at R515,467.50 against a new
+    price of R215,056. Worth asking about, and the register is the only place
+    the two numbers sit side by side.
+    """
+
+    PRICE = Decimal("215056.00")
+
+    def test_a_repair_above_the_new_price_is_raised(self) -> None:
+        history = [entry(value=Decimal("515467.50"))]
+        found = signals.signals_for(history, today=TODAY, new_price=self.PRICE)
+        assert signals.REPAIR_ABOVE_NEW_PRICE in [s.code for s in found]
+
+    def test_it_quotes_both_numbers_and_the_ratio(self) -> None:
+        history = [entry(value=Decimal("515467.50"))]
+        found = next(
+            s
+            for s in signals.signals_for(history, today=TODAY, new_price=self.PRICE)
+            if s.code == signals.REPAIR_ABOVE_NEW_PRICE
+        )
+        assert "515,467.50" in found.detail
+        assert "215,056.00" in found.detail
+        assert "240%" in found.detail
+
+    def test_a_repair_below_the_new_price_is_the_normal_case(self) -> None:
+        history = [entry(value=Decimal("71362.20"))]
+        assert signals.REPAIR_ABOVE_NEW_PRICE not in [
+            s.code for s in signals.signals_for(history, today=TODAY, new_price=self.PRICE)
+        ]
+
+    def test_without_a_price_nothing_is_claimed(self) -> None:
+        history = [entry(value=Decimal("515467.50"))]
+        assert signals.signals_for(history, today=TODAY, new_price=None) == ()
+
+    def test_the_r1_placeholder_can_never_raise_it(self) -> None:
+        """MBEW carries R1.00 on parts nobody has priced. Compared against
+        that, every repair ever ordered looks extravagant -- so the caller
+        passes None for a placeholder and this asserts the floor as well."""
+        history = [entry(value=Decimal("2515.82"))]
+        assert signals.signals_for(history, today=TODAY, new_price=Decimal("0")) == ()
+
+    def test_a_purchase_dearer_than_the_new_price_is_not_this_signal(self) -> None:
+        """This rule is about repairing costing more than replacing. What a
+        purchase cost is not that comparison."""
+        history = [entry(line_type=NEW_PURCHASE, value=Decimal("999999.00"), status=ORDERED_RECEIVED)]
+        assert signals.REPAIR_ABOVE_NEW_PRICE not in [
+            s.code for s in signals.signals_for(history, today=TODAY, new_price=self.PRICE)
+        ]

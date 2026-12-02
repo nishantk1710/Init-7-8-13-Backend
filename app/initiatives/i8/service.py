@@ -63,7 +63,7 @@ from app.initiatives.i8.coding_candidates import (
 from app.initiatives.i8.coding_store import verdict_stamp as read_verdict_stamp
 from app.initiatives.i8.config import I8Settings, get_i8_settings
 from app.initiatives.i8.declarations import DeclarationRow, build_queue
-from app.initiatives.i8.new_item_price import MissingPrice
+from app.initiatives.i8.new_item_price import MissingPrice, fetch_new_item_prices
 from app.initiatives.i8.register import (
     CLOSED,
     NEW_PURCHASE,
@@ -282,6 +282,22 @@ def activity_coverage(db: Session, *, reference_date: date) -> date | None:
 
 
 @dataclass(frozen=True)
+class MaterialPrice:
+    """What one material costs new at one plant, for the signals.
+
+    Only a real price is carried. MBEW holds R1.00 as a placeholder on parts
+    nobody has priced, and the rule that compares a repair against a new price
+    would flag every repair ever ordered if a placeholder reached it -- so
+    ``new_item_price`` decides what counts and anything it will not price is
+    simply absent here.
+    """
+
+    material_id: str
+    plant: str
+    price: Decimal
+
+
+@dataclass(frozen=True)
 class MaterialHistoryEntry:
     """One thing that was asked for, for one material: a repair or a purchase.
 
@@ -347,6 +363,11 @@ class Snapshot:
     coverage_to: date | None = None
     """The newest activity in the data (:func:`activity_coverage`). None when
     no activity view could be read."""
+
+    new_item_prices: tuple[MaterialPrice, ...] = ()
+    """New-item prices for the register's parts, when the unified register is
+    on; empty otherwise. Read once per build through the same staged path the
+    coding screen uses -- an unstaged MBEW lookup took 698-966s there."""
 
     purchase_lines: tuple[RepairLine, ...] = ()
     """The new-purchase PO lines, when I8_UNIFIED_REGISTER_ENABLED is on; empty
@@ -432,7 +453,16 @@ class Snapshot:
         return signals_for(
             self.history_for_material(material_id, plant=plant),
             today=self.reference_date,
+            new_price=self._price_index.get((material_id, plant)),
         )
+
+    @property
+    def _price_index(self) -> dict[tuple[str, str | None], Decimal]:
+        cached = self.__dict__.get("_prices")
+        if cached is None:
+            cached = {(p.material_id, p.plant): p.price for p in self.new_item_prices}
+            object.__setattr__(self, "_prices", cached)
+        return cached
 
     @property
     def flagged_materials(self) -> frozenset[tuple[str, str | None]]:
@@ -619,6 +649,32 @@ def build_snapshot(
                     db, cfg, today=reference_date, candidates=candidates,
                     sources=sources, line_type=NEW_PURCHASE,
                 )
+            # New-item prices, for the signal that compares a repair against
+            # replacing the part. Read through the coding screen's staged
+            # path, which is what made this lookup survivable.
+            new_item_prices: list[MaterialPrice] = []
+            if cfg.unified_register_enabled:
+                plants_by_material: dict[str, set[str]] = {}
+                for row in tuple(lines) + tuple(purchase_lines):
+                    if row.material_id and row.plant:
+                        plants_by_material.setdefault(row.material_id, set()).add(row.plant)
+                for request in repair_requests:
+                    if request.material_id and request.plant:
+                        plants_by_material.setdefault(request.material_id, set()).add(request.plant)
+                with timed_step("new-item prices (MBEW)"):
+                    priced = fetch_new_item_prices(
+                        db, plants_by_material, cfg, staged=bool(staged)
+                    )
+                new_item_prices = [
+                    MaterialPrice(material_id=material, plant=item.plant, price=item.price)
+                    for material, items in priced.items()
+                    for item in items
+                    # A price, not a reason there is none: `missing` carries
+                    # the R1.00 placeholder among others, and a placeholder
+                    # would make every repair look extravagant.
+                    if item.missing is None and item.price is not None
+                ]
+
             # Said out loud, every build, because "the switch is on but the
             # register looks the same" has three causes that look identical
             # from the screen -- the setting not reaching the process, a stored
@@ -692,6 +748,7 @@ def build_snapshot(
         build_seconds=round(elapsed, 2),
         lines=tuple(lines),
         purchase_lines=tuple(purchase_lines),
+        new_item_prices=tuple(new_item_prices),
         register_stats=register_stats,
         universe=tuple(universe),
         universe_stats=universe_stats,
