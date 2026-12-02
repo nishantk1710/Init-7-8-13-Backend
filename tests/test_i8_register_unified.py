@@ -315,3 +315,37 @@ class TestTheMaterialHistoryPanel:
     def test_another_material_is_not_in_it(self) -> None:
         snap = self._snapshot(purchase_lines=(self._po_line(material_id="8000000493"),))
         assert snap.history_for_material("8000000944") == ()
+
+
+class TestTheRowSaysWhetherItsPartWasNoticed:
+    """A register row carries `flagged`; the detail page says what.
+
+    Precomputed per (material, plant) on the snapshot, because both rules are
+    questions about a part at a plant -- how many of its requests are waiting,
+    and whether a repair of it is late -- so every row of that part shares the
+    answer, and running the rules per row would repeat the same work.
+    """
+
+    def test_a_row_is_unflagged_unless_told_otherwise(self) -> None:
+        from app.api.i8.schemas import RepairChain
+
+        assert RepairChain.model_fields["flagged"].default is False
+
+    def test_nothing_is_flagged_while_the_switch_is_off(self) -> None:
+        """The signals read a history that is only assembled when the unified
+        register is on, so with it off every row is unflagged and the count is
+        zero -- not stale, absent."""
+        from app.api.i8 import router
+
+        source = inspect.getsource(router.get_register)
+        assert (
+            "flagged = snapshot.flagged_materials if cfg.unified_register_enabled else frozenset()"
+            in source
+        )
+
+    def test_the_needs_look_view_exists_and_is_counted(self) -> None:
+        from app.api.i8 import router
+        from app.api.i8.schemas import RegisterViewCounts
+
+        assert "needs_look" in RegisterViewCounts.model_fields
+        assert '"needsLook"' in inspect.getsource(router.get_register)

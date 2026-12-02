@@ -127,6 +127,7 @@ def repair_chain(
     declaration_status: str = "Required",
     criticality: str | None = None,
     declaration: DeclarationRow | None = None,
+    flagged: bool = False,
     usable_stock=None,
     damaged_stock=None,
     stock_condition_known: bool | None = None,
@@ -168,6 +169,7 @@ def repair_chain(
         ),
         line_status=line.line_status,
         line_type=line.line_type,
+        flagged=flagged,
         reservation=line.reservation,
         vendor=line.vendor,
         vendor_name=line.vendor_name,
@@ -222,6 +224,7 @@ def request_chain(
     new_unit_lead_time_days: int | None = None,
     criticality: str | None = None,
     declaration: DeclarationRow | None = None,
+    flagged: bool = False,
     usable_stock=None,
     damaged_stock=None,
     stock_condition_known: bool | None = None,
@@ -260,6 +263,7 @@ def request_chain(
         # A repair PR row. The requisition loader serves repairs only, whether
         # it recognises them by reservation or by document type.
         line_type=REPAIR,
+        flagged=flagged,
         reservation=request.reservation,
         vendor=None,
         vendor_name=None,

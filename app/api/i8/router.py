@@ -211,6 +211,7 @@ def _chain(
     cfg: I8Settings,
     lookup: dict[tuple[str, str | None], UniverseRow],
     view: AttestationView | None = None,
+    flagged: frozenset[tuple[str, str | None]] = frozenset(),
 ) -> RepairChain:
     """A register row enriched with its material's stock position.
 
@@ -228,6 +229,7 @@ def _chain(
         new_unit_lead_time_days=row.planned_delivery_days if row else None,
         criticality=row.criticality if row else None,
         declaration=view.declaration_by_line.get(line.key) if view else None,
+        flagged=(line.material_id, line.plant) in flagged,
         **stock_split(row, cfg),
     )
 
@@ -237,6 +239,7 @@ def _request_chain(
     cfg: I8Settings,
     lookup: dict[tuple[str, str | None], UniverseRow],
     view: AttestationView | None = None,
+    flagged: frozenset[tuple[str, str | None]] = frozenset(),
 ) -> RepairChain:
     """A repair PR's register row, with its material's stock position from the
     universe -- the same lookups a PO row gets in :func:`_chain` -- and its
@@ -250,6 +253,7 @@ def _request_chain(
         new_unit_lead_time_days=row.planned_delivery_days if row else None,
         criticality=row.criticality if row else None,
         declaration=_request_declaration(request, view) if view else None,
+        flagged=(request.material_id, request.plant) in flagged,
         **stock_split(row, cfg),
     )
 
@@ -556,6 +560,10 @@ def get_register(
     # `lines` feeds open_repair_index and through it the reservation
     # assistant's "is a repair already open for this part"; joining them any
     # earlier would let a new purchase answer that question.
+    # Which parts the signals have something to say about. Precomputed on the
+    # snapshot, so marking a row costs a set lookup rather than running the
+    # rules per row, and the view can be counted before it is applied.
+    flagged = snapshot.flagged_materials if cfg.unified_register_enabled else frozenset()
     lines = snapshot.lines
     if cfg.unified_register_enabled and snapshot.purchase_lines:
         lines = tuple(lines) + tuple(snapshot.purchase_lines)
@@ -722,6 +730,7 @@ def get_register(
         "undeclared": lambda line: _declaration_status_of(line, view) == "Required",
         "atVendor": lambda line: line.line_status == OPEN and line.repair_status == "At Vendor",
         "notOrdered": lambda line: False,
+        "needsLook": lambda line: (line.material_id, line.plant) in flagged,
     }
     view_counts = RegisterViewCounts(
         all=len(lines) + len(requests),
@@ -730,6 +739,8 @@ def get_register(
         + sum(1 for r in requests if _request_declaration_status(r, view) == "Required"),
         at_vendor=sum(1 for line in lines if view_tests["atVendor"](line)),
         not_ordered=len(requests),
+        needs_look=sum(1 for line in lines if view_tests["needsLook"](line))
+        + sum(1 for r in requests if (r.material_id, r.plant) in flagged),
     )
     if quick_view:
         test = view_tests.get(quick_view)
@@ -740,6 +751,8 @@ def get_register(
                 detail=f"Unknown view {quick_view!r}; use one of {', '.join(view_tests)}.",
             )
         lines = tuple(line for line in lines if test(line))
+        if quick_view == "needsLook":
+            requests = tuple(r for r in requests if (r.material_id, r.plant) in flagged)
         if quick_view == "undeclared":
             requests = tuple(r for r in requests if _request_declaration_status(r, view) == "Required")
         elif quick_view != "notOrdered":
@@ -753,9 +766,9 @@ def get_register(
         items=_with_session_references(
             db,
             [
-                _request_chain(row, cfg, lookup, view=view)
+                _request_chain(row, cfg, lookup, view=view, flagged=flagged)
                 if isinstance(row, RepairRequest)
-                else _chain(row, cfg, lookup, view)
+                else _chain(row, cfg, lookup, view, flagged=flagged)
                 for row in page_rows
             ],
         ),

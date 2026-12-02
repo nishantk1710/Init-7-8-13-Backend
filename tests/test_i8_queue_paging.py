@@ -494,6 +494,7 @@ class TestQuickViews:
             "atVendor": 1,
             # Repair PRs with no PO yet: none served while the switch is off.
             "notOrdered": 0,
+            "needsLook": 0,
         }
 
     def test_a_view_narrows_the_list_but_not_the_counts(self, queues) -> None:
@@ -883,6 +884,7 @@ class TestNotOrderedView:
             "undeclared": 4,
             "atVendor": 2,
             "notOrdered": 2,
+            "needsLook": 0,
         }
 
     def test_lists_the_prs_and_the_other_views_leave_them_out(self, queues) -> None:

@@ -193,6 +193,11 @@ class RepairChain(I8Model):
     """OPEN or CLOSED -- SAP's "Delivery completed" flag. Defaults to OPEN so a
     row built before closed lines were listed (23-Nov-2026) still validates."""
 
+    flagged: bool = False
+    """Whether the register noticed something about this part at this plant.
+    The detail page says what. False is the normal answer and means nothing is
+    wrong, not that nothing was checked."""
+
     line_type: str = "REPAIR"
     """REPAIR or NEW_PURCHASE -- whether this line sends a unit out for repair
     or buys a new one. Defaults to REPAIR because every row was one until the
@@ -471,6 +476,10 @@ class RegisterViewCounts(I8Model):
     at_vendor: int
     not_ordered: int = 0
     """Repair PRs with no PO yet. 0 while ``I8_REPAIR_REQUESTS_ENABLED`` is off."""
+    needs_look: int = 0
+    """Rows whose part the register noticed something about (1-Dec-2026). 0
+    while the unified register is off: the signals read a history that is only
+    assembled then."""
 
 
 class RegisterResponse(I8Model):
