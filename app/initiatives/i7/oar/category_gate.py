@@ -8,8 +8,13 @@ WHERE IT RUNS: after ``eligibility.filter_candidates`` (self, criticality, MTART
 and before any scoring. A candidate it rejects is counted in the target's rejection summary under
 ``CATEGORY_MISMATCH`` or ``SUBCATEGORY_AXIS_MISMATCH``, so it can neither be scored nor take a shortlist slot.
 
-WHAT IT NEVER DOES: block on a LOW classification, on a missing classification, on an unknown axis value, or on a
-soft / unapproved axis. With ``GateConfig.enabled`` false (the default) it does nothing at all.
+HOW FAR A PAIR IS CHECKED depends on the classification confidence of BOTH materials (the table is in
+``gate.py``, as ``checks_for``): LOW or missing on either side -> nothing; HIGH/MEDIUM with different categories ->
+``CATEGORY_MISMATCH``; both HIGH and the same category -> also the approved hard axes.
+
+WHAT IT NEVER DOES: block on a LOW classification, on a missing classification, on an unknown axis value, on an axis
+when either side is MEDIUM, or on a soft / unapproved axis. With ``GateConfig.enabled`` false (the default) it does
+nothing at all.
 """
 
 from __future__ import annotations

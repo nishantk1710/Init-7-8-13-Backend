@@ -1175,7 +1175,7 @@ class TestPatternSuggestion:
             seen_suggested_quantity=seen, check_seen=True, **extra,
         )
 
-    def test_preview_sends_the_months_and_sizes_only_what_needs_no_window(self, pfactory, psettings) -> None:
+    def test_preview_sends_the_months_and_sizes_nothing_before_the_window(self, pfactory, psettings) -> None:
         with pfactory() as db:
             lines = {
                 line.material_id: line
@@ -1184,7 +1184,21 @@ class TestPatternSuggestion:
         seal, filt = lines[SEAL], lines[FILTER]
         assert seal.pattern["pattern"] == "INTERMITTENT" and seal.pattern["lastMonth"] == "2026-03"
         assert len(seal.pattern["series"]) == 24 and seal.suggestion.quantity is None
-        assert filt.pattern["pattern"] == "SMOOTH" and filt.suggestion.quantity == Decimal("108")
+        # Smooth is sized to the window too (30-Nov-2026), so nothing yet.
+        assert filt.pattern["pattern"] == "SMOOTH" and filt.suggestion.quantity is None
+
+    def test_use_n_on_smooth_is_checked_against_the_window_and_saves(self, pfactory, psettings) -> None:
+        # 3 months: 9.67 x 3 + 9.2 buffer = 39, less 4 in stock = 35.
+        with pfactory() as db:
+            price(db, FILTER, "100")
+            request_id = create(db, [self.line(FILTER, "50", "suggested", "35", seen="35")], psettings).request.id
+        with pfactory() as db:
+            record = saving_of(db, request_id, FILTER)
+            assert (record.saving.suggested_quantity, record.saving.units_saved) == (35, 15)
+
+    def test_smooths_old_full_year_number_is_a_conflict(self, pfactory, psettings) -> None:
+        with pfactory() as db, pytest.raises(request_service.RequestConflict):
+            create(db, [self.line(FILTER, "120", "suggested", "108", seen="108")], psettings)
 
     def test_use_n_on_intermittent_is_checked_against_the_window_and_saves(self, pfactory, psettings) -> None:
         with pfactory() as db:
@@ -1196,7 +1210,7 @@ class TestPatternSuggestion:
             assert record.plan.planned_quantity == 7 and record.justification is None
 
     def test_a_number_from_another_window_is_a_conflict(self, pfactory, psettings) -> None:
-        # The screen showed 7 (3 months); the window submitted is 6 months: 9.
+        # The screen showed 7 (3 months); the window submitted is 6 months: 10.
         with pfactory() as db, pytest.raises(request_service.RequestConflict):
             create(db, [self.line(SEAL, "10", "suggested", "7", end="2027-05-27", seen="7")], psettings)
 

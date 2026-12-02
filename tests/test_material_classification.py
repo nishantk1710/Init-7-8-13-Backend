@@ -483,11 +483,21 @@ def test_the_gate_on_real_descriptions():
 
 def test_gate_config_reads_the_settings_strings():
     off = GateConfig.from_settings(False)
-    assert not off.enabled and off.hard_axes == HARD
-    chosen = GateConfig.from_settings(True, "bearing.element, valve.type")
+    assert not off.enabled and off.hard_axes == frozenset()  # nothing is approved by default
+    blank = GateConfig.from_settings(True, "")
+    assert blank.enabled and blank.hard_axes == frozenset()  # on with no approved axis: category-only, NOT every proposal
+    assert GateConfig.from_settings(True, " , ").hard_axes == frozenset()
+    from tests.i7.gate_approval import axes_approved
+
+    with axes_approved("bearing.element", "valve.type"):  # approval lives in the taxonomy; config only selects
+        chosen = GateConfig.from_settings(True, "bearing.element, valve.type")
     assert chosen.enabled and chosen.hard_axes == {"bearing.element", "valve.type"}
     with pytest.raises(ValueError):
         GateConfig.from_settings(True, "no.such.axis")
+    # only an exclusive HARD axis can be approved; a soft axis is refused rather than silently applied
+    assert TAXONOMY.axes["valve.actuation"].enforcement == "soft"
+    with pytest.raises(ValueError, match="not exclusive hard axes"):
+        GateConfig.from_settings(True, "bearing.element,valve.actuation")
 
 
 def test_encode_carries_exactly_what_decide_reads():

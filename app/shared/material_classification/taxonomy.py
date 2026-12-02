@@ -39,6 +39,12 @@ HARD = "hard"
 SOFT = "soft"
 NONE = "none"
 
+PROPOSED = "proposed"
+APPROVED = "approved"
+"""An axis's ``status``. ``APPROVED`` is the business's decision that the axis may REJECT a candidate in OAR; it is
+recorded here, in the versioned taxonomy, and nowhere else. Changing it changes ``fingerprint()``, so it also needs a
+``TAXONOMY_VERSION`` bump. Configuration can only SELECT among approved axes; it can never approve one."""
+
 
 @dataclass(frozen=True)
 class Axis:
@@ -47,7 +53,7 @@ class Axis:
     enforcement: str
     values: tuple[tuple[str, str | None], ...]
     """``(value, parent_value_or_None)``."""
-    status: str = "proposed"
+    status: str = PROPOSED
 
     def parent_of(self, value: str) -> str | None:
         return dict(self.values).get(value)
@@ -428,7 +434,12 @@ class Taxonomy:
         return self.categories.get(key)
 
     def hard_axes(self) -> frozenset[str]:
+        """Every axis PROPOSED as exclusive (``enforcement == 'hard'``), approved or not."""
         return frozenset(a.id for a in self.axes.values() if a.enforcement == HARD)
+
+    def approved_hard_axes(self) -> frozenset[str]:
+        """The axes that may actually reject a candidate: exclusive (``hard``) AND ``status == 'approved'``."""
+        return frozenset(a.id for a in self.axes.values() if a.enforcement == HARD and a.status == APPROVED)
 
 
 def _validate(categories: tuple[Category, ...], axes: tuple[Axis, ...]) -> None:
@@ -439,6 +450,8 @@ def _validate(categories: tuple[Category, ...], axes: tuple[Axis, ...]) -> None:
     if len(set(keys)) != len(keys):
         raise ValueError("duplicate category key")
     for axis in axes:
+        if axis.status not in (PROPOSED, APPROVED):
+            raise ValueError(f"axis {axis.id}: status must be {PROPOSED!r} or {APPROVED!r}, not {axis.status!r}")
         values = [v for v, _ in axis.values]
         if len(set(values)) != len(values):
             raise ValueError(f"axis {axis.id}: duplicate value")

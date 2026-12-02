@@ -113,8 +113,13 @@ approved. Light's *form* and *technology* are separate axes on purpose: LED and 
   migration `e1b7a3c94d20`) and `material_classification_run`. Each row stores category, subcategory, axes,
   confidence, reason, evidence, normalised description, `classifier_version`, a `description_hash`, `classified_at`
   and `review_status` (reserved; nothing writes anything but `UNREVIEWED` yet).
-* **The migration has been written but NOT run.** Migrations are not run by CI or deploy; they run from `startup.sh`
-  when `RUN_MIGRATIONS_ON_STARTUP=true`.
+* **Migration status.** Migrations are not run by CI or deploy; they run from `startup.sh` when
+  `RUN_MIGRATIONS_ON_STARTUP=true`, or by hand from the App Service SSH console.
+  * **Non-production (`sql-vzi-aicom-nonprod-san`): applied on 2026-11-30** by hand (`alembic upgrade head`,
+    `d2a6f1c85e37 -> e1b7a3c94d20`); `alembic current` then reported `e1b7a3c94d20 (head)` and both tables were created
+    empty. The `classification` stage then ran there as part of a full pipeline run (67,724 materials classified,
+    classifier version `rules1/v0.3-draft`).
+  * **Production: NOT applied.** Nothing in this document has been run in production.
 * Pipeline stage **`classification`**, second, right after `staging` (`app/initiatives/i7/material_classification_stage.py`).
   `store.sync` writes only new materials, materials whose description or MTART hash changed, and rows from an older
   classifier version, and removes rows for materials that no longer exist. A second run changes nothing.
@@ -127,13 +132,98 @@ approved. Light's *form* and *technology* are separate axes on purpose: LED and 
 ## OAR integration
 
 Unchanged and still first: self, criticality, MTART, active status, consumption history. Only then, if
-`OAR_CATEGORY_GATE_ENABLED` is on, and before any scoring:
+`OAR_CATEGORY_GATE_ENABLED` is on, and before any scoring, a pair is checked as far as the classification confidence
+of **both** materials allows. Classification confidence is not `OarConfidence`.
 
-* **Category**: both classifications reliable (HIGH or MEDIUM) and different -> `CATEGORY_MISMATCH`.
-* **Subcategory axis**: same category, both HIGH, both carry a value on the same axis, the axis is configured hard
-  (`OAR_CATEGORY_GATE_HARD_AXES`, default = every proposed hard axis), and the values genuinely conflict ->
-  `SUBCATEGORY_AXIS_MISMATCH`. Unknown value, soft axis, unapproved axis: never.
-* **LOW or missing classification: never blocks.**
+### Confidence-based matching
+
+* **LOW = the existing matching, with no category restriction.** If either material is LOW (or unclassified) the
+  pair is not checked at all: no category rejection, no axis rejection. LOW materials are never forced into a
+  category, and the existing eligibility, identity, scoring and ranking logic decides as it always did.
+* **MEDIUM = category-level matching only.** If both materials have a reliable category and at least one is MEDIUM,
+  only the main category is compared: different -> `CATEGORY_MISMATCH`; the same -> the pair continues to scoring.
+  Hard axes are never compared when either side is MEDIUM. MEDIUM is never promoted to HIGH.
+* **HIGH = category matching plus the approved hard-axis checks.** If both are HIGH: different categories ->
+  `CATEGORY_MISMATCH`; the same category -> each **approved** exclusive hard axis on which BOTH materials state a
+  value is compared, and a genuine conflict -> `SUBCATEGORY_AXIS_MISMATCH`. A value missing on either side never
+  rejects.
+
+| Target | Candidate | Category check | Hard-axis check |
+| --- | --- | --- | --- |
+| LOW | LOW | No | No |
+| LOW | MEDIUM | No | No |
+| LOW | HIGH | No | No |
+| MEDIUM | LOW | No | No |
+| MEDIUM | MEDIUM | Yes | No |
+| MEDIUM | HIGH | Yes | No |
+| HIGH | LOW | No | No |
+| HIGH | MEDIUM | Yes | No |
+| HIGH | HIGH | Yes | Yes, approved axes only |
+
+Examples (a hard axis is shown as approved only where stated):
+
+| Target | Candidate | Decision |
+| --- | --- | --- |
+| Bearing (MEDIUM) | Filter (HIGH) | Rejected: `CATEGORY_MISMATCH` |
+| Bearing (MEDIUM) | Bearing (HIGH, tapered roller) | Kept; no axis is compared |
+| Ball Bearing (HIGH) | Tapered Roller Bearing (HIGH) | Rejected only if `bearing.element` is approved; otherwise kept |
+| Bearing, element not stated (HIGH) | Tapered Roller Bearing (HIGH) | Kept: a missing value never rejects |
+| any (LOW) | any | Kept for the existing identity matching and scoring |
+
+### Hard-axis approval
+
+**The taxonomy is the source of truth.** An axis may reject a candidate only if `Axis.status == "approved"` and its
+`enforcement == "hard"` in `taxonomy.py`. Approval is therefore versioned with the taxonomy: it is a reviewed edit of
+`taxonomy.py`, it changes `fingerprint()` (the pinned-fingerprint test then forces a `TAXONOMY_VERSION` bump), and it
+changes every gated run key. **No axis is approved today** (all 27 are `proposed`; a test pins this).
+
+**Configuration only selects.** `OAR_CATEGORY_GATE_HARD_AXES` is a comma list that switches ON some of the approved axes.
+It cannot approve one:
+
+| Value | Result |
+| --- | --- |
+| blank (default) | No hard-axis check. With the gate on, the gate is category-only. |
+| an approved hard axis | Enabled. |
+| a `proposed` axis | `ValueError` ("not approved ... Axis.status"). |
+| a soft axis (even if marked approved) | `ValueError` ("not exclusive hard axes"). |
+| an unknown id | `ValueError` ("unknown subcategory axis id(s)"). |
+
+Every problem in the list is reported in one error. With `OAR_CATEGORY_GATE_ENABLED=false` the list is not read at all,
+so a stale value cannot break a run with the gate off.
+
+**Where it is checked.** `GateConfig` validates when it is **built** (`__post_init__`), so `GateConfig(...)` constructed
+directly cannot skip the check, and `dataclasses.replace` re-validates. `run_oar_similarity` builds the gate from
+settings and then calls `ensure_approved()` **before any run row is created or any work is done**, so a config that was
+valid when built but whose axes are no longer approved, or whose fields were forced, is still refused. (The list is read
+when an OAR run starts, not when the app starts.)
+
+**Previewing a proposal is separate.** `GateConfig.preview()` is the only way to apply unapproved axes, and only to show
+their effect in the shadow report (`--hard-axes proposed`). A preview is flagged (`is_preview`), the report is headed
+*PREVIEW OF UNAPPROVED AXES*, and `ensure_approved()` refuses it, so it can never take part in generating a
+recommendation. Configuration can never produce one. Naming a proposed axis in `--hard-axes` is an error that points at
+`proposed`.
+
+**Approving an axis (when the business decides).** Set `status=APPROVED` for that axis in `taxonomy.py`, bump
+`TAXONOMY_VERSION`, update `EXPECTED_FINGERPRINT` and `test_no_axis_is_approved_by_this_change`, re-run the shadow
+validation, then list the axis in `OAR_CATEGORY_GATE_HARD_AXES`. (Before this policy a blank list meant every proposed
+axis, and naming an axis in the list was enough to switch it on.)
+
+### The OAR run key
+
+With the gate off the key is exactly what it was (`oar-similarity-12`, plus `+no-ss` when OAR safety stock is
+deactivated). With the gate on it adds `+cat-gate:<12 hex>`, where the hash covers the **classifier/taxonomy version**
+(`CLASSIFIER_VERSION`), the **data fingerprint** (`version.fingerprint()`: taxonomy, lexicon and rules) and the
+**sorted list of enabled axes**. So a run made with different axes, a different classifier or taxonomy version, or
+edited taxonomy data is never reused as another run (the reuse lookup matches `OarRun.algorithm_version` exactly). The
+longest key is 17 + 6 + 9 + 1 + 12 = 45 characters, inside the 64 of the column. Before this, the key was only
+`+cat-gate`, so changing the axis list and re-running with unchanged inputs would have silently reused the old run.
+
+**One definition.** The table is code in `gate.py`: `CATEGORY_CHECK_CONFIDENCES`, `AXIS_CHECK_CONFIDENCES` and
+`checks_for`. The exact path (`decide`) and the vectorised path (`encode`) both read those two constants, so which
+confidence takes part in which check cannot differ between them; `tests/i7/test_oar_confidence_matching.py` checks
+every cell of the table against both paths from an independent oracle. A rejection is counted as
+`CATEGORY_MISMATCH` or `SUBCATEGORY_AXIS_MISMATCH`; a pair that passes gets no reason in the rejection summary
+(`gate.explain` names why it passed, for the shadow report only).
 
 One pure rule (`gate.decide`) serves both retrieval paths. The exact path applies it in `oar/category_gate.py` after
 `filter_candidates`; the vectorised path integer-codes the same facts onto each donor partition (`retrieval.py`) and
@@ -157,12 +247,29 @@ needs, recommendations that would differ, and a sample of the rejected pairs wit
 The stored recommendations are unaffected whether or not it is run. **It reports effects, not correctness**: a
 reviewer must read the rejected pairs for the *correct* matches the gate removed as well as the wrong ones.
 
+It separates, for the eligible pairs of the sampled targets (`--sample-targets`, default 300; pass the number of
+targets for all of them), **why each pair was rejected or passed**:
+
+* rejected: different category (both HIGH or MEDIUM);
+* rejected: an approved hard-axis conflict (both HIGH);
+* passed: at least one side is LOW or unclassified (nothing was checked);
+* passed: same category with a MEDIUM side (no axis compared);
+* passed: same category, both HIGH, no approved axis conflicts.
+
+The totals of rejected pairs, targets and estimates still come from the engine over all targets. By default no axis is
+applied, because none is approved. `--hard-axes bearing.element,valve.type` applies those axes **once they are approved
+in the taxonomy** (naming a proposed one is an error), and `--hard-axes proposed` previews every PROPOSED axis to size
+its effect; that report is headed *PREVIEW OF UNAPPROVED AXES* and is not what the real gate does (see *Hard-axis
+approval*).
+
 ## Enabling and rolling back
 
 1. Run the migration (`alembic upgrade head`, normally via `RUN_MIGRATIONS_ON_STARTUP=true`).
 2. Run the pipeline (or `python -m scripts.run_full_pipeline`) so the `classification` stage fills the table.
 3. Run `scripts/oar_category_shadow.py`; have the sampled pairs reviewed.
-4. Get the decisions below approved; set `OAR_CATEGORY_GATE_HARD_AXES` to the approved axes.
+4. Get the decisions below approved. Approve each axis in the taxonomy (see *Hard-axis approval*), then list the ones to
+   switch on in `OAR_CATEGORY_GATE_HARD_AXES`. Leave it blank to start with the category check alone, which is all that is
+   possible while no axis is approved.
 5. Set `OAR_CATEGORY_GATE_ENABLED=true`. **Roll back by setting it to `false`** -- nothing else changes.
 
 ## Maintaining the taxonomy
@@ -189,7 +296,9 @@ frequency alone.
    the tool split; the cable family; bearing housing / adapter sleeve.
 3. **Low-confidence handling**: the gate lets LOW through (Option 3). Alternatives: no estimate for LOW targets, or flag
    them as lower confidence.
-4. **Every subcategory axis**: which are hard, soft or ignored. All are `proposed`.
+4. **Every subcategory axis**: which are hard, soft or ignored. All are `proposed`; none can reject until the business
+   approves it and `Axis.status` is set to `approved` in the taxonomy. Who records the approval, and whether to add
+   `approved_by` / `approved_on` fields next to `status`, are open.
 5. **Owner and reviewers** of the taxonomy, how disagreements are settled, and the process for new descriptions.
 6. Whether to retire or derive the `identity.py` vocabulary from the taxonomy.
 
@@ -201,4 +310,6 @@ frequency alone.
 * Truncated descriptions (exactly 40 characters) can lose the noun. A word that was cut makes the result LOW.
 * No SAP long text or manufacturer part number exists in production to complete a description.
 * The rules were tuned against descriptions from plants 1300 and 1500 but never measured against verified answers.
-* Tested on SQLite for the persistence logic and on the in-memory engine; the MSSQL migration has not been run.
+* Persistence logic is unit-tested on SQLite and the engine in memory. On MSSQL the migration and the `classification`
+  stage have run in **non-production only** (see *Persistence and the pipeline*); they have not run in production, and
+  the shadow report has not been reviewed by a person yet.
