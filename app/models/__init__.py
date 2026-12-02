@@ -73,6 +73,7 @@ from app.models.notification import (
     NotificationSla,
 )
 from app.models.reservation_link_job import ReservationLinkJob
+from app.models.sap_removed_row import SapRemovedRow
 from app.models.serving import MaterialPlant
 
 # --- Initiative-owned tables ----------------------------------------------
@@ -133,6 +134,7 @@ __all__ = [
     "QuantityJustificationRecord",
     "QuantitySuggestionRecord",
     "ReservationLinkJob",
+    "SapRemovedRow",
     "PlanningGroupObservation",
     "ReverseApprovalLedger",
     "ReverseConversionRequest",

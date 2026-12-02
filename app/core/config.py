@@ -146,6 +146,19 @@ class Settings(BaseSettings):
     # first thing here that needs the stronger grant.
     ingest_prefix: str = "odata"
 
+    # --- Training videos (home page) -----------------------------------------
+    #
+    # One how-to video per module, in a private container. The browser plays
+    # each straight from storage through a read-only link the backend signs
+    # with the app's managed identity (app/api/training.py), so no video byte
+    # passes through the app. Empty account: the one STORAGE_URL names.
+    training_storage_account: str = ""
+    training_container: str = "training"
+
+    # How long a play link works. Longer than any video, so a paused video
+    # still resumes; the page asks for fresh links when it is opened again.
+    training_link_minutes: int = 180
+
     # --- Delta schedule ---------------------------------------------------
     #
     # The timer runs inside this application rather than in a Logic App or a
@@ -332,6 +345,45 @@ class Settings(BaseSettings):
     # POs have an "open" item by the flags alone -- most from 2013-2016, never
     # closed in SAP -- and 1,117 have such a line due in the last 12 months.
     open_docs_due_months: int = 12
+
+    # --- Rows SAP no longer returns: confirm, archive, delete ---------------
+    #
+    # The open-documents re-read sees rows our table holds that SAP no longer
+    # returns for their own document -- 16 requisition items on PRD (30 Nov
+    # 2026) removed outright in SAP, with no deletion flag and no change
+    # document. The merge never deletes, so the pages keep showing them open.
+    # With this on, each such row is tracked in sap_removed_row and counted on
+    # every clean re-read (app/ingest/sap_removed.py). Off by default.
+    sap_removed_enabled: bool = False
+
+    # Also delete a confirmed row from raw_<table> -- copied whole into
+    # sap_removed_row first, in the same transaction. Off: track and confirm
+    # only, and log what WOULD be deleted (the dry run). Only the scheduler's
+    # run, which holds the delta's lock, ever deletes.
+    sap_removed_apply: bool = False
+
+    # Comma-separated. Each needs a rule in sap_removed.REMOVAL_RULES and must
+    # be in OPEN_DOCS_SETS; any other is left alone.
+    sap_removed_sets: str = "PurchaseRequisitionSet"
+
+    # Confirmed after this many clean re-reads without the row, the first and
+    # the last at least SAP_REMOVED_MIN_HOURS apart: with the three runs a day,
+    # a row missing at 05:20 is confirmed at 17:20.
+    sap_removed_min_misses: int = 2
+    sap_removed_min_hours: int = 12
+
+    # The brake. When more rows of one set are missing at once than this, or
+    # than this share of the rows read for the open documents, nothing of that
+    # set is deleted -- SAP returning too little is far likelier than SAP
+    # deleting that much. Tracking goes on; the log says why. The share counts
+    # only above five rows (sap_removed.BRAKE_SHARE_FLOOR).
+    sap_removed_max_rows: int = 25
+    sap_removed_max_share: float = 0.05
+
+    # Only a row created within this many months is ever deleted. SAP archives
+    # old, closed documents out of its tables; that is not a deletion, and
+    # our history keeps them.
+    sap_removed_max_age_months: int = 12
 
     # --- Sync audit: how far raw_<table> has drifted from SAP ---------------
     #
@@ -1120,13 +1172,16 @@ class Settings(BaseSettings):
 
     # The OAR Category / Subcategory gate (docs/i07_material_classification.md). OFF by default: with it off the OAR
     # run is exactly what it was -- no classification is read, no candidate is filtered, and the run key is unchanged.
-    # On, a candidate whose reliable (HIGH or MEDIUM) category differs from the target's is rejected after the
-    # existing eligibility checks and before similarity scoring, and so is one whose HIGH subcategory value on an
-    # approved exclusive axis conflicts. LOW classifications never block. Turn it on only after the shadow report
-    # (scripts/oar_category_shadow.py) has been reviewed and the business decisions in the doc are approved.
+    # On, a candidate is checked after the existing eligibility checks and before similarity scoring, by how sure the
+    # classification is of BOTH materials: LOW (or unclassified) on either side -> not checked; both reliable
+    # (HIGH or MEDIUM) and different categories -> rejected; both HIGH and the same category -> also rejected if an
+    # APPROVED exclusive axis conflicts. MEDIUM never takes part in an axis check. Turn it on only after the shadow
+    # report (scripts/oar_category_shadow.py) has been reviewed and the business decisions in the doc are approved.
     oar_category_gate_enabled: bool = False
-    # Comma-separated axis ids that may reject (e.g. "bearing.element,valve.type"). Blank = every axis the taxonomy
-    # proposes as hard -- none of which is business-approved yet, so name the approved ones here when enabling.
+    # Comma-separated ids of the approved exclusive axes to SWITCH ON (e.g. "bearing.element,valve.type"). Blank = no
+    # hard-axis check, so the gate is category-only. This only SELECTS: an axis must already be approved in the taxonomy
+    # (Axis.status == "approved"), and naming a proposed, soft or unknown axis raises ValueError when an OAR run starts.
+    # Nothing is approved today.
     oar_category_gate_hard_axes: str = ""
 
     # Targets pre-scored together (one matrix product per batch). Bounds the
@@ -1597,6 +1652,10 @@ class Settings(BaseSettings):
             if part.isdigit() and 0 <= int(part) <= 23:
                 hours.add(int(part))
         return sorted(hours)
+
+    @property
+    def sap_removed_set_list(self) -> list[str]:
+        return [name.strip() for name in self.sap_removed_sets.split(",") if name.strip()]
 
     @property
     def sync_audit_set_list(self) -> list[str]:

@@ -22,6 +22,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import NamedTuple
 
+from app.shared.material_classification.gate import GateConfig
 from app.shared.material_classification.types import ClassificationRef
 
 ALGORITHM_VERSION = "oar-similarity-12"
@@ -88,8 +89,10 @@ stored result is never compared with one built under different rules:
 """
 
 CATEGORY_GATE_SUFFIX = "+cat-gate"
-"""Appended to the run identity when the category gate is ON, so a run made with the gate is never reused as one
-made without it (and the reverse). With the gate off the identity is unchanged."""
+"""The run identity's marker for a run made with the category gate ON. With the gate off the identity is unchanged.
+When the gate is on the marker is followed by ``:`` and ``GateConfig.identity_hash()``: 12 hex digits over the
+classifier/taxonomy version, the taxonomy data fingerprint and the sorted enabled axes. So a run made with one set of
+approved axes, or one classifier or taxonomy version, is never reused as a run made with another."""
 
 NO_SAFETY_STOCK_SUFFIX = "+no-ss"
 """Appended to ``ALGORITHM_VERSION`` for a run made with the OAR safety stock estimate deactivated
@@ -98,10 +101,17 @@ stored run both use it, so a run made under one setting is never reused under th
 same inputs. ``ALGORITHM_VERSION`` itself is unchanged, so re-enabling safety stock restores the previous identity."""
 
 
-def algorithm_version_for(policy, category_gate_enabled: bool = False) -> str:
-    """The OAR run identity for ``policy``'s safety stock setting, and whether the category gate is on."""
+def algorithm_version_for(policy, category_gate: "GateConfig | None" = None) -> str:
+    """The OAR run identity for ``policy``'s safety stock setting and for the category gate in force.
+
+    With no gate, or a disabled one, this is exactly the identity it was before the gate existed. With an enabled gate
+    it adds ``+cat-gate:<12 hex>`` (see ``CATEGORY_GATE_SUFFIX``). The longest result is 17 + 6 + 9 + 1 + 12 = 45
+    characters, inside the 64 of ``OarRun.algorithm_version``.
+    """
     version = ALGORITHM_VERSION if policy.safety_stock.oar_enabled else ALGORITHM_VERSION + NO_SAFETY_STOCK_SUFFIX
-    return version + CATEGORY_GATE_SUFFIX if category_gate_enabled else version
+    if category_gate is None or not category_gate.enabled:
+        return version
+    return f"{version}{CATEGORY_GATE_SUFFIX}:{category_gate.identity_hash()}"
 
 
 FEATURE_NAMES = (

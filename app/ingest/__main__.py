@@ -133,6 +133,23 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--sap-removed",
+        action="store_true",
+        help=(
+            "list the rows SAP no longer returns that are tracked in sap_removed_row "
+            "(missing, held, deleted, returned, kept) -- read-only"
+        ),
+    )
+    parser.add_argument(
+        "--sap-removed-restore",
+        metavar="ID",
+        type=int,
+        help=(
+            "put a deleted row (sap_removed_row ID) back into its raw table, whole, "
+            "and keep it: the job never deletes it again. Waits for the delta's lock."
+        ),
+    )
+    parser.add_argument(
         "--sync-audit",
         action="store_true",
         help=(
@@ -471,9 +488,66 @@ def _open_docs(args) -> int:
               f"{s['missing_in_sap']:>11,} {s['seconds']:>8.1f}  {s['raw'] or '-'}")
         if s["missing_sample"]:
             print(f"    no longer in SAP, e.g. {', '.join(s['missing_sample'])}")
+        removed = s.get("removed")
+        if removed:
+            print(f"    tracked: {removed['new']} new, {removed['returned']} returned, {removed['confirmed']} confirmed, "
+                  f"{removed['would_delete']} would be deleted, {removed['held']} held"
+                  + (f" -- {removed['error']}" if removed["error"] else "")
+                  + "  (this run never deletes; see --sap-removed)")
     for error in summary["errors"]:
         print(f"  {error}")
     return 1 if summary["failed"] else 0
+
+
+def _sap_removed_list() -> int:
+    """What the SAP-removed pass is tracking, newest first."""
+    from app.ingest import sap_removed
+
+    s = get_settings()
+    print(f"SAP_REMOVED_ENABLED={s.sap_removed_enabled}  SAP_REMOVED_APPLY={s.sap_removed_apply}  "
+          f"sets: {', '.join(s.sap_removed_set_list) or '-'}\n")
+    try:
+        rows = sap_removed.tracked()
+    except Exception as exc:
+        print(f"Could not read sap_removed_row: {exc}")
+        return 1
+    if not rows:
+        print("Nothing tracked.")
+        return 0
+    print(f"{'ID':>6}  {'TABLE':<12} {'ROW':<22} {'STATUS':<9} {'MISSES':>6}  {'FIRST MISSED':<16} "
+          f"{'LAST MISSED':<16} {'DELETED':<16}  NOTE")
+
+    def when(moment) -> str:
+        return moment.strftime("%Y-%m-%d %H:%M") if moment else "-"
+
+    for r in rows:
+        print(f"{r['id']:>6}  {r['raw_table']:<12} {r['row_key']:<22} {r['status']:<9} {r['miss_count']:>6}  "
+              f"{when(r['first_missing_at']):<16} {when(r['last_missing_at']):<16} {when(r['deleted_at']):<16}  "
+              f"{r['note'] or ''}")
+    return 0
+
+
+def _sap_removed_restore(row_id: int) -> int:
+    """Put one deleted row back, under the delta's lock (SQL Server)."""
+    from app.core.db import get_engine
+    from app.ingest import sap_removed
+    from app.ingest.scheduler import FULL_PULL_DELTA_WAIT_MS, LOCK_NAME, _Lock
+
+    lock = None
+    if get_engine().dialect.name == "mssql":
+        lock = _Lock(LOCK_NAME, timeout_ms=FULL_PULL_DELTA_WAIT_MS)
+        if not lock.acquire():
+            print("A delta cycle held the ingest lock too long; nothing restored. Try again.")
+            return 1
+    try:
+        print(sap_removed.restore(row_id))
+        return 0
+    except (LookupError, ValueError) as exc:
+        print(exc)
+        return 2
+    finally:
+        if lock is not None:
+            lock.release()
 
 
 def _sync_audit(args) -> int:
@@ -863,6 +937,10 @@ def main(argv: list[str] | None = None) -> int:
         return _odata_refresh(args)
     if args.open_docs:
         return _open_docs(args)
+    if args.sap_removed:
+        return _sap_removed_list()
+    if args.sap_removed_restore is not None:
+        return _sap_removed_restore(args.sap_removed_restore)
     if args.sync_audit:
         return _sync_audit(args)
     if args.csv_pull or args.csv_load or args.csv_verify or args.csv_download:
