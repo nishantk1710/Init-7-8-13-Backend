@@ -218,7 +218,7 @@ class RepairChain(I8Model):
     purchase, which has no reservation. The screen shows it only where it
     could exist, and says "Not recorded" there."""
 
-    reservation_date: str | None = None
+    reservation_date: date | None = None
     """RKPF.RSDAT, the reservation's base date. Null today for the same
     reason, and the empty slot the reservation stage has carried since
     19-Nov-2026."""

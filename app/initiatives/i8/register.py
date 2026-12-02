@@ -280,6 +280,16 @@ class RepairLine:
     PO lines alone, and the default keeps every caller that predates the
     unified register correct without naming it."""
 
+    # --- when the reservation was created (2-Dec-2026) --------------------
+    reservation_created_on: date | None = None
+    """``RESB.CRDAT`` of the reservation in :attr:`reservation`.
+
+    RKPF-RSDAT for a manual reservation, the maintenance order's creation date
+    for an order component -- so it is "created", not a base date, and the
+    screen says so. This fills the reservation stage's empty date slot, open
+    since 19-Nov-2026: RKPF itself is not in the feed and is not coming, and
+    SAP started sending RESB.CRDAT with the 24-Nov-2026 export."""
+
     @property
     def is_overdue(self) -> bool:
         return self.overdue_status == OVERDUE
@@ -1186,7 +1196,7 @@ def open_repair_index(
 def with_requisition_details(
     lines: Sequence[RepairLine],
     requisitions: Mapping[tuple[str, str], Mapping],
-    reservations: Mapping[tuple[str, str], str] | None = None,
+    reservations: Mapping[tuple[str, str], tuple[str, date | None]] | None = None,
 ) -> list[RepairLine]:
     """Each line with its repair PR's date, department, user and reservation.
 
@@ -1219,7 +1229,8 @@ def with_requisition_details(
                 pr_requested_on=pr["badat"] if pr is not None else line.pr_requested_on,
                 pr_department=pr["afnam"] if pr is not None else line.pr_department,
                 pr_created_by=pr["ernam"] if pr is not None else line.pr_created_by,
-                reservation=reservation,
+                reservation=reservation[0] if reservation else None,
+                reservation_created_on=reservation[1] if reservation else None,
             )
         )
     return out

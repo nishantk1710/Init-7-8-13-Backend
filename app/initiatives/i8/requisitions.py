@@ -128,6 +128,11 @@ class RepairRequest:
     person who wanted the unit raised the reservation, and that is RKPF.USNAM,
     which SAP does not send us yet."""
 
+    reservation_created_on: date | None = None
+    """RESB.CRDAT of the reservation that raised this PR: when it was
+    created. RKPF is not in the feed, so this is the answer to the reservation
+    date rather than RKPF-RSDAT (ruled 2-Dec-2026)."""
+
 
 @dataclass(frozen=True)
 class RequestStats:
@@ -168,8 +173,9 @@ def is_reservation_line_closed(resb_row: Mapping, cfg: I8Settings) -> bool:
 
 def index_reservations(
     resb_rows: Iterable[Mapping], cfg: I8Settings
-) -> dict[tuple[str, str], str]:
-    """``(BANFN, BNFPO) -> RESB.RSNUM``: the repair order each PR came from.
+) -> dict[tuple[str, str], tuple[str, object]]:
+    """``(BANFN, BNFPO) -> (RESB.RSNUM, RESB.CRDAT)``: the repair order each PR
+    came from, and when it was created.
 
     The register shows this beside every line (23-Nov-2026). The rows are
     already read once per build for the open-PR and new-buy checks, so this is
@@ -181,7 +187,7 @@ def index_reservations(
     across builds, which a set's iteration order would not be. The detail page
     is where several would belong if anyone asks for them.
     """
-    reservations: dict[tuple[str, str], str] = {}
+    reservations: dict[tuple[str, str], tuple[str, object]] = {}
     for row in resb_rows:
         if not is_repair_reservation_line(row, cfg):
             continue
@@ -190,8 +196,10 @@ def index_reservations(
             continue
         key = (row["banfn"], row["bnfpo"])
         current = reservations.get(key)
-        if current is None or rsnum < current:
-            reservations[key] = rsnum
+        # The date travels with the number it belongs to, so the pair can
+        # never describe two different reservations.
+        if current is None or rsnum < current[0]:
+            reservations[key] = (rsnum, row.get("crdat"))
     return reservations
 
 
@@ -414,6 +422,7 @@ def _build_request(
         document_type=pr["bsart"],
         repair_order=line["aufnr"] if line else None,
         reservation=(line["rsnum"] if line else None) or pr["rsnum"],
+        reservation_created_on=line["crdat"] if line else None,
         days_open=days,
         aging_bucket=aging_bucket(days, cfg.aging_band_boundaries_list),
     )
@@ -430,7 +439,7 @@ _RESERVATION_SQL = """
 -- (acquisitions.repair_order_references); is_repair_reservation_line still
 -- takes only the lines that name a PR here. The line text (SGTXT) carries the
 -- assistant's R-reference since 27-Oct-2026 (repair_references.py).
-select rsnum, rspos, matnr, werks, bwart, banfn, bnfpo, aufnr, xloek, kzear, sgtxt
+select rsnum, rspos, matnr, werks, bwart, banfn, bnfpo, aufnr, xloek, kzear, sgtxt, crdat
 from v_resb
 where bwart = :movement_type
 """

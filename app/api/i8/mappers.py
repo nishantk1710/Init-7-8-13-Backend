@@ -176,7 +176,7 @@ def repair_chain(
         # are here rather than absent so the day SAP sends the table is a
         # backend change alone.
         reserved_by=None,
-        reservation_date=None,
+        reservation_date=getattr(line, "reservation_created_on", None),
         reservation=line.reservation,
         vendor=line.vendor,
         vendor_name=line.vendor_name,
@@ -273,7 +273,7 @@ def request_chain(
         flagged=flagged,
         raised_by=getattr(request, "created_by", None),
         reserved_by=None,
-        reservation_date=None,
+        reservation_date=getattr(request, "reservation_created_on", None),
         reservation=request.reservation,
         vendor=None,
         vendor_name=None,
