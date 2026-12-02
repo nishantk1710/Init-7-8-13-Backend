@@ -15,6 +15,7 @@ from app.initiatives.i7.reporting.recommendations_export import (
     build_recommendations_workbook,
     confidence_label,
     eligibility_label,
+    value_change_cell,
     value_change_type,
 )
 from app.models.i7_recommendation import Recommendation
@@ -81,13 +82,33 @@ def test_the_conversion_layout_adds_eligibility_and_confidence_after_the_type():
     assert [cell.value for cell in _sheet([], CONVERSION_COLUMNS)[1]] == expected
 
 
-def test_quantities_and_money_are_real_numbers_and_a_missing_one_is_empty_not_zero():
+def test_quantities_and_money_are_real_numbers_and_a_missing_one_reads_null_not_zero():
     row = _cells(_sheet([_row()]))
     assert row["Current ROP (SAP)"].value == 10.5 and row["Current ROP (SAP)"].data_type == "n"
     assert row["Current Max Stock (SAP)"].value == 0  # a real zero stays a zero
-    assert row["Recommended Max Stock"].value is None  # no value stays empty
+    assert row["Recommended Max Stock"].value == "null"  # no value says so
     assert row["Unit Price"].value == 250.5 and row["Unit Price"].number_format == "#,##0.00"
     assert row["Value Change"].value == -375.75
+
+
+def test_a_whole_quantity_has_no_trailing_decimal_point():
+    """``#,##0.###`` shows 1 as "1." in Excel; a whole number gets ``#,##0``, a fraction keeps its decimals."""
+    row = _cells(_sheet([_row(**{"Current ROP (SAP)": Decimal("1.000"), "Recommended ROP": Decimal("2.5")})]))
+    assert row["Current ROP (SAP)"].number_format == "#,##0"
+    assert row["Current Max Stock (SAP)"].number_format == "#,##0"  # a zero too
+    assert row["Recommended ROP"].number_format == "#,##0.###"
+
+
+def test_every_empty_cell_reads_null():
+    row = _cells(_sheet([_row(**{"Unit Price": None, "Currency": None, "Value Change": None, "Value Change Type": None})]))
+    assert [row[name].value for name in ("Unit Price", "Currency", "Value Change", "Value Change Type")] == ["null"] * 4
+
+
+def test_a_release_is_negative_and_a_tie_up_positive():
+    """The cell is the change in stock value; Value Change Type says which way it went."""
+    assert value_change_cell(Decimal("500")) == Decimal("-500")
+    assert value_change_cell(Decimal("-120")) == Decimal("120")
+    assert value_change_cell(None) is None
 
 
 def test_text_that_looks_like_a_formula_stays_text():
@@ -161,7 +182,7 @@ def test_a_stock_item_row():
     assert row["Recommendation Type"] == "Stock item"
     assert row["Conversion Eligibility"] is None and row["Confidence"] is None
     assert (row["MRP Type"], row["Currency"], row["Unit Price"]) == ("V1", "ZAR", Decimal("100"))
-    assert (row["Value Change"], row["Value Change Type"]) == (Decimal("400"), "Release value")
+    assert (row["Value Change"], row["Value Change Type"]) == (Decimal("-400"), "Release value")
     assert row["Reason"] == "- Forecast demand is 2 a month."
 
 

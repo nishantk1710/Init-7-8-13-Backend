@@ -130,14 +130,14 @@ def rows_to_csv(rows: Iterable[RecommendationRow], anchor: AnchorResolution, pol
 #
 # The Stock item to OAR tab's "Export Excel", in the column order every I07 export shares
 # (``app/initiatives/i7/reporting/recommendations_export.CONVERSION_COLUMNS``): numbers are numbers (Excel can sort,
-# filter and sum them), a missing value is an empty cell, and every text cell is stored as text, so a description can
+# filter and sum them), a missing value reads "null", and every text cell is stored as text, so a description can
 # never run as a formula (no apostrophe is needed there).
 #
 # Converting to OAR means ordering only when needed, so an Eligible row's recommended reorder point and max stock are
-# 0 and its Value Change is the capital that releases: unit price x the current reorder point (MINBE) -- the Working
-# Capital formula with the recommended reorder point set to 0, as the Overview's Stock item to OAR figures count it. A
-# Not eligible row stays on Min-Max: nothing is recommended, so those cells are empty and its Value Change Type says
-# "No change". "Counted in Working Capital" is worked out by the caller, who owns the recommendations and prices.
+# 0 and it releases unit price x the current reorder point (MINBE) -- the Working Capital formula with the recommended
+# reorder point set to 0, as the Overview's Stock item to OAR figures count it. The Value Change cell is the change in
+# stock value, so that release is NEGATIVE, and Value Change Type reads "Release value". A Not eligible row stays on
+# Min-Max: nothing is recommended, so those cells read "null" and its Value Change Type says "No change". "Counted in Working Capital" is worked out by the caller, who owns the recommendations and prices.
 
 EXCEL_SHEET = "Stock item to OAR"
 EXCEL_COLUMNS: tuple[str, ...] = layout.CONVERSION_COLUMNS
@@ -178,7 +178,8 @@ def excel_row(row: RecommendationRow, counted: str) -> dict[str, object]:
         layout.RECOMMENDED_MAX: Decimal(0) if eligible else None,
         layout.UNIT_PRICE: row.unit_price,
         layout.CURRENCY: row.price_currency,
-        layout.VALUE_CHANGE: value_change,
+        # value_change is the release (positive); the cell shows the change in stock value, so a release is negative.
+        layout.VALUE_CHANGE: layout.value_change_cell(value_change),
         layout.VALUE_CHANGE_TYPE: layout.value_change_type(value_change) if eligible else layout.NO_CHANGE,
         layout.REASON: _reason(row),
         layout.COUNTED: counted,

@@ -7,8 +7,10 @@ Three exports share these columns, in the order the business asked for:
   Eligibility and Confidence after the Recommendation Type.
 * **Stock item to OAR** (its own tab, ``app/api/i7/reverse_conversion_excel.py``) -- :data:`CONVERSION_COLUMNS` too.
 
-Quantities and money are written as real numbers (so Excel can sort, filter and sum them), a missing one as an empty
-cell -- never 0 -- and every text cell as text, so a description or reason can never run as a formula.
+Quantities and money are written as real numbers (so Excel can sort, filter and sum them) -- a whole quantity without
+a trailing decimal point -- and a missing value as the text ``null``, never 0. Every text cell is stored as text, so a
+description or reason can never run as a formula. Value Change is the change in stock value: released capital is
+negative, tied-up capital positive.
 """
 
 from __future__ import annotations
@@ -94,16 +96,23 @@ NOT_KNOWN = "Not known yet"
 _ELIGIBILITY_LABELS = {"ELIGIBLE": ELIGIBLE, "NOT_ELIGIBLE": NOT_ELIGIBLE}
 
 
-def value_change_type(value: Decimal | None) -> str | None:
-    """"Release value" when the change frees capital (a positive Value Change), "Tie up" when it ties more up, "No
-    change" at zero, and nothing when there is no figure."""
-    if value is None:
+def value_change_type(release: Decimal | None) -> str | None:
+    """"Release value" when the change frees capital, "Tie up" when it ties more up, "No change" at zero, and nothing
+    when there is no figure. ``release`` is the capital released (positive = released), as the list computes it."""
+    if release is None:
         return None
-    if value > 0:
+    if release > 0:
         return RELEASE_VALUE
-    if value < 0:
+    if release < 0:
         return TIE_UP
     return NO_CHANGE
+
+
+def value_change_cell(release: Decimal | None) -> Decimal | None:
+    """The Value Change cell: the change in stock value, so capital RELEASED is negative (the value goes down) and
+    capital tied up is positive -- ``unit price x (recommended ROP - current ROP)``. ``release`` is the list's figure
+    (positive = released); the Value Change Type column says which way it went."""
+    return None if release is None else -release
 
 
 def eligibility_label(code: str | None) -> str:
@@ -141,8 +150,16 @@ _WIDTHS = {
     COUNTED: 34,
 }
 
-_QUANTITY_FORMAT = "#,##0.###"
+_WHOLE_FORMAT = "#,##0"
+"""A whole quantity. ``#,##0.###`` would show ``1`` as ``1.`` -- Excel keeps the decimal point with no digits after it."""
+_FRACTION_FORMAT = "#,##0.###"
 _MONEY_FORMAT = "#,##0.00"
+EMPTY = "null"
+"""What a cell with no value reads, so a missing figure is never mistaken for a blank the reader forgot to fill."""
+
+
+def _quantity_format(value: Decimal | int | float) -> str:
+    return _WHOLE_FORMAT if value == int(value) else _FRACTION_FORMAT
 _HEADER_FONT = Font(bold=True, color="FFFFFF")
 _HEADER_FILL = PatternFill("solid", fgColor="1F3864")
 _HEADER_BORDER = Border(bottom=Side(style="thin", color="808080"))
@@ -175,6 +192,8 @@ def build_recommendations_workbook(
     for row in rows:
         values = [row.get(column) for column in columns]
         values = [_text(value) if isinstance(value, str) else value for value in values]
+        # A cell with no value says so ("null") rather than being left blank.
+        values = [EMPTY if value is None else value for value in values]
         sheet.append(values)
         count += 1
         excel_row = sheet.max_row
@@ -183,9 +202,9 @@ def build_recommendations_workbook(
             if isinstance(value, str):
                 # A text cell is always text: openpyxl would turn a leading "=" into a formula.
                 cell.data_type = "s"
-            elif value is not None and name in _QUANTITY_COLUMNS:
-                cell.number_format = _QUANTITY_FORMAT
-            elif value is not None and name in _MONEY_COLUMNS:
+            elif name in _QUANTITY_COLUMNS:
+                cell.number_format = _quantity_format(value)
+            elif name in _MONEY_COLUMNS:
                 cell.number_format = _MONEY_FORMAT
         if reason_column is not None:
             sheet.cell(row=excel_row, column=reason_column).alignment = Alignment(wrap_text=True, vertical="top")

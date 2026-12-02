@@ -89,16 +89,17 @@ def test_an_eligible_row_goes_to_zero_and_releases_price_times_its_reorder_point
     assert rec1["Recommendation Type"] == "Stock item to OAR" and rec1["Conversion Eligibility"] == "Eligible"
     assert (rec1["Current ROP (SAP)"], rec1["Current Max Stock (SAP)"]) == (3, 9)
     assert (rec1["Recommended ROP"], rec1["Recommended Max Stock"]) == (0, 0)
-    assert rec1["Unit Price"] == 10 and rec1["Value Change"] == 30 and rec1["Value Change Type"] == "Release value"
-    assert rows["REC3"]["Unit Price"] is None and rows["REC3"]["Value Change"] is None  # no price: empty, never 0
+    # The release (10 x 3) is shown as a fall in stock value: negative.
+    assert rec1["Unit Price"] == 10 and rec1["Value Change"] == -30 and rec1["Value Change Type"] == "Release value"
+    assert rows["REC3"]["Unit Price"] == "null" and rows["REC3"]["Value Change"] == "null"  # no price: null, never 0
 
 
 def test_a_not_eligible_row_stays_on_min_max_with_no_change(report):
     rows = {r["Material Number"]: r for r in as_dicts(sheet_of(rows_to_xlsx(report.rows, report.anchor, report.policy, {})))}
     prot = rows["PROT"]
 
-    assert prot["Conversion Eligibility"] == "Not eligible" and prot["Confidence"] is None
-    assert prot["Recommended ROP"] is None and prot["Value Change"] is None
+    assert prot["Conversion Eligibility"] == "Not eligible" and prot["Confidence"] == "null"
+    assert prot["Recommended ROP"] == "null" and prot["Value Change"] == "null"
     assert prot["Value Change Type"] == "No change"
 
 

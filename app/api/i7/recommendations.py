@@ -945,7 +945,8 @@ def export_row(
         columns.RECOMMENDED_MAX: row.recommended_max_stock,
         columns.UNIT_PRICE: row.unit_price,
         columns.CURRENCY: currency,
-        columns.VALUE_CHANGE: value_change,
+        # value_change is the list's figure (positive = released); the cell shows the change in stock value.
+        columns.VALUE_CHANGE: columns.value_change_cell(value_change),
         columns.VALUE_CHANGE_TYPE: columns.value_change_type(value_change),
         columns.REASON: export_reason(row),
         columns.COUNTED: counted,
