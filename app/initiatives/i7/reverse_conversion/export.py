@@ -15,15 +15,11 @@ counted, and ``price_currency`` is what SAP stated.
 
 import csv
 import io
-import re
 from collections.abc import Iterable, Mapping
 from decimal import Decimal
 
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter
-
 from app.initiatives.i7.policy.reverse_conversion import ReverseConversionPolicy
+from app.initiatives.i7.reporting import recommendations_export as layout
 from app.initiatives.i7.reverse_conversion.service import RecommendationRow
 from app.initiatives.i7.reverse_conversion.types import AnchorResolution, ReverseCategory
 
@@ -132,83 +128,61 @@ def rows_to_csv(rows: Iterable[RecommendationRow], anchor: AnchorResolution, pol
 
 # --- Excel ---------------------------------------------------------------------------------------------------------
 #
-# The same columns as the CSV, as a real workbook: numbers are numbers (Excel can sort, filter and sum them), a missing
-# value is an empty cell, and every text cell is stored as text, so a description can never run as a formula (no
-# apostrophe is needed there). One column is added, "Counted in Working Capital": whether the Overview's Stock item to
-# OAR figures count the material-plant (Yes, or No with the reason). It is worked out by the caller, who owns the
-# recommendations and prices; this module only places it.
+# The Stock item to OAR tab's "Export Excel", in the column order every I07 export shares
+# (``app/initiatives/i7/reporting/recommendations_export.CONVERSION_COLUMNS``): numbers are numbers (Excel can sort,
+# filter and sum them), a missing value is an empty cell, and every text cell is stored as text, so a description can
+# never run as a formula (no apostrophe is needed there).
+#
+# Converting to OAR means ordering only when needed, so an Eligible row's recommended reorder point and max stock are
+# 0 and its Value Change is the capital that releases: unit price x the current reorder point (MINBE) -- the Working
+# Capital formula with the recommended reorder point set to 0, as the Overview's Stock item to OAR figures count it. A
+# Not eligible row stays on Min-Max: nothing is recommended, so those cells are empty and its Value Change Type says
+# "No change". "Counted in Working Capital" is worked out by the caller, who owns the recommendations and prices.
 
 EXCEL_SHEET = "Stock item to OAR"
-COUNTED_COLUMN = "Counted in Working Capital"
-EXCEL_COLUMNS: tuple[str, ...] = COLUMNS[:7] + (COUNTED_COLUMN,) + COLUMNS[7:]
-"""The CSV's columns with the counted flag right after ``oar_conversion``, where it is seen without scrolling."""
-
-_NUMERIC_COLUMNS = frozenset(
-    {
-        "decision_rule",
-        "issues_latest_12m",
-        "months_with_consumption_12m",
-        "issues_prior_12m",
-        "months_since_last_movement",
-        "history_span_months",
-        "lifetime_months_with_use",
-        "lead_time_days",
-        "current_stock",
-        "minbe",
-        "mabst",
-        "unit_price",
-        "stock_value",
-    }
-)
-_ILLEGAL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-_EXCEL_CELL_LIMIT = 32767
-_QUANTITY_FORMAT = "#,##0.###"
-_WIDTHS = {"description": 38, "explanation": 60, COUNTED_COLUMN: 36, "reason": 28, "category": 20}
+EXCEL_COLUMNS: tuple[str, ...] = layout.CONVERSION_COLUMNS
+COUNTED_COLUMN = layout.COUNTED
 
 
-def _text(value: str | None) -> str | None:
-    if value is None or value == "":
+def _reason(row: RecommendationRow) -> str:
+    """The Reason as the page shows it: the reason's name, then its explanation -- the labelled lines when there are
+    any, otherwise the one paragraph."""
+    if row.points:
+        return "\n".join([row.reason.value, *(f"{label}: {text}" for label, text in row.points)])
+    return f"{row.reason.value}: {row.detail}" if row.detail else row.reason.value
+
+
+def _release(row: RecommendationRow) -> Decimal | None:
+    """Unit price x MINBE: the capital converting to OAR releases. None without a price or a reorder point."""
+    if row.unit_price is None or row.minbe is None:
         return None
-    return _ILLEGAL.sub("", value)[:_EXCEL_CELL_LIMIT]
+    return row.unit_price * row.minbe
 
 
-def _excel_values(row: RecommendationRow, anchor: AnchorResolution, policy: ReverseConversionPolicy, counted: str) -> list:
-    """One value per entry of :data:`EXCEL_COLUMNS`: numbers as numbers, text as text, nothing as ``None``."""
-    m = row.metrics
-    by_column = {
-        "material": row.material,
-        "description": row.description,
-        "plant": row.plant,
-        "mrp_type": row.mrp_type,
-        "criticality": row.criticality,
-        "category": row.category.value,
-        "oar_conversion": "Eligible" if row.category is ReverseCategory.RECOMMENDED_FOR_OAR else "Not eligible",
-        COUNTED_COLUMN: counted,
-        "reason": row.reason.value,
-        "confidence": row.confidence.value if row.confidence else None,
-        "explanation": row.detail,
-        "decision_rule": row.rule,
-        "issues_latest_12m": m.issues_latest_window,
-        "months_with_consumption_12m": m.months_with_use_latest_window,
-        "issues_prior_12m": m.issues_prior_window,
-        "first_valid_movement_month": _month(m.first_valid_month) or None,
-        "last_valid_movement_month": _month(m.last_valid_month) or None,
-        "months_since_last_movement": m.months_since_last_movement,
-        "history_span_months": m.history_span_months,
-        "lifetime_months_with_use": m.lifetime_months_with_use,
-        "lead_time_days": row.lead_time_days,
-        "lead_time_bucket": row.lead_time_bucket,
-        "current_stock": row.current_stock,
-        "minbe": row.minbe,
-        "mabst": row.mabst,
-        "unit_price": row.unit_price,
-        "stock_value": row.stock_value,
-        "currency": row.value_currency,
-        "price_currency": row.price_currency,
-        "anchor_month": _month(anchor.month),
-        "policy_version": policy.policy_version,
+def excel_row(row: RecommendationRow, counted: str) -> dict[str, object]:
+    """One Excel row, keyed by column name."""
+    eligible = row.category is ReverseCategory.RECOMMENDED_FOR_OAR
+    value_change = _release(row) if eligible else None
+    return {
+        layout.MATERIAL: row.material,
+        layout.DESCRIPTION: row.description,
+        layout.PLANT: row.plant,
+        layout.MRP_TYPE: row.mrp_type,
+        layout.CRITICALITY: row.criticality,
+        layout.RECOMMENDATION_TYPE: layout.TYPE_STOCK_ITEM_TO_OAR,
+        layout.CONVERSION_ELIGIBILITY: layout.ELIGIBLE if eligible else layout.NOT_ELIGIBLE,
+        layout.CONFIDENCE: row.confidence.value if row.confidence else None,
+        layout.CURRENT_ROP: row.minbe,
+        layout.CURRENT_MAX: row.mabst,
+        layout.RECOMMENDED_ROP: Decimal(0) if eligible else None,
+        layout.RECOMMENDED_MAX: Decimal(0) if eligible else None,
+        layout.UNIT_PRICE: row.unit_price,
+        layout.CURRENCY: row.price_currency,
+        layout.VALUE_CHANGE: value_change,
+        layout.VALUE_CHANGE_TYPE: layout.value_change_type(value_change) if eligible else layout.NO_CHANGE,
+        layout.REASON: _reason(row),
+        layout.COUNTED: counted,
     }
-    return [by_column[column] for column in EXCEL_COLUMNS]
 
 
 def rows_to_xlsx(
@@ -220,38 +194,9 @@ def rows_to_xlsx(
     """The recommendations as one Excel workbook, positioned at 0.
 
     ``counted`` says, for each ``(material, plant)``, what the "Counted in Working Capital" cell reads. A row it does
-    not name reads "No"."""
-    workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = EXCEL_SHEET
-    sheet.append(list(EXCEL_COLUMNS))
-
-    count = 0
-    for row in rows:
-        values = _excel_values(row, anchor, policy, counted.get((row.material, row.plant), "No"))
-        cleaned = [_text(v) if isinstance(v, str) else v for v in values]
-        sheet.append(cleaned)
-        count += 1
-        excel_row = sheet.max_row
-        for column, (name, value) in enumerate(zip(EXCEL_COLUMNS, cleaned), start=1):
-            cell = sheet.cell(row=excel_row, column=column)
-            if isinstance(value, str):
-                cell.data_type = "s"  # text stays text: openpyxl would turn a leading "=" into a formula
-            elif name in _NUMERIC_COLUMNS and value is not None:
-                cell.number_format = _QUANTITY_FORMAT
-
-    for cell in sheet[1]:
-        cell.font = Font(bold=True, color="FFFFFF")
-        cell.fill = PatternFill("solid", fgColor="1F3864")
-        cell.border = Border(bottom=Side(style="thin", color="808080"))
-        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-    sheet.row_dimensions[1].height = 32
-    for index, name in enumerate(EXCEL_COLUMNS, start=1):
-        sheet.column_dimensions[get_column_letter(index)].width = _WIDTHS.get(name, 16)
-    sheet.freeze_panes = "A2"
-    sheet.auto_filter.ref = f"A1:{get_column_letter(len(EXCEL_COLUMNS))}{max(count + 1, 2)}"
-
-    out = io.BytesIO()
-    workbook.save(out)
-    out.seek(0)
-    return out
+    not name reads "No". The calculation month and policy version travel as the response's headers, not as columns."""
+    return layout.build_recommendations_workbook(
+        (excel_row(row, counted.get((row.material, row.plant), "No")) for row in rows),
+        EXCEL_COLUMNS,
+        EXCEL_SHEET,
+    )

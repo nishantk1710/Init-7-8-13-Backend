@@ -1,12 +1,42 @@
 """The Recommendations Excel export's workbook (the endpoint itself needs the database, which is not
-reachable locally, so the workbook is built and read back here)."""
+reachable locally, so the workbook is built and read back here, and the row mapping is driven with an
+unsaved Recommendation)."""
 
 from decimal import Decimal
 
+import pytest
 from openpyxl import load_workbook
 
-from app.api.i7.recommendations import router
-from app.initiatives.i7.reporting.recommendations_export import COLUMNS, SHEET_NAME, build_recommendations_workbook
+from app.api.i7.recommendations import export_reason, export_row, router
+from app.initiatives.i7.reporting.recommendations_export import (
+    CONVERSION_COLUMNS,
+    SHEET_NAME,
+    STOCK_ITEM_COLUMNS,
+    build_recommendations_workbook,
+    confidence_label,
+    eligibility_label,
+    value_change_type,
+)
+from app.models.i7_recommendation import Recommendation
+
+STOCK_ITEM_ORDER = [
+    "Material Number",
+    "Material Description",
+    "Plant",
+    "MRP Type",
+    "Criticality",
+    "Recommendation Type",
+    "Current ROP (SAP)",
+    "Current Max Stock (SAP)",
+    "Recommended ROP",
+    "Recommended Max Stock",
+    "Unit Price",
+    "Currency",
+    "Value Change",
+    "Value Change Type",
+    "Reason",
+    "Counted in Working Capital",
+]
 
 
 def _row(**over):
@@ -14,78 +44,138 @@ def _row(**over):
         "Material Number": "000000000800000001",
         "Material Description": "Bearing, 6205",
         "Plant": "1300",
-        "Recommendation Type": "OAR",
+        "MRP Type": "V1",
         "Criticality": "High",
-        "Status": "READY_FOR_REVIEW",
+        "Recommendation Type": "Stock item",
         "Current ROP (SAP)": Decimal("10.500"),
-        "Current Safety Stock (SAP)": None,
         "Current Max Stock (SAP)": Decimal("0"),
         "Recommended ROP": Decimal("12"),
-        "Recommended Safety Stock": Decimal("3.250"),
-        "Recommended Max Stock": Decimal("40"),
+        "Recommended Max Stock": None,
+        "Unit Price": Decimal("250.5000"),
+        "Currency": "ZAR",
+        "Value Change": Decimal("-375.75"),
+        "Value Change Type": "Tie up",
+        "Reason": "Sized from the forecast.",
         "Counted in Working Capital": "Yes",
-        "Reason": "Sized from similar materials.",
     }
     base.update(over)
-    return [base[column] for column in COLUMNS]
+    return base
 
 
-def _sheet(rows):
-    return load_workbook(build_recommendations_workbook(rows))[SHEET_NAME]
+def _sheet(rows, columns=STOCK_ITEM_COLUMNS):
+    return load_workbook(build_recommendations_workbook(rows, columns))[SHEET_NAME]
 
 
-def test_header_row_columns_and_sheet_name():
-    sheet = _sheet([_row()])
-    assert [cell.value for cell in sheet[1]] == list(COLUMNS)
-    for column in ("Material Description", "Current ROP (SAP)", "Recommended Max Stock", "Criticality", "Reason"):
-        assert column in COLUMNS
+def _cells(sheet, row=2):
+    return {sheet.cell(1, c).value: sheet.cell(row, c) for c in range(1, sheet.max_column + 1)}
 
 
-def test_quantities_are_real_numbers_and_a_missing_one_is_empty_not_zero():
-    sheet = _sheet([_row()])
-    row = {sheet.cell(1, c).value: sheet.cell(2, c) for c in range(1, len(COLUMNS) + 1)}
+def test_the_stock_item_layout_is_in_the_order_the_business_asked_for():
+    assert list(STOCK_ITEM_COLUMNS) == STOCK_ITEM_ORDER
+    assert [cell.value for cell in _sheet([_row()])[1]] == STOCK_ITEM_ORDER
+
+
+def test_the_conversion_layout_adds_eligibility_and_confidence_after_the_type():
+    expected = STOCK_ITEM_ORDER[:6] + ["Conversion Eligibility", "Confidence"] + STOCK_ITEM_ORDER[6:]
+    assert list(CONVERSION_COLUMNS) == expected
+    assert [cell.value for cell in _sheet([], CONVERSION_COLUMNS)[1]] == expected
+
+
+def test_quantities_and_money_are_real_numbers_and_a_missing_one_is_empty_not_zero():
+    row = _cells(_sheet([_row()]))
     assert row["Current ROP (SAP)"].value == 10.5 and row["Current ROP (SAP)"].data_type == "n"
-    assert row["Recommended Safety Stock"].value == 3.25
     assert row["Current Max Stock (SAP)"].value == 0  # a real zero stays a zero
-    assert row["Current Safety Stock (SAP)"].value is None  # no value stays empty
+    assert row["Recommended Max Stock"].value is None  # no value stays empty
+    assert row["Unit Price"].value == 250.5 and row["Unit Price"].number_format == "#,##0.00"
+    assert row["Value Change"].value == -375.75
 
 
 def test_text_that_looks_like_a_formula_stays_text():
-    sheet = _sheet([_row(**{"Material Description": "=SUM(A1:A9)", "Reason": "+cmd|' /C calc'!A0"})])
-    description, reason = sheet.cell(2, 2), sheet.cell(2, len(COLUMNS))
-    assert description.data_type == "s" and description.value == "=SUM(A1:A9)"
-    assert reason.data_type == "s"
+    row = _cells(_sheet([_row(**{"Material Description": "=SUM(A1:A9)", "Reason": "+1 more"})]))
+    assert row["Material Description"].data_type == "s" and row["Material Description"].value == "=SUM(A1:A9)"
+    assert row["Reason"].data_type == "s" and row["Reason"].value == "+1 more"
 
 
 def test_control_characters_do_not_break_the_file():
-    sheet = _sheet([_row(Reason="bad\x00char\x0b here")])
-    assert sheet.cell(2, len(COLUMNS)).value == "badchar here"
+    assert _cells(_sheet([_row(Reason="bad\x01char here")]))["Reason"].value == "badchar here"
 
 
 def test_header_is_frozen_and_filterable_and_reason_wraps():
     sheet = _sheet([_row(), _row()])
     assert sheet.freeze_panes == "A2"
-    assert sheet.auto_filter.ref == "A1:N3"
-    assert sheet.cell(2, len(COLUMNS)).alignment.wrap_text is True
-    assert sheet.cell(1, 1).font.bold is True
-
-
-def test_counted_in_working_capital_says_yes_or_no_with_the_reason():
-    from app.initiatives.i7.reporting.recommendations_export import counted_label
-
-    assert counted_label(True) == "Yes"
-    assert counted_label(False, "no price") == "No - no price"
-    assert counted_label(False) == "No"
-    sheet = _sheet([_row(), _row(**{"Counted in Working Capital": counted_label(False, "no price")})])
-    column = COLUMNS.index("Counted in Working Capital") + 1
-    assert [sheet.cell(2, column).value, sheet.cell(3, column).value] == ["Yes", "No - no price"]
-    assert COLUMNS.index("Counted in Working Capital") < COLUMNS.index("Reason")  # the wide reason stays last
+    assert sheet.auto_filter.ref == f"A1:P3"
+    assert _cells(sheet)["Reason"].alignment.wrap_text is True
 
 
 def test_no_rows_still_gives_a_valid_workbook_with_headers():
     sheet = _sheet([])
-    assert [cell.value for cell in sheet[1]] == list(COLUMNS)
+    assert [cell.value for cell in sheet[1]] == STOCK_ITEM_ORDER
     assert sheet.max_row == 1
+
+
+@pytest.mark.parametrize(
+    ("value", "label"),
+    [(Decimal("10"), "Release value"), (Decimal("-0.01"), "Tie up"), (Decimal("0"), "No change"), (None, None)],
+)
+def test_value_change_type(value, label):
+    assert value_change_type(value) == label
+
+
+def test_eligibility_and_confidence_labels():
+    assert [eligibility_label(c) for c in ("ELIGIBLE", "NOT_ELIGIBLE", "UNKNOWN", None)] == [
+        "Eligible", "Not eligible", "Not known yet", "Not known yet"
+    ]
+    assert [confidence_label(c) for c in ("HIGH", "medium", None, " ")] == ["High", "Medium", None, None]
+
+
+# --- the endpoint's row mapping --------------------------------------------------------------------------------------
+
+
+def _rec(**over) -> Recommendation:
+    base = dict(
+        sap_material_number="000000000800000001",
+        sap_plant_code="1300",
+        is_oar=False,
+        criticality="HIGH",
+        current_rop=Decimal("10"),
+        current_max_stock=Decimal("20"),
+        recommended_rop=Decimal("6"),
+        recommended_max_stock=Decimal("15"),
+        unit_price=Decimal("100"),
+        confidence="HIGH",
+        conversion_eligibility="ELIGIBLE",
+        conversion_detail="Issued 9 times in 12 months; criticality qualifies.",
+        rationale_text="- Forecast demand is 2 a month.",
+        factors_text=None,
+    )
+    base.update(over)
+    return Recommendation(**base)
+
+
+def _mapped(rec: Recommendation, value_change=Decimal("400")):
+    return export_row(rec, description="Bearing", mrp_type="V1", currency="ZAR", value_change=value_change, counted="Yes")
+
+
+def test_a_stock_item_row():
+    row = _mapped(_rec())
+    assert row["Recommendation Type"] == "Stock item"
+    assert row["Conversion Eligibility"] is None and row["Confidence"] is None
+    assert (row["MRP Type"], row["Currency"], row["Unit Price"]) == ("V1", "ZAR", Decimal("100"))
+    assert (row["Value Change"], row["Value Change Type"]) == (Decimal("400"), "Release value")
+    assert row["Reason"] == "- Forecast demand is 2 a month."
+
+
+def test_an_oar_row_carries_its_verdict_and_the_panel_reason():
+    row = _mapped(_rec(is_oar=True), value_change=Decimal("-50"))
+    assert row["Recommendation Type"] == "OAR to Stock item"
+    assert (row["Conversion Eligibility"], row["Confidence"]) == ("Eligible", "High")
+    assert row["Value Change Type"] == "Tie up"
+    assert row["Reason"] == "Issued 9 times in 12 months; criticality qualifies.\n- Forecast demand is 2 a month."
+
+
+def test_the_reason_falls_back_to_the_factors_when_nothing_was_written():
+    assert export_reason(_rec(rationale_text=None, factors_text="Lead time 30 days")) == "Lead time 30 days"
+    assert export_reason(_rec(is_oar=True, conversion_detail=None, rationale_text=None, factors_text=None)) is None
 
 
 def test_export_route_is_registered_before_the_id_route():
