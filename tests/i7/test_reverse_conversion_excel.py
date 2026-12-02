@@ -24,7 +24,7 @@ from app.core.db import get_db
 from app.initiatives.i7.kpi_formulas.resolved import load_active
 from app.initiatives.i7.kpi_formulas.working_capital import working_capital_impact
 from app.initiatives.i7.policy.reverse_conversion import current_reverse_conversion_policy
-from app.initiatives.i7.reverse_conversion.export import COLUMNS, COUNTED_COLUMN, EXCEL_COLUMNS, EXCEL_SHEET, rows_to_xlsx
+from app.initiatives.i7.reverse_conversion.export import COUNTED_COLUMN, EXCEL_COLUMNS, EXCEL_SHEET, rows_to_xlsx
 from app.initiatives.i7.reverse_conversion.metrics import resolve_anchor
 from app.initiatives.i7.reverse_conversion.service import build_report, clear_report_cache
 from app.main import app
@@ -60,35 +60,63 @@ def as_dicts(sheet):
 # --- the workbook ---------------------------------------------------------------------------------------------------
 
 
-def test_the_columns_are_the_csv_ones_plus_the_counted_flag_right_after_the_oar_conversion(report):
-    assert EXCEL_COLUMNS == COLUMNS[:7] + (COUNTED_COLUMN,) + COLUMNS[7:]
+def test_the_columns_are_in_the_order_the_business_asked_for(report):
+    expected = [
+        "Material Number", "Material Description", "Plant", "MRP Type", "Criticality", "Recommendation Type",
+        "Conversion Eligibility", "Confidence", "Current ROP (SAP)", "Current Max Stock (SAP)", "Recommended ROP",
+        "Recommended Max Stock", "Unit Price", "Currency", "Value Change", "Value Change Type", "Reason",
+        "Counted in Working Capital",
+    ]
+    assert list(EXCEL_COLUMNS) == expected
     sheet = sheet_of(rows_to_xlsx(report.rows, report.anchor, report.policy, {}))
-    assert [cell.value for cell in sheet[1]] == list(EXCEL_COLUMNS)
-    assert EXCEL_COLUMNS[EXCEL_COLUMNS.index("oar_conversion") + 1] == "Counted in Working Capital"
+    assert [cell.value for cell in sheet[1]] == expected
 
 
 def test_each_row_reads_what_the_caller_said_and_no_when_it_said_nothing(report):
     labels = {("REC1", "1300"): "Yes", ("REC2", "1300"): "No - no price"}
     rows = as_dicts(sheet_of(rows_to_xlsx(report.rows, report.anchor, report.policy, labels)))
-    by_material = {row["material"]: row[COUNTED_COLUMN] for row in rows}
+    by_material = {row["Material Number"]: row[COUNTED_COLUMN] for row in rows}
 
     assert by_material["REC1"] == "Yes" and by_material["REC2"] == "No - no price"
     assert by_material["REC3"] == "No"
     assert len(rows) == len(report.rows)
 
 
-def test_quantities_are_numbers_and_a_missing_value_is_an_empty_cell(report):
-    rows = {r["material"]: r for r in as_dicts(sheet_of(rows_to_xlsx(report.rows, report.anchor, report.policy, {})))}
+def test_an_eligible_row_goes_to_zero_and_releases_price_times_its_reorder_point(report):
+    rows = {r["Material Number"]: r for r in as_dicts(sheet_of(rows_to_xlsx(report.rows, report.anchor, report.policy, {})))}
+    rec1 = rows["REC1"]
 
-    assert rows["REC1"]["unit_price"] == 10 and rows["REC1"]["stock_value"] == 1000
-    assert rows["REC3"]["unit_price"] is None  # no price: empty, never 0
-    assert rows["REC1"]["anchor_month"] == "2026-10"
+    assert rec1["Recommendation Type"] == "Stock item to OAR" and rec1["Conversion Eligibility"] == "Eligible"
+    assert (rec1["Current ROP (SAP)"], rec1["Current Max Stock (SAP)"]) == (3, 9)
+    assert (rec1["Recommended ROP"], rec1["Recommended Max Stock"]) == (0, 0)
+    # The release (10 x 3) is shown as a fall in stock value: negative.
+    assert rec1["Unit Price"] == 10 and rec1["Value Change"] == -30 and rec1["Value Change Type"] == "Release value"
+    assert rows["REC3"]["Unit Price"] == "null" and rows["REC3"]["Value Change"] == "null"  # no price: null, never 0
+
+
+def test_a_not_eligible_row_stays_on_min_max_with_no_change(report):
+    rows = {r["Material Number"]: r for r in as_dicts(sheet_of(rows_to_xlsx(report.rows, report.anchor, report.policy, {})))}
+    prot = rows["PROT"]
+
+    assert prot["Conversion Eligibility"] == "Not eligible" and prot["Confidence"] == "null"
+    assert prot["Recommended ROP"] == "null" and prot["Value Change"] == "null"
+    assert prot["Value Change Type"] == "No change"
+
+
+def test_the_reason_is_the_reason_name_then_its_explanation(report):
+    row = report.rows[0]
+    reason = {r["Material Number"]: r["Reason"] for r in as_dicts(sheet_of(rows_to_xlsx([row], report.anchor, report.policy, {})))}
+    assert reason[row.material].startswith(row.reason.value)
+    if row.points:
+        assert all(f"{label}: {text}" in reason[row.material] for label, text in row.points)
+    else:
+        assert row.detail in reason[row.material]
 
 
 def test_text_that_looks_like_a_formula_stays_text(report):
     first = replace(report.rows[0], description="=SUM(A1:A9)")
     workbook = rows_to_xlsx([first], report.anchor, report.policy, {})
-    cell = sheet_of(workbook).cell(2, EXCEL_COLUMNS.index("description") + 1)
+    cell = sheet_of(workbook).cell(2, EXCEL_COLUMNS.index("Material Description") + 1)
 
     assert cell.data_type == "s" and cell.value == "=SUM(A1:A9)"  # no apostrophe: the cell is text
 
@@ -164,7 +192,7 @@ def test_the_route_returns_an_xlsx_attachment_named_for_the_anchor(client):
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     assert response.headers["content-disposition"] == 'attachment; filename="i7-stock-item-to-oar-2026-10.xlsx"'
-    rows = {r["material"]: r for r in as_dicts(sheet_of(BytesIO(response.content)))}
+    rows = {r["Material Number"]: r for r in as_dicts(sheet_of(BytesIO(response.content)))}
     assert rows["REC1"][COUNTED_COLUMN] == "Yes"
     assert rows["REC2"][COUNTED_COLUMN] == f"No - {NO_RECOMMENDATION_NOTE}"
     assert rows["PROT"][COUNTED_COLUMN] == f"No - {NOT_ELIGIBLE_NOTE}"
@@ -173,8 +201,8 @@ def test_the_route_returns_an_xlsx_attachment_named_for_the_anchor(client):
 def test_the_route_follows_the_same_filters_as_the_list_and_refuses_a_bad_one(client, report):
     eligible = as_dicts(sheet_of(BytesIO(client.get(URL, params={"eligibility": "eligible"}).content)))
 
-    assert eligible and all(row["oar_conversion"] == "Eligible" for row in eligible)
-    assert {row["material"] for row in as_dicts(sheet_of(BytesIO(client.get(URL, params={"search": "rec1"}).content)))} == {"REC1"}
+    assert eligible and all(row["Conversion Eligibility"] == "Eligible" for row in eligible)
+    assert {row["Material Number"] for row in as_dicts(sheet_of(BytesIO(client.get(URL, params={"search": "rec1"}).content)))} == {"REC1"}
     assert client.get(URL, params={"plant": "9999"}).status_code == 400
 
 

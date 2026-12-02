@@ -32,7 +32,10 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 
-TAXONOMY_VERSION = "v0.3-draft"
+TAXONOMY_VERSION = "v0.4-draft"
+"""v0.4: threaded_rod category; screw head shape split from drive (new axis screw.drive); SET SCREW read as
+hex-head by inventory convention; CAP no longer a head value; STUD BOLT is a stud; U-bolt / Huck / carriage bolt
+subtypes and RAWL as an anchor term. Every axis remains PROPOSED."""
 """Bump on ANY change to this file's data or to ``lexicon.py``. See ``fingerprint()``."""
 
 HARD = "hard"
@@ -83,6 +86,32 @@ class Subcategory:
 
 
 @dataclass(frozen=True)
+class Implied:
+    """An axis value a phrase implies by INVENTORY CONVENTION rather than states.
+
+    Applied only when the description states no value on that axis itself and contains none of ``unless``.
+    Recorded in the classification's evidence as implied, so it is never mistaken for a stated fact.
+    """
+
+    trigger: str
+    axis: str
+    value: str
+    unless: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Absorbs:
+    """When ``axis=value`` is found, a ``drop_axis=drop_value`` found in the same description describes it, not the
+    part: in ``SCREW,SOCKET HEAD,HEX`` and ``CAP SCREW HEX ALLEN`` the HEX is the hexagon SOCKET, not a hex head.
+    The dropped value is recorded in the evidence."""
+
+    axis: str
+    value: str
+    drop_axis: str
+    drop_value: str
+
+
+@dataclass(frozen=True)
 class Category:
     key: str
     name: str
@@ -95,6 +124,11 @@ class Category:
     """Whole equipment: it can be named as the machine in front of its own part (``PUMP KSB ... O-RING``)."""
     weak_terms: tuple[str, ...] = ()
     """Terms that are only a component when nothing else is: ``ROLLER`` in ``BEARING ROLLER`` is a qualifier."""
+    qualifiers: tuple[str, ...] = ()
+    """Words that are known next to THIS category's head but carry no axis value (``CAP`` in ``CAP SCREW``). Known
+    for this head only: ``BEARING CAP`` still has an unrecognised noun."""
+    implied: tuple[Implied, ...] = ()
+    absorbs: tuple[Absorbs, ...] = ()
 
 
 def _a(id: str, label: str, enforcement: str, *values: str | tuple[str, str]) -> Axis:
@@ -119,8 +153,11 @@ def _c(
     axes: tuple[str, ...] = (),
     equipment: bool = False,
     weak: tuple[str, ...] = (),
+    qualifiers: tuple[str, ...] = (),
+    implied: tuple[Implied, ...] = (),
+    absorbs: tuple[Absorbs, ...] = (),
 ) -> Category:
-    return Category(key, name, family, tuple(terms), subs, axes, equipment, weak)
+    return Category(key, name, family, tuple(terms), subs, axes, equipment, weak, qualifiers, implied, absorbs)
 
 
 # ------------------------------------------------------------------------------------------------- axes
@@ -133,8 +170,11 @@ AXES: tuple[Axis, ...] = (
     _a("valve.actuation", "Valve actuation", SOFT, "solenoid", "pneumatic", "manual"),
     _a("nut.shape", "Nut shape", HARD, "hexagon", "square", "wing"),
     _a("nut.locking", "Nut locking", SOFT, "lock"),
-    _a("screw.head", "Screw head type", HARD, "hexagon", "socket", "countersunk", "headless"),
-    _a("bolt.type", "Bolt type", SOFT, "hexagon", "anchor", "eye", "tee", "countersunk"),
+    # Head SHAPE and DRIVE are separate facts: CAP SCREW CSK ... SOCKET HEAD is countersunk AND socket-driven.
+    # Until v0.4 "socket" was a value of screw.head, so that description was an axis conflict. Both stay PROPOSED.
+    _a("screw.head", "Screw head shape", HARD, "hexagon", "countersunk", "cheese", "pan", "button", "headless"),
+    _a("screw.drive", "Screw drive", HARD, "socket"),
+    _a("bolt.type", "Bolt type", SOFT, "hexagon", "anchor", "eye", "tee", "countersunk", "u_bolt", "huck", "carriage"),
     _a("filter.medium", "Filter medium", HARD, "air", "oil", "fuel", "hydraulic", "water"),
     _a("filter.form", "Filter form", SOFT, "element", "cartridge", "spin_on", "breather"),
     _a("seal.type", "Seal type", SOFT, "oil", "mechanical", "lip", "dust"),
@@ -195,19 +235,37 @@ CATEGORIES: tuple[Category, ...] = (
     _c("idler", "Idler", "Bearings and drive", "IDLER"),
     _c("roller", "Roller", "Bearings and drive", "ROLLER", weak=("ROLLER",)),
     # --- Fasteners (bolt, screw, stud, nut, washer, pin are NOT grouped)
-    _c("bolt", "Bolt", "Fasteners", "BOLT", axes=("bolt.type",), subs=(
+    _c("bolt", "Bolt", "Fasteners", "BOLT", "UBOLT", axes=("bolt.type",), subs=(
         _s("Hex Bolt", "bolt.type", "hexagon", "HEXAGON"),
-        _s("Anchor Bolt", "bolt.type", "anchor", "ANCHOR"),
+        _s("Anchor Bolt", "bolt.type", "anchor", "ANCHOR", "RAWL"),
         _s("Eye Bolt", "bolt.type", "eye", "EYE"),
         _s("T-Head Bolt", "bolt.type", "tee", "T-HEAD"),
         _s("Countersunk Bolt", "bolt.type", "countersunk", "COUNTERSUNK"),
+        _s("U-Bolt", "bolt.type", "u_bolt", "UBOLT"),
+        _s("Huck Bolt", "bolt.type", "huck", "HUCK"),
+        _s("Carriage Bolt", "bolt.type", "carriage", "CARRIAGE"),
     )),
-    _c("screw", "Screw", "Fasteners", "SCREW", "CAPSCREW", axes=("screw.head",), subs=(
+    # SET SCREW is a screw word, not a head: in this inventory 209 of 267 set screws say HEX and 5 say socket,
+    # grub or Allen, so an unqualified SET SCREW is read as hex-head (``implied`` below), never as a grub screw.
+    # CAP names neither a head shape nor a drive (both CAPSCREW HEXAGON and CAP SCREW ... SOCKET HEAD exist).
+    _c("screw", "Screw", "Fasteners", "SCREW", "CAPSCREW", "SET SCREW", axes=("screw.head", "screw.drive"),
+       qualifiers=("CAP", "MACHINE"),
+       implied=(Implied("SET SCREW", "screw.head", "hexagon", unless=("SOCKET", "GRUB", "ALLEN")),),
+       # all 24 production screws that name both a socket drive and HEX are socket screws (SOCKET HEAD,HEX;
+       # CAP SCREW HEX ALLEN): the HEX is the socket's shape
+       absorbs=(Absorbs("screw.drive", "socket", "screw.head", "hexagon"),),
+       subs=(
         _s("Hex Head Screw", "screw.head", "hexagon", "HEXAGON"),
-        _s("Socket Head Screw", "screw.head", "socket", "SOCKET HEAD", "HEXAGON SOCKET", "ALLEN", "CAP"),
         _s("Countersunk Screw", "screw.head", "countersunk", "COUNTERSUNK", "CSK"),
-        _s("Grub Screw", "screw.head", "headless", "GRUB", "SET SCREW"),
+        _s("Cheese Head Screw", "screw.head", "cheese", "CHEESE"),
+        _s("Pan Head Screw", "screw.head", "pan", "PAN"),
+        _s("Button Head Screw", "screw.head", "button", "BUTTON HEAD"),
+        _s("Grub Screw", "screw.head", "headless", "GRUB"),
+        _s("Socket Drive Screw", "screw.drive", "socket", "SOCKET HEAD", "HEXAGON SOCKET", "ALLEN"),
     )),
+    # Not a screw and not a bolt: SCREW FULL THREADED ROD M30 X 1000MM is a 1 m threaded rod (the lexicon rewrites
+    # that SAP wording to THREADED ROD). ROD alone is never this category.
+    _c("threaded_rod", "Threaded Rod", "Fasteners", "THREADED ROD"),
     _c("nut", "Nut", "Fasteners", "NUT", "LOCKNUT", axes=("nut.shape", "nut.locking"), subs=(
         _s("Hex Nut", "nut.shape", "hexagon", "HEXAGON"),
         _s("Square Nut", "nut.shape", "square", "SQUARE"),
@@ -215,7 +273,7 @@ CATEGORIES: tuple[Category, ...] = (
         _s("Lock Nut", "nut.locking", "lock", "LOCK", "LOCKNUT", "NYLOC"),
     )),
     _c("washer", "Washer", "Fasteners", "WASHER"),
-    _c("stud", "Stud", "Fasteners", "STUD"),
+    _c("stud", "Stud", "Fasteners", "STUD", "STUD BOLT"),
     _c("pin", "Pin", "Fasteners", "PIN", "DOWEL"),
     _c("circlip", "Circlip", "Fasteners", "CIRCLIP", "SNAP RING", "RETAINING RING"),
     _c("clamp", "Clamp", "Fasteners", "CLAMP"),
@@ -468,6 +526,19 @@ def _validate(categories: tuple[Category, ...], axes: tuple[Axis, ...]) -> None:
                 raise ValueError(f"category {category.key}: subcategory {sub.name!r} uses axis {sub.axis!r} it does not declare")
             if sub.value not in [v for v, _ in axis.values]:
                 raise ValueError(f"category {category.key}: subcategory {sub.name!r} has unknown value {sub.value!r}")
+        for rule in category.implied:
+            axis = by_axis.get(rule.axis)
+            if axis is None or rule.axis not in category.axes:
+                raise ValueError(f"category {category.key}: implied value uses axis {rule.axis!r} it does not declare")
+            if rule.value not in [v for v, _ in axis.values]:
+                raise ValueError(f"category {category.key}: implied value {rule.value!r} unknown on {rule.axis}")
+            if rule.trigger not in category.terms:
+                raise ValueError(f"category {category.key}: implied trigger {rule.trigger!r} is not one of its terms")
+        for rule in category.absorbs:
+            for axis_id, value in ((rule.axis, rule.value), (rule.drop_axis, rule.drop_value)):
+                axis = by_axis.get(axis_id)
+                if axis is None or axis_id not in category.axes or value not in [v for v, _ in axis.values]:
+                    raise ValueError(f"category {category.key}: absorbs rule names {axis_id}={value} it does not declare")
 
 
 def build_taxonomy() -> Taxonomy:

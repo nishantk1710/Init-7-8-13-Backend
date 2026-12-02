@@ -53,7 +53,7 @@ def test_no_axis_is_approved_by_this_change():
     test and the taxonomy version/fingerprint change together, in the same reviewed commit."""
     assert {a.status for a in TAXONOMY.axes.values()} == {PROPOSED}
     assert TAXONOMY.approved_hard_axes() == frozenset()
-    assert len(TAXONOMY.hard_axes()) == 14  # proposed as hard, none of them approved
+    assert len(TAXONOMY.hard_axes()) == 15  # proposed as hard, none of them approved (v0.4 added screw.drive)
 
 
 def test_the_taxonomy_refuses_an_unknown_status():

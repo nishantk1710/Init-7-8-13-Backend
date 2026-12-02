@@ -12,8 +12,11 @@ import hashlib
 
 from app.shared.material_classification import lexicon, taxonomy
 
-RULES_VERSION = "1"
-"""Bump when ``engine.py`` or ``normalise.py`` change what a description classifies to."""
+RULES_VERSION = "2"
+"""Bump when ``engine.py`` or ``normalise.py`` change what a description classifies to.
+
+2: F/ and P/ before a thread word read as FULL / PART; category qualifiers and implied values; bolt/stud supplied
+with mating parts reported as SUPPLIED_WITH_MATING_PARTS (still LOW); technical attributes."""
 
 CLASSIFIER_VERSION = f"rules{RULES_VERSION}/{taxonomy.TAXONOMY_VERSION}"
 

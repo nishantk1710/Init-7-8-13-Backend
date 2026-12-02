@@ -552,8 +552,8 @@ class DonorIndex:
         )
         gate_codes: dict[str, np.ndarray] = {}
         if self.gate is not None:
-            facts = [category_gate.encode(d.classification, self.gate.hard_axes) for d in donors]
-            for key in category_gate.encode(None, self.gate.hard_axes):
+            facts = [category_gate.encode(d.classification, self.gate.hard_axes, rules=self.gate.rules) for d in donors]
+            for key in category_gate.encode(None, self.gate.hard_axes, rules=self.gate.rules):
                 vocabulary = self.gate_vocabularies.setdefault(key, _Vocabulary())
                 gate_codes[key] = np.array([vocabulary.fit(f[key]) for f in facts], dtype=np.int64)
         vectors = None
@@ -603,7 +603,7 @@ class DonorIndex:
             vector = unit if ok else None
         gate: dict[str, int] = {}
         if self.gate is not None:
-            for key, value in category_gate.encode(target.classification, self.gate.hard_axes).items():
+            for key, value in category_gate.encode(target.classification, self.gate.hard_axes, rules=self.gate.rules).items():
                 vocabulary = self.gate_vocabularies.get(key)
                 gate[key] = UNKNOWN if value is None else (vocabulary.lookup(value) if vocabulary else UNSEEN)
         return TargetEncoding(
@@ -795,6 +795,18 @@ class DonorIndex:
                     key = f"{kind}:{axis_id}"
                     if key in partition.gate_codes and key in target.gate:
                         axis_blocked |= _differs(target.gate[key], partition.gate_codes[key])
+            # Cross-axis compatibility rules (``compatibility.cross_axis_conflicts``): the target states one side of
+            # the rule and the donor the other, in either direction. Counted with the axis rejections.
+            for rule_id in sorted(self.gate.rules):
+                left, right = f"rule:{rule_id}:left", f"rule:{rule_id}:right"
+                if left not in partition.gate_codes:
+                    continue
+                donor_left = partition.gate_codes[left] != UNKNOWN
+                donor_right = partition.gate_codes[right] != UNKNOWN
+                if target.gate.get(left, UNKNOWN) != UNKNOWN:
+                    axis_blocked |= donor_right
+                if target.gate.get(right, UNKNOWN) != UNKNOWN:
+                    axis_blocked |= donor_left
             axis_blocked &= ~category_blocked  # a category mismatch is counted as that, once
             category_blocked &= ~already_out
             axis_blocked &= ~already_out

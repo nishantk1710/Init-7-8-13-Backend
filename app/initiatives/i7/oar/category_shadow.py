@@ -35,6 +35,7 @@ from app.initiatives.i7.oar.retrieval import RetrievalConfig
 from app.initiatives.i7.oar.text_similarity import EmbeddingProvider
 from app.initiatives.i7.oar.types import CandidateAttributes, EligibilityRejection, OarResult
 from app.initiatives.i7.policy import PolicyDocument
+from app.shared.material_classification import compatibility
 from app.shared.material_classification.gate import GateConfig, GateOutcome, PassReason, conflicting_axes, explain
 from app.shared.material_classification.types import ClassificationRef
 
@@ -121,6 +122,11 @@ class ShadowReport:
     """Pairs that passed because the category matches and at least one side is MEDIUM: no hard axis was checked."""
     sample_passed_high: int = 0
     """Pairs that passed with both sides HIGH and the same category: no approved hard axis conflicted."""
+    gate_rules: tuple[str, ...] = ()
+    """Cross-axis compatibility rules applied (``compatibility.RULES`` ids)."""
+    sample_compatibility: Counter = field(default_factory=Counter)
+    """Sampled pairs by compatibility outcome: COMPATIBLE / INCOMPATIBLE / INSUFFICIENT_EVIDENCE."""
+    rule_rejections_in_sample: Counter = field(default_factory=Counter)
     baseline: list[OarResult] = field(default_factory=list)
     proposed: list[OarResult] = field(default_factory=list)
 
@@ -166,7 +172,8 @@ def build_report(
     proposed = run(on)
 
     report = ShadowReport(gate_hard_axes=tuple(sorted(on.hard_axes)), targets_total=len(targets),
-                          baseline=baseline, proposed=proposed, unapproved_axes_preview=on.is_preview)
+                          baseline=baseline, proposed=proposed, unapproved_axes_preview=on.is_preview,
+                          gate_rules=tuple(sorted(on.rules)))
     report.targets_classified = summarise_classifications(t.classification for t in targets)
     report.donors_classified = summarise_classifications(d.classification for d in population)
     minimum = policy.similarity.minimum_neighbours
@@ -197,7 +204,12 @@ def build_report(
     for target in chosen:
         eligible, _ = eligibility.filter_candidates(target, list(population), policy.similarity.minimum_neighbour_history_months)
         for donor in eligible:
-            outcome, why_passed = explain(target.classification, donor.classification, on.hard_axes)
+            outcome, why_passed = explain(target.classification, donor.classification, on.hard_axes, rules=on.rules)
+            decision = compatibility.assess(target.classification, donor.classification, on.hard_axes, on.rules)
+            report.sample_compatibility[decision.outcome.value] += 1
+            if decision.reason == compatibility.CROSS_AXIS_CONFLICT:
+                for rule_id in decision.conflicts:
+                    report.rule_rejections_in_sample[rule_id] += 1
             report.sample_pairs += 1
             if outcome is GateOutcome.PASS:
                 if why_passed is PassReason.NOT_CLASSIFIED_OR_LOW:
@@ -212,6 +224,8 @@ def build_report(
             else:
                 report.sample_rejected_axis += 1
             axes = tuple(conflicting_axes(target.classification, donor.classification, on.hard_axes)) if outcome is GateOutcome.SUBCATEGORY_AXIS_MISMATCH else ()
+            if decision.reason == compatibility.CROSS_AXIS_CONFLICT:
+                axes = decision.conflicts
             for axis_id in axes:
                 report.axis_rejections_in_sample[axis_id] += 1
             report.blocked_sample.append(
@@ -242,6 +256,11 @@ def render(report: ShadowReport, *, limit: int = 40) -> str:
             "*** PREVIEW OF UNAPPROVED AXES: the axes above are the taxonomy's PROPOSALS, shown to size their effect. "
             "They are NOT approved and the real gate never applies them. ***",
         ]
+    lines.append(
+        f"cross-axis compatibility rules applied ({compatibility.POLICY_VERSION}): "
+        + (", ".join(report.gate_rules) if report.gate_rules else "none")
+        + (" -- PREVIEW, not approved" if report.gate_rules and report.unapproved_axes_preview else "")
+    )
     lines += [
         "",
         f"== Classification coverage  (targets: {report.targets_total})",
@@ -276,11 +295,19 @@ def render(report: ShadowReport, *, limit: int = 40) -> str:
         "",
         f"== Why pairs passed or were rejected  (eligible pairs of the {report.sampled_targets} sampled targets: {sp} pairs)",
         f"  rejected: different category (both HIGH/MEDIUM)  : {report.sample_rejected_category} ({pct(report.sample_rejected_category, sp)})",
-        f"  rejected: approved hard-axis conflict (both HIGH): {report.sample_rejected_axis} ({pct(report.sample_rejected_axis, sp)})",
+        f"  rejected: hard-axis or cross-axis rule (both HIGH): {report.sample_rejected_axis} ({pct(report.sample_rejected_axis, sp)})",
         f"  passed: a side is LOW or unclassified (not checked): {report.sample_passed_low} ({pct(report.sample_passed_low, sp)})",
         f"  passed: same category, a side is MEDIUM (axes not checked): {report.sample_passed_medium} ({pct(report.sample_passed_medium, sp)})",
         f"  passed: same category, both HIGH, no approved axis conflicts: {report.sample_passed_high} ({pct(report.sample_passed_high, sp)})",
         "  (a pair passed for being LOW is not shown to be right: it is simply not checked)",
+        "  compatibility outcome: " + ", ".join(
+            f"{k} {report.sample_compatibility.get(k, 0)} ({pct(report.sample_compatibility.get(k, 0), sp)})"
+            for k in (compatibility.Compatibility.COMPATIBLE, compatibility.Compatibility.INCOMPATIBLE,
+                      compatibility.Compatibility.INSUFFICIENT_EVIDENCE)
+        ),
+        "  rejected by a cross-axis rule: " + (
+            ", ".join(f"{k} {v}" for k, v in report.rule_rejections_in_sample.most_common()) or "none"
+        ),
         "",
         f"== Rejected pairs to review (sampled from {report.sampled_targets} targets; {len(report.blocked_sample)} pairs found)",
         "  A reviewer must judge BOTH ways: wrong matches rightly removed, and correct matches wrongly removed.",

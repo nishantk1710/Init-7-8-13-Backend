@@ -33,6 +33,7 @@ from __future__ import annotations
 import itertools
 from dataclasses import dataclass
 
+from app.shared.material_classification import attributes as attribute_reader
 from app.shared.material_classification import lexicon, normalise
 from app.shared.material_classification.item_class import DEFAULT_SKIPPED_ITEM_CLASSES, item_class_for
 from app.shared.material_classification.taxonomy import TAXONOMY, Axis, Taxonomy
@@ -42,6 +43,7 @@ from app.shared.material_classification.version import CLASSIFIER_VERSION
 # reason codes -- stable, stored, and tested
 SINGLE_HEAD_RESOLVED = "SINGLE_HEAD_RESOLVED"
 EQUIPMENT_CONTEXT = "EQUIPMENT_CONTEXT_HEAD"
+SUPPLIED_WITH_MATING_PARTS = "SUPPLIED_WITH_MATING_PARTS"
 SUBCATEGORY_UNRESOLVED = "SUBCATEGORY_UNRESOLVED"
 AXIS_CONFLICT = "AXIS_CONFLICT"
 UNRECOGNISED_AFTER_HEAD = "UNRECOGNISED_WORDS_AFTER_HEAD"
@@ -52,6 +54,14 @@ MULTI_COMPONENT = "MULTI_COMPONENT"
 NO_COMPONENT = "NO_COMPONENT_TERM"
 HEAD_AFTER_MARKER = "HEAD_AFTER_MARKER"
 ITEM_CLASS_SKIPPED = "ITEM_CLASS_NOT_A_PART"
+
+MATING_PARTS: dict[str, frozenset[str]] = {
+    "bolt": frozenset({"nut", "washer"}),
+    "stud": frozenset({"nut", "washer"}),
+}
+"""A bolt or stud supplied WITH its own nuts / washers (``U-BOLT M12 X 50MM ... C/W NUTS``, ``16MM PLATED STUD C/W
+... HEX NUTS``) is still a bolt / stud. PENDING REVIEW (decision 7): the identity is recorded (tentative category,
+reason ``SUPPLIED_WITH_MATING_PARTS``) but the result stays LOW, so no rule can act on it until it is approved."""
 
 
 @dataclass(frozen=True)
@@ -107,7 +117,11 @@ class _Index:
         self.context_phrases: dict[tuple[str, ...], str | None] = {}
         self.max_len = 1
 
+        self.neutral_qualifiers: dict[str, frozenset[str]] = {}
         for category in taxonomy.categories.values():
+            neutral = frozenset(w for q in category.qualifiers for w in normalise.term_words(q))
+            self.neutral_qualifiers[category.key] = neutral
+            self.qualifier_words |= neutral
             weak = {w for t in category.weak_terms for w in [normalise.term_words(t)] if w}
             for term in category.terms:
                 for words in _expand(term):
@@ -202,8 +216,9 @@ class Classifier:
         )
         self._all_qualifier_words = frozenset(self.index.qualifier_words)
         self._head_qualifier_words = {
-            category: frozenset(w[0] for w, _, _ in terms if len(w) == 1)
-            for category, terms in self.index.sub_terms.items()
+            category: frozenset(w[0] for w, _, _ in self.index.sub_terms.get(category, []) if len(w) == 1)
+            | self.index.neutral_qualifiers.get(category, frozenset())
+            for category in taxonomy.categories
         }
 
     # ------------------------------------------------------------------------------------------ public
@@ -235,6 +250,7 @@ class Classifier:
                 multi_component=multi,
                 truncated=nd.truncated,
                 classifier_version=CLASSIFIER_VERSION,
+                attributes=attribute_reader.extract(nd.name_text, category or tentative, truncated=nd.truncated),
             )
 
         if item_class in self.options.skip_item_classes:
@@ -337,6 +353,15 @@ class Classifier:
         category = self.taxonomy.categories[head_category]
         evidence.append(f"component {head_category} from {', '.join(c.entry.term for c in head_components)}")
 
+        accessory_categories = {m.entry.category for m in accessory_components}
+        mating = MATING_PARTS.get(head_category, frozenset())
+        if accessory_categories and accessory_categories <= mating and not joined and not packaging:
+            return result(
+                Confidence.LOW, SUPPLIED_WITH_MATING_PARTS,
+                evidence + [f"supplied with its mating part(s): {', '.join(sorted(accessory_categories))} -- "
+                            f"identity {head_category} kept as tentative; not used by any rule until approved"],
+                terms=terms, tentative=head_category, unresolved=unresolved_words,
+            )
         if accessory_components or joined or packaging:
             return result(
                 Confidence.LOW, MULTI_COMPONENT,
@@ -378,6 +403,14 @@ class Classifier:
                 continue
             taken |= span
             found.setdefault(axis, set()).add(value)
+        name_words = {w for w in words if w}
+        for rule in category.implied:
+            if rule.axis in found or not _occurs(words, normalise.term_words(rule.trigger)):
+                continue
+            if any(w in name_words for u in rule.unless for w in normalise.term_words(u)):
+                continue
+            found[rule.axis] = {rule.value}
+            evidence.append(f"implied by inventory convention: {rule.trigger} -> {rule.axis}={rule.value}")
         resolved: dict[str, str] = {}
         conflicts: list[str] = []
         for axis_id, values in found.items():
@@ -386,6 +419,10 @@ class Classifier:
                 conflicts.append(f"{axis_id}: {', '.join(sorted(values))}")
             else:
                 resolved[axis_id] = chosen
+        for rule in category.absorbs:
+            if resolved.get(rule.axis) == rule.value and resolved.get(rule.drop_axis) == rule.drop_value:
+                del resolved[rule.drop_axis]
+                evidence.append(f"{rule.drop_axis}={rule.drop_value} read as describing {rule.axis}={rule.value}")
         ordered_axes = [(a, resolved[a]) for a in category.axes if a in resolved]
         subcategory = None
         if ordered_axes:

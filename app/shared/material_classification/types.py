@@ -86,6 +86,10 @@ class Classification:
     multi_component: bool
     truncated: bool
     classifier_version: str
+    attributes: tuple = ()
+    """``attributes.Attribute`` values (diameter, grade, material...) with KNOWN / MISSING / AMBIGUOUS status, for the
+    classified category -- or, for LOW, the tentative one. Evidence for people and future rules; no rule reads them,
+    so a missing or conflicting attribute can never reject a candidate. Recomputed from the description, not stored."""
     extra: dict = field(default_factory=dict, compare=False)
 
     def ref(self) -> ClassificationRef:

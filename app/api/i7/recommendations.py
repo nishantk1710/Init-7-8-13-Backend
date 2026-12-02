@@ -27,7 +27,8 @@ from app.initiatives.i7.recommendations import oar_exclusions, routing
 from app.initiatives.i7.smooth_demand import SMOOTH_DEMAND_CLASS
 from app.initiatives.i7.stockout_risk.counts import stockout_risk_counts
 from app.initiatives.i7.recommendations.consumption_history import monthly_consumption_history
-from app.initiatives.i7.reporting.recommendations_export import build_recommendations_workbook, counted_label
+from app.initiatives.i7.reporting import recommendations_export
+from app.initiatives.i7.reporting.recommendations_export import counted_label
 from app.models.i7_features import DecliningDemandEvaluation
 from app.models.i7_forecast import Forecast, ForecastBacktestPath, ForecastRun
 from app.models.i7_oar import OarDonorExclusion, OarNeighbour
@@ -830,6 +831,10 @@ def export_recommendations(
     )
     ids = session.execute(base.order_by(Recommendation.generated_at.desc(), Recommendation.id.desc())).scalars().all()
     counted_rule = counted_in_working_capital(load_active(session))
+    # The Stock item view gets the Stock item layout; the OAR view (and an unfiltered export, which can hold both
+    # kinds) gets the conversion layout, which adds Conversion Eligibility and Confidence.
+    stock_item_only = demand_type in STOCK_ITEM_VIEW_TYPES or is_oar is False
+    columns = recommendations_export.STOCK_ITEM_COLUMNS if stock_item_only else recommendations_export.CONVERSION_COLUMNS
 
     def export_rows():
         # Rows carry long text (the reason), so they are loaded a chunk at a time, never all at once.
@@ -840,20 +845,25 @@ def export_recommendations(
                 for row in session.execute(select(Recommendation).where(Recommendation.id.in_(chunk_ids))).scalars()
             }
             descriptions = _display_fields_for(session, {row.sap_material_number for row in loaded.values()})
-            # Whether the Working Capital card counts each row: the card's own rule, evaluated in SQL.
-            counted = {
-                row_id: bool(flag)
-                for row_id, flag in session.execute(
-                    select(Recommendation.id, case((counted_rule, 1), else_=0)).where(Recommendation.id.in_(chunk_ids))
+            # Whether the Working Capital card counts each row (the card's own rule) and the Value change the list
+            # shows (VALUE_CHANGE), both evaluated in SQL so the file and the page cannot disagree.
+            counted: dict[int, bool] = {}
+            value_changes: dict[int, Decimal | None] = {}
+            for row_id, flag, value_change in session.execute(
+                select(Recommendation.id, case((counted_rule, 1), else_=0), VALUE_CHANGE).where(
+                    Recommendation.id.in_(chunk_ids)
                 )
-            }
-            currencies = {
-                (material_number, plant_code): currency
-                for material_number, plant_code, currency in session.execute(
+            ):
+                counted[row_id] = bool(flag)
+                value_changes[row_id] = value_change
+            plant_fields = {
+                (material_number, plant_code): (currency, mrp_type)
+                for material_number, plant_code, currency, mrp_type in session.execute(
                     select(
                         StagedMaterialPlant.sap_material_number,
                         StagedMaterialPlant.sap_plant_code,
                         StagedMaterialPlant.currency,
+                        StagedMaterialPlant.mrp_type,
                     ).where(StagedMaterialPlant.sap_material_number.in_(sorted({row.sap_material_number for row in loaded.values()})))
                 )
             }
@@ -861,41 +871,86 @@ def export_recommendations(
                 row = loaded.get(row_id)
                 if row is None:
                     continue
+                currency, mrp_type = plant_fields.get((row.sap_material_number, row.sap_plant_code), (None, None))
                 why_not = None
                 if not counted.get(row_id, False):
                     why_not = why_not_counted(
                         unit_price=row.unit_price,
-                        currency=currencies.get((row.sap_material_number, row.sap_plant_code)),
+                        currency=currency,
                         current_rop=row.current_rop,
                         recommended_rop=row.recommended_rop,
                         conversion_eligibility=row.conversion_eligibility,
                         status=row.status,
                         manually_converted=row.manually_converted,
                     )
-                # One value per column of recommendations_export.COLUMNS; a quantity with no value stays None.
-                yield [
-                    row.sap_material_number,
-                    descriptions.get(row.sap_material_number, (None, None))[0],
-                    row.sap_plant_code,
-                    "OAR" if row.is_oar else "Stock item",
-                    _CRITICALITY_LEVELS.get(row.criticality or "", "Low"),
-                    row.status,
-                    row.current_rop,
-                    row.current_safety_stock,
-                    row.current_max_stock,
-                    row.recommended_rop,
-                    row.recommended_safety_stock,
-                    row.recommended_max_stock,
-                    counted_label(counted.get(row_id, False), why_not),
-                    row.rationale_text,
-                ]
+                yield export_row(
+                    row,
+                    description=descriptions.get(row.sap_material_number, (None, None))[0],
+                    mrp_type=mrp_type,
+                    currency=currency,
+                    value_change=value_changes.get(row_id),
+                    counted=counted_label(counted.get(row_id, False), why_not),
+                )
 
-    workbook = build_recommendations_workbook(export_rows())
+    workbook = recommendations_export.build_recommendations_workbook(export_rows(), columns)
+    view = "stock-item" if stock_item_only else ("oar-to-stock-item" if demand_type == "oar" or is_oar else "all")
     return Response(
         content=workbook.getvalue(),
         media_type=XLSX_MEDIA_TYPE,
-        headers={"Content-Disposition": f'attachment; filename="i7-recommendations-{date.today().isoformat()}.xlsx"'},
+        headers={"Content-Disposition": f'attachment; filename="i7-recommendations-{view}-{date.today().isoformat()}.xlsx"'},
     )
+
+
+#: The Recommendations page ``type`` values whose rows are all stock items (the Stock item view and its demand groups).
+STOCK_ITEM_VIEW_TYPES = frozenset({"stock_item", "normal", "declining"})
+
+
+def export_reason(row: Recommendation) -> str | None:
+    """The Reason cell: what the page shows as the recommendation's reason.
+
+    A stock item: its rationale (the written one, or the recorded factors when there is none). An OAR material: the
+    review panel's "Move from OAR to Min-Max" Reason -- the conversion verdict's explanation, then the rationale.
+    """
+    rationale = row.rationale_text or row.factors_text
+    if not row.is_oar:
+        return rationale
+    parts = [part.strip() for part in (row.conversion_detail, rationale) if part and part.strip()]
+    return "\n".join(parts) or None
+
+
+def export_row(
+    row: Recommendation,
+    *,
+    description: str | None,
+    mrp_type: str | None,
+    currency: str | None,
+    value_change: Decimal | None,
+    counted: str,
+) -> dict[str, object]:
+    """One Excel row, keyed by ``recommendations_export`` column name. A quantity with no value stays None."""
+    columns = recommendations_export
+    return {
+        columns.MATERIAL: row.sap_material_number,
+        columns.DESCRIPTION: description,
+        columns.PLANT: row.sap_plant_code,
+        columns.MRP_TYPE: mrp_type,
+        columns.CRITICALITY: _CRITICALITY_LEVELS.get(row.criticality or "", "Low"),
+        columns.RECOMMENDATION_TYPE: columns.TYPE_OAR_TO_STOCK_ITEM if row.is_oar else columns.TYPE_STOCK_ITEM,
+        # Only an OAR material has a conversion verdict and a confidence; a stock item leaves both empty.
+        columns.CONVERSION_ELIGIBILITY: columns.eligibility_label(row.conversion_eligibility) if row.is_oar else None,
+        columns.CONFIDENCE: columns.confidence_label(row.confidence) if row.is_oar else None,
+        columns.CURRENT_ROP: row.current_rop,
+        columns.CURRENT_MAX: row.current_max_stock,
+        columns.RECOMMENDED_ROP: row.recommended_rop,
+        columns.RECOMMENDED_MAX: row.recommended_max_stock,
+        columns.UNIT_PRICE: row.unit_price,
+        columns.CURRENCY: currency,
+        # value_change is the list's figure (positive = released); the cell shows the change in stock value.
+        columns.VALUE_CHANGE: columns.value_change_cell(value_change),
+        columns.VALUE_CHANGE_TYPE: columns.value_change_type(value_change),
+        columns.REASON: export_reason(row),
+        columns.COUNTED: counted,
+    }
 
 
 @router.get(
