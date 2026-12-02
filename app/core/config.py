@@ -333,6 +333,45 @@ class Settings(BaseSettings):
     # closed in SAP -- and 1,117 have such a line due in the last 12 months.
     open_docs_due_months: int = 12
 
+    # --- Rows SAP no longer returns: confirm, archive, delete ---------------
+    #
+    # The open-documents re-read sees rows our table holds that SAP no longer
+    # returns for their own document -- 16 requisition items on PRD (30 Nov
+    # 2026) removed outright in SAP, with no deletion flag and no change
+    # document. The merge never deletes, so the pages keep showing them open.
+    # With this on, each such row is tracked in sap_removed_row and counted on
+    # every clean re-read (app/ingest/sap_removed.py). Off by default.
+    sap_removed_enabled: bool = False
+
+    # Also delete a confirmed row from raw_<table> -- copied whole into
+    # sap_removed_row first, in the same transaction. Off: track and confirm
+    # only, and log what WOULD be deleted (the dry run). Only the scheduler's
+    # run, which holds the delta's lock, ever deletes.
+    sap_removed_apply: bool = False
+
+    # Comma-separated. Each needs a rule in sap_removed.REMOVAL_RULES and must
+    # be in OPEN_DOCS_SETS; any other is left alone.
+    sap_removed_sets: str = "PurchaseRequisitionSet"
+
+    # Confirmed after this many clean re-reads without the row, the first and
+    # the last at least SAP_REMOVED_MIN_HOURS apart: with the three runs a day,
+    # a row missing at 05:20 is confirmed at 17:20.
+    sap_removed_min_misses: int = 2
+    sap_removed_min_hours: int = 12
+
+    # The brake. When more rows of one set are missing at once than this, or
+    # than this share of the rows read for the open documents, nothing of that
+    # set is deleted -- SAP returning too little is far likelier than SAP
+    # deleting that much. Tracking goes on; the log says why. The share counts
+    # only above five rows (sap_removed.BRAKE_SHARE_FLOOR).
+    sap_removed_max_rows: int = 25
+    sap_removed_max_share: float = 0.05
+
+    # Only a row created within this many months is ever deleted. SAP archives
+    # old, closed documents out of its tables; that is not a deletion, and
+    # our history keeps them.
+    sap_removed_max_age_months: int = 12
+
     # --- Sync audit: how far raw_<table> has drifted from SAP ---------------
     #
     # Once a day, a random sample of documents per set is read from SAP by
@@ -1600,6 +1639,10 @@ class Settings(BaseSettings):
             if part.isdigit() and 0 <= int(part) <= 23:
                 hours.add(int(part))
         return sorted(hours)
+
+    @property
+    def sap_removed_set_list(self) -> list[str]:
+        return [name.strip() for name in self.sap_removed_sets.split(",") if name.strip()]
 
     @property
     def sync_audit_set_list(self) -> list[str]:

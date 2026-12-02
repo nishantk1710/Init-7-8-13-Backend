@@ -32,8 +32,11 @@ It also compares, for every document it read, the rows our table holds with
 the rows SAP returned. A row we hold that SAP no longer returns for its own
 document was deleted in SAP -- a schedule line replaced, a reservation item
 removed -- and the merge, which never deletes, would keep it forever. Those
-are LOGGED and reported, not deleted: what to do with them is a decision for
-the pages, made once the numbers are known.
+are logged and reported. With SAP_REMOVED_ENABLED, the sets with a rule in
+``sap_removed.REMOVAL_RULES`` (requisitions) also have them tracked, confirmed
+over several reads and -- in the scheduler's run only, with SAP_REMOVED_APPLY
+-- archived and deleted (``app.ingest.sap_removed``). Every other set: logged,
+never deleted.
 
 By hand::
 
@@ -179,6 +182,9 @@ class OpenDocsOutcome:
     raw: str | None = None
     missing_in_sap: int = 0
     missing_sample: list[str] = field(default_factory=list)
+    # What app.ingest.sap_removed did with them (asdict of a RemovedOutcome),
+    # or None when that pass is off for this set.
+    removed: dict | None = None
     error: str | None = None
 
     @property
@@ -186,12 +192,16 @@ class OpenDocsOutcome:
         return self.error is None
 
 
-def _check_missing(spec: IngestSpec, rule: OpenDocsRule, keys: list[str], prefix: str, outcome: OpenDocsOutcome) -> None:
+def _check_missing(
+    spec: IngestSpec, rule: OpenDocsRule, keys: list[str], prefix: str, outcome: OpenDocsOutcome,
+    *, allow_delete: bool = False,
+) -> None:
     """Rows our table holds for these documents that SAP did not return.
-    Logged and counted; never deleted. Never raises."""
+    Logged and counted; then handed to ``sap_removed`` when that pass is on
+    for the set (tracked, and deleted only when ``allow_delete``). Never raises."""
     from app.core.db import get_engine
     from app.core.storage import get_storage
-    from app.ingest import sync_rows
+    from app.ingest import sap_removed, sync_rows
 
     try:
         engine = get_engine()
@@ -212,12 +222,22 @@ def _check_missing(spec: IngestSpec, rule: OpenDocsRule, keys: list[str], prefix
     if missing:
         logger.warning(
             "%s: %d row(s) in %s that SAP no longer returns for their document "
-            "(deleted in SAP?; kept, not deleted) -- e.g. %s",
+            "(deleted in SAP?) -- e.g. %s",
             spec.name, len(missing), shape.table, ", ".join(outcome.missing_sample),
         )
+    # Also run with nothing missing: rows tracked earlier that SAP returns
+    # again come off the list.
+    removed = sap_removed.process(
+        spec, shape, rule.key, keys, sap, ours, engine=engine, allow_delete=allow_delete,
+    )
+    if removed is not None:
+        outcome.removed = asdict(removed)
 
 
-def _run_one(name: str, root: str, today: date, keys_by_group: dict[str, list[str]], outcome: OpenDocsOutcome) -> None:
+def _run_one(
+    name: str, root: str, today: date, keys_by_group: dict[str, list[str]], outcome: OpenDocsOutcome,
+    *, allow_delete: bool = False,
+) -> None:
     """Fetch and merge one set's open documents. Raises with the reason on any failure."""
     from app.ingest.fetch import fetch_set
     from app.ingest.load import STATUS_SUCCEEDED, load_set
@@ -250,26 +270,34 @@ def _run_one(name: str, root: str, today: date, keys_by_group: dict[str, list[st
     if loaded.status != STATUS_SUCCEEDED:
         raise RuntimeError(loaded.error or loaded.status)
     outcome.raw = loaded.raw or "loaded"
-    _check_missing(spec, rule, keys, fetched.prefix, outcome)
+    _check_missing(spec, rule, keys, fetched.prefix, outcome, allow_delete=allow_delete)
 
 
-def run_open_docs_cycle(names: list[str] | None = None, *, today: date | None = None) -> dict:
+def run_open_docs_cycle(
+    names: list[str] | None = None, *, today: date | None = None, lock_held: bool = False,
+) -> dict:
     """Every set in ``OPEN_DOCS_SETS`` (or ``names``): open documents read by
     key and merged. Never raises.
 
     Synchronous and blocking, like the other cycles; the scheduler runs it in a
     worker thread. The same SAP-system check as the delta. One set's failure
     costs that set.
+
+    ``lock_held``: the caller holds the delta's lock (the scheduler does; the
+    CLI does not). Rows SAP no longer returns are deleted only then, and only
+    with SAP_REMOVED_APPLY on (``app.ingest.sap_removed``).
     """
     from app.ingest import sap_system
 
     settings = get_settings()
     chosen = list(names) if names is not None else settings.open_docs_set_list
     today = today or datetime.now(timezone.utc).date()
+    allow_delete = bool(lock_held and settings.sap_removed_enabled and settings.sap_removed_apply)
     # Landed apart from the delta's and the refresh's files, so the three never
     # overwrite each other's evidence for the day.
     root = f"{settings.ingest_prefix.strip('/')}/open_docs"
-    summary: dict = {"pulled": 0, "failed": 0, "errors": [], "sets": [], "missing_in_sap": 0}
+    summary: dict = {"pulled": 0, "failed": 0, "errors": [], "sets": [], "missing_in_sap": 0,
+                     "removed_deleted": 0, "removed_would_delete": 0, "removed_held": 0}
 
     try:
         mismatch = sap_system.verdict(sap_system.recorded(), sap_system.configured())
@@ -286,12 +314,16 @@ def run_open_docs_cycle(names: list[str] | None = None, *, today: date | None = 
         outcome = OpenDocsOutcome(name=name)
         started = time.monotonic()
         try:
-            _run_one(name, root, today, keys_by_group, outcome)
+            _run_one(name, root, today, keys_by_group, outcome, allow_delete=allow_delete)
         except Exception as exc:
             outcome.error = str(exc) or type(exc).__name__
         outcome.seconds = time.monotonic() - started
         summary["sets"].append(asdict(outcome))
         summary["missing_in_sap"] += outcome.missing_in_sap
+        if outcome.removed:
+            summary["removed_deleted"] += outcome.removed.get("deleted", 0)
+            summary["removed_would_delete"] += outcome.removed.get("would_delete", 0)
+            summary["removed_held"] += outcome.removed.get("held", 0)
         if outcome.ok:
             summary["pulled"] += 1
             logger.info(
