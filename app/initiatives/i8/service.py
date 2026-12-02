@@ -649,32 +649,6 @@ def build_snapshot(
                     db, cfg, today=reference_date, candidates=candidates,
                     sources=sources, line_type=NEW_PURCHASE,
                 )
-            # New-item prices, for the signal that compares a repair against
-            # replacing the part. Read through the coding screen's staged
-            # path, which is what made this lookup survivable.
-            new_item_prices: list[MaterialPrice] = []
-            if cfg.unified_register_enabled:
-                plants_by_material: dict[str, set[str]] = {}
-                for row in tuple(lines) + tuple(purchase_lines):
-                    if row.material_id and row.plant:
-                        plants_by_material.setdefault(row.material_id, set()).add(row.plant)
-                for request in repair_requests:
-                    if request.material_id and request.plant:
-                        plants_by_material.setdefault(request.material_id, set()).add(request.plant)
-                with timed_step("new-item prices (MBEW)"):
-                    priced = fetch_new_item_prices(
-                        db, plants_by_material, cfg, staged=bool(staged)
-                    )
-                new_item_prices = [
-                    MaterialPrice(material_id=material, plant=item.plant, price=item.price)
-                    for material, items in priced.items()
-                    for item in items
-                    # A price, not a reason there is none: `missing` carries
-                    # the R1.00 placeholder among others, and a placeholder
-                    # would make every repair look extravagant.
-                    if item.missing is None and item.price is not None
-                ]
-
             # Said out loud, every build, because "the switch is on but the
             # register looks the same" has three causes that look identical
             # from the screen -- the setting not reaching the process, a stored
@@ -709,6 +683,32 @@ def build_snapshot(
             lines = with_requisition_details(
                 lines, requisitions, index_reservations(reservation_lines, cfg)
             )
+            # New-item prices, for the signal that compares a repair against
+            # replacing the part. Read through the coding screen's staged
+            # path, which is what made this lookup survivable.
+            new_item_prices: list[MaterialPrice] = []
+            if cfg.unified_register_enabled:
+                plants_by_material: dict[str, set[str]] = {}
+                for row in tuple(lines) + tuple(purchase_lines):
+                    if row.material_id and row.plant:
+                        plants_by_material.setdefault(row.material_id, set()).add(row.plant)
+                for request in repair_requests:
+                    if request.material_id and request.plant:
+                        plants_by_material.setdefault(request.material_id, set()).add(request.plant)
+                with timed_step("new-item prices (MBEW)"):
+                    priced = fetch_new_item_prices(
+                        db, plants_by_material, cfg, staged=bool(staged)
+                    )
+                new_item_prices = [
+                    MaterialPrice(material_id=material, plant=item.plant, price=item.price)
+                    for material, items in priced.items()
+                    for item in items
+                    # A price, not a reason there is none: `missing` carries
+                    # the R1.00 placeholder among others, and a placeholder
+                    # would make every repair look extravagant.
+                    if item.missing is None and item.price is not None
+                ]
+
             del requisitions
             # The new-buy PRs, and the direct PO lines in the same pull.
             acquisitions = load_new_acquisitions(
