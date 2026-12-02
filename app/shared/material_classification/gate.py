@@ -52,14 +52,18 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Iterable, NamedTuple
 
+from app.shared.material_classification import compatibility
+from app.shared.material_classification.compatibility import (
+    AXIS_CHECK_CONFIDENCES,
+    CATEGORY_CHECK_CONFIDENCES,
+    Compatibility,
+)
 from app.shared.material_classification.taxonomy import APPROVED, HARD, TAXONOMY, Axis, Taxonomy
-from app.shared.material_classification.types import ClassificationRef, Confidence
+from app.shared.material_classification.types import ClassificationRef
 
-CATEGORY_CHECK_CONFIDENCES = frozenset({Confidence.HIGH.value, Confidence.MEDIUM.value})
-"""A side takes part in the category check only if its confidence is one of these (and it has a category)."""
-
-AXIS_CHECK_CONFIDENCES = frozenset({Confidence.HIGH.value})
-"""A side takes part in the hard-axis check only if its confidence is one of these. MEDIUM never does."""
+# The confidence table, the axis comparison and the cross-axis rules live in ``compatibility`` (the single policy);
+# this module turns a compatibility decision into a gate outcome and selects -- never approves -- what is active.
+__all__ = ["AXIS_CHECK_CONFIDENCES", "CATEGORY_CHECK_CONFIDENCES"]
 
 
 class GateOutcome(StrEnum):
@@ -130,36 +134,44 @@ class GateConfig:
     enabled: bool = False
     hard_axes: frozenset[str] = frozenset()
     is_preview: bool = False
+    rules: frozenset[str] = frozenset()
+    """Cross-axis compatibility rules switched on (``compatibility.RULES`` ids). Same contract as ``hard_axes``: every
+    one must be APPROVED in ``compatibility.RULES`` unless this is a preview. Empty by default; none is approved."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "hard_axes", frozenset(self.hard_axes))
+        object.__setattr__(self, "rules", frozenset(self.rules))
         if self.enabled:
             problems = axis_problems(self.hard_axes, require_approved=not self.is_preview)
+            problems += compatibility.rule_problems(self.rules, require_approved=not self.is_preview)
             if problems:
-                raise ValueError("invalid category-gate hard axes: " + "; ".join(problems))
+                raise ValueError("invalid category-gate configuration: " + "; ".join(problems))
 
     @classmethod
-    def from_settings(cls, enabled: bool, hard_axes: str = "") -> "GateConfig":
-        """Build the gate from ``OAR_CATEGORY_GATE_ENABLED`` and ``OAR_CATEGORY_GATE_HARD_AXES`` (a comma list).
+    def from_settings(cls, enabled: bool, hard_axes: str = "", rules: str = "") -> "GateConfig":
+        """Build the gate from ``OAR_CATEGORY_GATE_ENABLED`` and ``OAR_CATEGORY_GATE_HARD_AXES`` (a comma list), plus
+        ``rules``, a comma list of cross-axis compatibility rule ids (no setting feeds it yet: none is approved).
 
-        Disabled: nothing is read. Enabled: a blank list means no axis; every named axis must be known, exclusive and
-        APPROVED in the taxonomy, or this raises ``ValueError`` saying which and why.
+        Disabled: nothing is read. Enabled: a blank list means none; every named axis / rule must be known and
+        APPROVED, or this raises ``ValueError`` saying which and why.
         """
         if not enabled:
             return cls(enabled=False)
         chosen = frozenset(a.strip() for a in hard_axes.split(",") if a.strip())
-        return cls(enabled=True, hard_axes=chosen)
+        chosen_rules = frozenset(r.strip() for r in rules.split(",") if r.strip())
+        return cls(enabled=True, hard_axes=chosen, rules=chosen_rules)
 
     @classmethod
-    def preview(cls, axes: Iterable[str] | None = None) -> "GateConfig":
-        """A SHADOW-ONLY configuration that applies axes without requiring their approval.
+    def preview(cls, axes: Iterable[str] | None = None, rules: Iterable[str] | None = None) -> "GateConfig":
+        """A SHADOW-ONLY configuration that applies axes and rules without requiring their approval.
 
-        ``axes`` defaults to every axis the taxonomy proposes as hard. They must still exist and be exclusive. The
-        result is flagged ``is_preview`` and :meth:`ensure_approved` refuses it, so it can size a proposal in the
-        shadow report but can never take part in generating a recommendation.
+        ``axes`` defaults to every axis the taxonomy proposes as hard; ``rules`` to every proposed cross-axis rule.
+        They must still exist. The result is flagged ``is_preview`` and :meth:`ensure_approved` refuses it, so it can
+        size a proposal in the shadow report but can never take part in generating a recommendation.
         """
         chosen = TAXONOMY.hard_axes() if axes is None else frozenset(axes)
-        return cls(enabled=True, hard_axes=chosen, is_preview=True)
+        chosen_rules = compatibility.proposed_rules() | compatibility.approved_rules() if rules is None else frozenset(rules)
+        return cls(enabled=True, hard_axes=chosen, is_preview=True, rules=chosen_rules)
 
     def ensure_approved(self, taxonomy: Taxonomy = TAXONOMY) -> "GateConfig":
         """Re-check, at the point of use, that this config may drive a real OAR run. Returns ``self``.
@@ -175,8 +187,9 @@ class GateConfig:
                 "report; it cannot generate recommendations"
             )
         problems = axis_problems(self.hard_axes, taxonomy, require_approved=True)
+        problems += compatibility.rule_problems(self.rules, require_approved=True)
         if problems:
-            raise ValueError("invalid category-gate hard axes: " + "; ".join(problems))
+            raise ValueError("invalid category-gate configuration: " + "; ".join(problems))
         return self
 
     def identity_hash(self, *, classifier_version: str | None = None, fingerprint: str | None = None) -> str:
@@ -194,6 +207,8 @@ class GateConfig:
                 classifier_version if classifier_version is not None else version.CLASSIFIER_VERSION,
                 fingerprint if fingerprint is not None else version.fingerprint(),
                 ",".join(sorted(self.hard_axes)),
+                compatibility.fingerprint(),
+                ",".join(sorted(self.rules)),
             ]
         )
         return hashlib.sha256(material.encode()).hexdigest()[:12]
@@ -217,10 +232,8 @@ def checks_for(target: ClassificationRef | None, candidate: ClassificationRef | 
 
 
 def axis_conflict(axis: Axis, left: str, right: str) -> bool:
-    """Do two values of one axis genuinely conflict?"""
-    if axis.family(left) != axis.family(right):
-        return True
-    return axis.is_specific(left) and axis.is_specific(right) and left != right
+    """Do two values of one axis genuinely conflict? (``compatibility.axis_conflict``.)"""
+    return compatibility.axis_conflict(axis, left, right)
 
 
 def conflicting_axes(
@@ -241,23 +254,33 @@ def conflicting_axes(
     return out
 
 
+_PASS_REASON = {
+    compatibility.NOT_CLASSIFIED_OR_LOW: PassReason.NOT_CLASSIFIED_OR_LOW,
+    compatibility.SAME_CATEGORY_MEDIUM: PassReason.SAME_CATEGORY_MEDIUM,
+    compatibility.SAME_CATEGORY_HIGH: PassReason.SAME_CATEGORY_HIGH,
+}
+_REJECTION = {
+    compatibility.CATEGORY_MISMATCH: GateOutcome.CATEGORY_MISMATCH,
+    compatibility.HARD_AXIS_CONFLICT: GateOutcome.SUBCATEGORY_AXIS_MISMATCH,
+    compatibility.CROSS_AXIS_CONFLICT: GateOutcome.SUBCATEGORY_AXIS_MISMATCH,  # a subcategory-level rule
+}
+
+
 def explain(
     target: ClassificationRef | None,
     candidate: ClassificationRef | None,
     hard_axes: frozenset[str],
     taxonomy: Taxonomy = TAXONOMY,
+    rules: frozenset[str] = frozenset(),
 ) -> tuple[GateOutcome, PassReason | None]:
-    """The decision and, for a pass, why. ``(outcome, None)`` for a rejection."""
-    checks = checks_for(target, candidate)
-    if not checks.category:
-        return GateOutcome.PASS, PassReason.NOT_CLASSIFIED_OR_LOW
-    if target.category != candidate.category:
-        return GateOutcome.CATEGORY_MISMATCH, None
-    if not checks.axes:
-        return GateOutcome.PASS, PassReason.SAME_CATEGORY_MEDIUM
-    if conflicting_axes(target, candidate, hard_axes, taxonomy):
-        return GateOutcome.SUBCATEGORY_AXIS_MISMATCH, None
-    return GateOutcome.PASS, PassReason.SAME_CATEGORY_HIGH
+    """The gate outcome and, for a pass, why. ``(outcome, None)`` for a rejection.
+
+    ``compatibility.assess`` decides. ``INSUFFICIENT_EVIDENCE`` and ``COMPATIBLE`` both PASS: an unknown identity is
+    never a reason to reject."""
+    decision = compatibility.assess(target, candidate, hard_axes, rules, taxonomy)
+    if decision.outcome is Compatibility.INCOMPATIBLE:
+        return _REJECTION[decision.reason], None
+    return GateOutcome.PASS, _PASS_REASON[decision.reason]
 
 
 def decide(
@@ -265,17 +288,27 @@ def decide(
     candidate: ClassificationRef | None,
     hard_axes: frozenset[str],
     taxonomy: Taxonomy = TAXONOMY,
+    rules: frozenset[str] = frozenset(),
 ) -> GateOutcome:
-    return explain(target, candidate, hard_axes, taxonomy)[0]
+    return explain(target, candidate, hard_axes, taxonomy, rules)[0]
 
 
-def encode(ref: ClassificationRef | None, hard_axes: frozenset[str], taxonomy: Taxonomy = TAXONOMY) -> dict[str, str | None]:
+def encode(
+    ref: ClassificationRef | None,
+    hard_axes: frozenset[str],
+    taxonomy: Taxonomy = TAXONOMY,
+    rules: frozenset[str] = frozenset(),
+) -> dict[str, str | None]:
     """The facts :func:`decide` reads, as plain strings, for the vectorised path.
 
     Keys: ``category`` (``None`` unless the side takes part in the category check); for each enabled axis ``a``:
     ``family:a`` (the value's family) and ``specific:a`` (the value, only when it is specific). Axis keys are
     ``None`` unless the side takes part in the axis check. Comparing them as ``known on both sides and different``
     reproduces :func:`decide` exactly, because both read ``CATEGORY_CHECK_CONFIDENCES`` and ``AXIS_CHECK_CONFIDENCES``.
+
+    For each enabled cross-axis rule: ``rule:<id>:left`` / ``rule:<id>:right`` -- ``"1"`` when this side states that
+    value (``compatibility.side_flags``), else ``None``. A pair conflicts when one side has ``left`` and the other
+    ``right``.
     """
     out: dict[str, str | None] = {"category": ref.category if is_reliable(ref) else None}
     in_axis_check = is_reliable(ref) and ref.confidence in AXIS_CHECK_CONFIDENCES
@@ -289,4 +322,6 @@ def encode(ref: ClassificationRef | None, hard_axes: frozenset[str], taxonomy: T
         else:
             out[f"family:{axis_id}"] = axis.family(value)
             out[f"specific:{axis_id}"] = value if axis.is_specific(value) else None
+    for key, present in compatibility.side_flags(ref, rules).items():
+        out[key] = "1" if present else None
     return out
