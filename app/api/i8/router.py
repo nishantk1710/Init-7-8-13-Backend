@@ -175,6 +175,33 @@ def optional_db_dependency() -> Iterator[Session | None]:
 OptionalDbDep = Annotated[Session | None, Depends(optional_db_dependency)]
 
 
+#: What the register can be sorted by. One entry today; the shape is here so
+#: adding a second is a line rather than a design.
+SORTABLE_FIELDS: frozenset[str] = frozenset({"daysOpen"})
+
+
+def _sorted_rows(
+    rows: tuple[RepairLine | RepairRequest, ...], field: str, *, descending: bool
+) -> tuple[RepairLine | RepairRequest, ...]:
+    """The rows in the order asked for, PO rows and PR rows together.
+
+    **A row with no value sorts last whichever way the arrow points.** Ascending
+    it would otherwise lead, descending it would lead the other way, and either
+    way a reader looking for the oldest line gets a screen of blanks. "Unknown"
+    is not a small number and it is not a large one.
+
+    The key ends with the row's own identity so the order is total: rows that
+    share a day keep a fixed sequence, and a page boundary falls in the same
+    place on every request. Without it two rows with equal days could swap
+    between pages and one would be served twice while another vanished.
+    """
+    def key(row: RepairLine | RepairRequest):
+        value = getattr(row, "days_open", None)
+        return (value is None, -value if (descending and value is not None) else value or 0, row.key)
+
+    return tuple(sorted(rows, key=key))
+
+
 def _paginate(
     items: Sequence[T], page: int, page_size: int
 ) -> tuple[list[T], int]:
@@ -533,6 +560,13 @@ def get_register(
         max_length=200,
         description="Material number or description, repair line, or the PO or PR number",
     ),
+    sort: str | None = Query(
+        None,
+        description=(
+            "daysOpen or -daysOpen (the minus is descending). Omitted keeps "
+            "the default order: PO rows, then PRs."
+        ),
+    ),
     page: int = Query(1, ge=1),
     page_size: int = Query(None, alias="pageSize", ge=1),
 ) -> RegisterResponse:
@@ -761,6 +795,23 @@ def get_register(
     # PO rows first, then the PRs in the snapshot's order (PR date, number,
     # item), so a page boundary falls the same way on every request.
     rows: tuple[RepairLine | RepairRequest, ...] = (*lines, *requests)
+
+    # Sorting happens HERE, over every matching row, never over the page. The
+    # register is paged on the server, so sorting the 25 rows a page already
+    # holds would order each page against itself and call it sorted.
+    if sort:
+        wanted = sort.strip()
+        descending = wanted.startswith("-")
+        field = wanted.lstrip("-")
+        if field not in SORTABLE_FIELDS:
+            raise HTTPException(
+                # A bare 422, as elsewhere here: Starlette renamed the constant.
+                status_code=422,
+                detail=f"sort must be one of {', '.join(sorted(SORTABLE_FIELDS))}, "
+                f"optionally with a leading '-' -- not {sort!r}",
+            )
+        rows = _sorted_rows(rows, field, descending=descending)
+
     page_rows, total = _paginate(rows, page, page_size)
     return RegisterResponse(
         items=_with_session_references(

@@ -1232,3 +1232,54 @@ class TestTheUnifiedRegisterListing:
     def test_an_unknown_line_type_is_refused_not_crashed(self, queues) -> None:
         queues.lines = (repair_line(1),)
         assert queues.client.get(REGISTER, params={"lineType": "SPARES"}).status_code == 422
+
+
+class TestSortingTheRegister:
+    """Sorting is applied over every matching row, never over the page.
+
+    The register is paged on the server, so sorting the 25 rows a page already
+    holds would order each page against itself and call it sorted.
+    """
+
+    def test_days_open_ascending(self, queues) -> None:
+        queues.lines = (
+            repair_line(1, days_open=90),
+            repair_line(2, days_open=10),
+            repair_line(3, days_open=50),
+        )
+        body = listing(queues, sort="daysOpen")
+        assert [i["daysOpen"] for i in body["items"]] == [10, 50, 90]
+
+    def test_days_open_descending(self, queues) -> None:
+        queues.lines = (
+            repair_line(1, days_open=10),
+            repair_line(2, days_open=90),
+            repair_line(3, days_open=50),
+        )
+        body = listing(queues, sort="-daysOpen")
+        assert [i["daysOpen"] for i in body["items"]] == [90, 50, 10]
+
+    def test_a_row_with_no_value_sorts_last_either_way(self, queues) -> None:
+        """Ascending it would lead; descending it would lead the other way.
+        Either way a reader hunting the oldest line gets a screen of blanks.
+        "Unknown" is not a small number and it is not a large one."""
+        queues.lines = (repair_line(1, days_open=None), repair_line(2, days_open=5))
+        assert [i["daysOpen"] for i in listing(queues, sort="daysOpen")["items"]] == [5, None]
+        assert [i["daysOpen"] for i in listing(queues, sort="-daysOpen")["items"]] == [5, None]
+
+    def test_sorting_spans_pages_not_just_one(self, queues) -> None:
+        """The bug this guards: sorting after paging. Page 2 must hold the
+        rows that really come second, not the second page re-ordered."""
+        queues.lines = tuple(repair_line(n, days_open=n) for n in range(1, 7))
+        first = listing(queues, sort="-daysOpen", pageSize=3, page=1)
+        second = listing(queues, sort="-daysOpen", pageSize=3, page=2)
+        assert [i["daysOpen"] for i in first["items"]] == [6, 5, 4]
+        assert [i["daysOpen"] for i in second["items"]] == [3, 2, 1]
+
+    def test_the_default_order_is_unchanged(self, queues) -> None:
+        queues.lines = (repair_line(1, days_open=90), repair_line(2, days_open=10))
+        assert [i["daysOpen"] for i in listing(queues)["items"]] == [90, 10]
+
+    def test_an_unknown_field_is_refused(self, queues) -> None:
+        queues.lines = (repair_line(1),)
+        assert queues.client.get(REGISTER, params={"sort": "vendor"}).status_code == 422
