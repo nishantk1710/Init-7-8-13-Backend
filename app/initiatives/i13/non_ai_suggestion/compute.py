@@ -91,6 +91,10 @@ class DayInputs:
     current_stock: Decimal | None
     stock_moves: list[StockMove] = field(default_factory=list)
     po_lines: list[PoLine] = field(default_factory=list)
+    issue_rows: list[dict[str, Any]] = field(default_factory=list)
+    """MSEG 201/261/202/262 in the ``movements`` Row shape (Matnr, Werks, Bwart,
+    Menge, BudatMkpf, Rsnum, Rspos): the monthly series and the issued
+    quantity where no snapshot is to hand (``preview``)."""
 
 
 def history_last_month(day: date, cap: str | None) -> str:

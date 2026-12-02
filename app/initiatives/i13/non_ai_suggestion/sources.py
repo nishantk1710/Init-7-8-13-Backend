@@ -37,6 +37,7 @@ logger = get_logger(__name__)
 #: PO goods-receipt movement types: taken from EKBE, so their MSEG lines are
 #: skipped when the PO line is loaded.
 GR_TYPES = frozenset({"101", "102", "122", "123", "161", "162"})
+_ISSUE_AND_REVERSAL = ISSUE_TYPES | {rev for rev, base in REVERSAL_OF.items() if base in ISSUE_TYPES}
 
 _RESB = """
     SELECT reservation, item_no_stock_transfer_reserv, material, plant, requirement_date, created_on,
@@ -53,7 +54,7 @@ _MARD = f"""
 
 _MSEG = f"""
     SELECT m.material, m.plant, m.movement_type, m.quantity, m.debit_credit_ind, m.special_stock,
-           m.purchase_order, m.item, h.posting_date
+           m.purchase_order, m.item, m.reservation, m.item_no_stock_transfer_reserv, h.posting_date
     FROM n_mseg m
     JOIN n_mkpf h
       ON m.material_document = h.material_document
@@ -241,6 +242,7 @@ def day_inputs(db: Session, keys: set[Key]) -> dict[Key, DayInputs]:
     po_lines, loaded = _po_lines(db, materials)
 
     moves: dict[Key, list[StockMove]] = defaultdict(list)
+    issues: dict[Key, list[dict[str, Any]]] = defaultdict(list)
     for r in _fetch_prefiltered(db, _MSEG, "mseg", "material", "materials", materials, 18):
         key = (clean(r["material"]), clean(r["plant"]))
         if key not in keys:
@@ -249,6 +251,11 @@ def day_inputs(db: Session, keys: set[Key]) -> dict[Key, DayInputs]:
         if posted is None or qty is None:
             continue
         movement_type = clean(r["movement_type"])
+        if movement_type in _ISSUE_AND_REVERSAL:
+            issues[key].append({
+                "Matnr": key[0], "Werks": key[1], "Bwart": movement_type, "Menge": qty, "BudatMkpf": posted,
+                "Rsnum": clean(r["reservation"]), "Rspos": clean(r["item_no_stock_transfer_reserv"]),
+            })
         if clean(r["special_stock"]):
             continue  # consignment / project / sales-order stock is not in MARD-LABST
         if movement_type in GR_TYPES and (clean(r["purchase_order"]), clean(r["item"])) in loaded:
@@ -260,7 +267,12 @@ def day_inputs(db: Session, keys: set[Key]) -> dict[Key, DayInputs]:
             moves[key].extend(StockMove(posted, qty, "EKBE") for line in lines for posted, qty in line.receipts)
 
     return {
-        key: DayInputs(current_stock=stock.get(key), stock_moves=moves.get(key, []), po_lines=po_lines.get(key, []))
+        key: DayInputs(
+            current_stock=stock.get(key),
+            stock_moves=moves.get(key, []),
+            po_lines=po_lines.get(key, []),
+            issue_rows=issues.get(key, []),
+        )
         for key in keys
     }
 

@@ -6,9 +6,12 @@
         size every Non-AI item not sized yet, N at a time, committing each batch
     python -m app.initiatives.i13.non_ai_suggestion one RESERVATION ITEM
         size (again) one reservation item and print its working
+    python -m app.initiatives.i13.non_ai_suggestion preview [--login browser|device] [--tenant ID] [--limit N] [--out FILE.csv]
+        READ-ONLY, any database (prod included): size the Non-AI items and write a CSV here;
+        no table, no migration, nothing written to the database (see .preview)
 
-Writes only ``i13_non_ai_suggestion``. Works with the flag off, so the table
-can be filled before the screens show it.
+check / backfill / one write only ``i13_non_ai_suggestion``. They work with the
+flag off, so the table can be filled before the screens show it.
 """
 
 from __future__ import annotations
@@ -41,7 +44,29 @@ def main(argv: list[str] | None = None) -> int:
     one = sub.add_parser("one")
     one.add_argument("reservation")
     one.add_argument("item")
+    pre = sub.add_parser("preview", help="read-only: size the Non-AI items and write a CSV, nothing stored")
+    pre.add_argument("--login", choices=("browser", "device"), help="sign in with an Entra token fetched here")
+    pre.add_argument("--tenant", help="the tenant the SQL server trusts")
+    pre.add_argument("--limit", type=int, help="only the newest N reservation items")
+    pre.add_argument("--out", default="non_ai_preview.csv")
     args = parser.parse_args(argv)
+
+    if args.command == "preview":
+        from pathlib import Path
+
+        from app.initiatives.i13.non_ai_suggestion import preview
+
+        if args.login:
+            db = preview.token_session(args.login, args.tenant)
+        else:
+            from app.core.db import get_sessionmaker
+
+            db = get_sessionmaker()()
+        try:
+            return preview.run(db, limit=args.limit, out=Path(args.out))
+        finally:
+            db.rollback()
+            db.close()
 
     from app.core.db import get_sessionmaker
     from app.initiatives.i13.non_ai_suggestion import runner, sources, store

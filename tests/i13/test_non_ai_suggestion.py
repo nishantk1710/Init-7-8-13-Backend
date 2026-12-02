@@ -358,3 +358,42 @@ def test_api_serves_the_stored_row(db, wired, monkeypatch):
     assert (totals.enabled, totals.lines, totals.ai_lower) == (True, 2, 1)
     assert ai_on_the_day_keys(db, "any") == {("2061800", "1"), ("2061801", "1")}
     assert ai_on_the_day_keys(db, "Guide only") == {("2061801", "1")}
+
+
+# --- preview: read-only, history from the MSEG rows ---------------------------------------
+
+
+def test_preview_builds_history_from_mseg_and_writes_a_csv(db, monkeypatch, tmp_path):
+    import csv
+
+    from app.initiatives.i13.non_ai_suggestion import preview
+
+    runner._UNSIZABLE.clear()
+    key = ("2061800", "1")
+    issue_rows = []
+    for month, qty in zip(series(SMOOTH), SMOOTH):
+        if qty:
+            y, m = map(int, month.month.split("-"))
+            issue_rows.append({"Matnr": "5000061849", "Werks": "1300", "Bwart": "261", "Menge": Decimal(qty),
+                               "BudatMkpf": date(y, m, 15), "Rsnum": "999", "Rspos": "1"})
+    # Issued against the reservation itself after the day: 15 > the suggestion of 12.
+    issue_rows.append({"Matnr": "5000061849", "Werks": "1300", "Bwart": "261", "Menge": Decimal(15),
+                       "BudatMkpf": date(2026, 7, 1), "Rsnum": "2061800", "Rspos": "1"})
+    monkeypatch.setattr(sources, "non_ai_keys", lambda _db: [key])
+    monkeypatch.setattr(sources, "reservation_lines", lambda _db, keys: {
+        key: Line("2061800", "1", "5000061849", "1300", RAISED, BY_WINDOW[3], Decimal(40), "EA")})
+    # Stock movements are given separately (none here), so stock on the day is 2, as in the pinned example.
+    monkeypatch.setattr(sources, "day_inputs", lambda _db, pairs: {
+        p: DayInputs(current_stock=Decimal(2), issue_rows=issue_rows) for p in pairs})
+    monkeypatch.setattr(runner, "unit_price", lambda _db, m, p: PRICE)
+
+    out = tmp_path / "preview.csv"
+    assert preview.run(db, limit=None, out=out) == 0
+    rows = list(csv.DictReader(out.open(encoding="utf-8-sig")))
+    assert len(rows) == 1
+    row = rows[0]
+    assert (row["pattern"], row["suggested"], row["outcome"]) == ("SMOOTH", "12", "AI lower")
+    assert row["window_months"] == "3"
+    assert row["issued_so_far"] == "15"
+    assert row["issued_more_than_suggested"] == "True"
+    assert db.query(NonAiSuggestionRecord).count() == 0  # nothing stored
