@@ -19,9 +19,13 @@ from app.initiatives.i7.policy import PolicyDocument
 from app.initiatives.i7.policy.dev_fixtures import load_mock_max_stock_policy, load_mock_service_level_policy
 from app.initiatives.i7.policy.thresholds import SimilarityPolicy
 from app.shared.material_classification import ClassificationRef, GateConfig, GateOutcome, decide
+from app.shared.material_classification.taxonomy import TAXONOMY
+from tests.i7.gate_approval import approved_gate
 
 NO_TEXT = PrecomputedEmbeddingProvider(None)
-GATE = GateConfig.from_settings(True)
+# the axis check is exercised here, so the gate is built with every proposed-hard axis temporarily approved
+# (tests/i7/gate_approval.py); in production none is approved
+GATE = approved_gate(*TAXONOMY.hard_axes())
 CONFIG = RetrievalConfig(structured_pool=50, semantic_pool=50, fused_pool=100, exhaustive_below=0)
 
 

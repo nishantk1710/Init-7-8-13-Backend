@@ -838,12 +838,16 @@ async def _open_docs_tick() -> None:
     started = datetime.now(timezone.utc)
     logger.info("open documents re-read starting")
     try:
-        summary = await asyncio.to_thread(open_docs.run_open_docs_cycle)
+        # Both locks are held here, so rows SAP no longer returns may be
+        # deleted (SAP_REMOVED_ENABLED and SAP_REMOVED_APPLY decide).
+        summary = await asyncio.to_thread(open_docs.run_open_docs_cycle, lock_held=True)
         elapsed = (datetime.now(timezone.utc) - started).total_seconds()
         logger.info(
             "open documents re-read finished in %.0fs: %d set(s) merged, %d failed, "
-            "%d row(s) SAP no longer returns",
+            "%d row(s) SAP no longer returns (%d deleted, %d would be, %d held)",
             elapsed, summary["pulled"], summary["failed"], summary.get("missing_in_sap", 0),
+            summary.get("removed_deleted", 0), summary.get("removed_would_delete", 0),
+            summary.get("removed_held", 0),
         )
         for error in summary["errors"][:10]:
             logger.error("  %s", error)

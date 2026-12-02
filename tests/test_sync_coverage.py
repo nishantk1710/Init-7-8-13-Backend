@@ -236,6 +236,7 @@ class _Cycle:
         self.fetches: list[tuple] = []
         self.loads: list[str] = []
         self.checked: list[str] = []
+        self.allow_delete: list[bool] = []
 
         def open_keys(spec, rule, *, start, engine=None):
             self.key_queries.append(rule.group)
@@ -254,7 +255,8 @@ class _Cycle:
                               raw="raw_x: 1 changed of 3 matched, 0 inserted" if merge_ok else None,
                               error=None if merge_ok else "merge refused")
 
-        def check_missing(spec, rule, keys_, prefix, outcome):
+        def check_missing(spec, rule, keys_, prefix, outcome, *, allow_delete=False):
+            self.allow_delete.append(allow_delete)
             self.checked.append(spec.name)
             outcome.missing_in_sap = len(missing)
             outcome.missing_sample = list(missing)
@@ -579,9 +581,9 @@ class TestNewTicks:
     def test_own_lock_then_the_delta_lock_and_both_released(self, monkeypatch, tick, lock_name, module, func, summary) -> None:
         made = _locks(monkeypatch)
         ran: list[bool] = []
-        monkeypatch.setattr(module, func, lambda: ran.append(True) or summary)
+        monkeypatch.setattr(module, func, lambda **kw: ran.append(kw) or summary)
         asyncio.run(getattr(scheduler, tick)())
-        assert ran == [True]
+        assert ran == [{"lock_held": True}] if tick == "_open_docs_tick" else ran == [{}]
         assert [(m["name"], m["timeout_ms"]) for m in made] == [
             (lock_name, 0), (scheduler.LOCK_NAME, scheduler.FULL_PULL_DELTA_WAIT_MS),
         ]
@@ -593,7 +595,7 @@ class TestNewTicks:
     ])
     def test_a_delta_that_never_lets_go_skips_the_run(self, monkeypatch, tick, module, func) -> None:
         made = _locks(monkeypatch, delta_granted=False)
-        monkeypatch.setattr(module, func, lambda: pytest.fail("must not run"))
+        monkeypatch.setattr(module, func, lambda **kw: pytest.fail("must not run"))
         asyncio.run(getattr(scheduler, tick)())
         assert made[0]["released"]
 

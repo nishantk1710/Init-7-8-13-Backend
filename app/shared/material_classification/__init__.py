@@ -14,7 +14,7 @@ from app.shared.material_classification.engine import (
     ClassifierOptions,
     classify_material,
 )
-from app.shared.material_classification.gate import GateConfig, GateOutcome, decide
+from app.shared.material_classification.gate import GateConfig, GateOutcome, PassReason, checks_for, decide, explain
 from app.shared.material_classification.taxonomy import TAXONOMY, TAXONOMY_VERSION
 from app.shared.material_classification.types import (
     Classification,
@@ -35,8 +35,11 @@ __all__ = [
     "GateConfig",
     "GateOutcome",
     "ItemClass",
+    "PassReason",
     "TAXONOMY",
     "TAXONOMY_VERSION",
+    "checks_for",
     "classify_material",
     "decide",
+    "explain",
 ]
