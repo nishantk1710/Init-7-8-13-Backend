@@ -1000,6 +1000,58 @@ class RegisterStats:
     """Repair PRs whose repair-order lines are all deleted or final-issued."""
 
 
+def combine_register_stats(
+    repair: RegisterStats,
+    purchase: RegisterStats,
+    *,
+    lines: Sequence[RepairLine],
+) -> RegisterStats:
+    """One set of counts over both halves of the unified register.
+
+    The screen's caption is read as describing the table under it, so a figure
+    taken from the repair half alone is simply wrong once purchases are listed:
+    before this, the header said "40 open repair lines" above 11,562 rows, and
+    1,662 deleted new-purchase lines were dropped and counted nowhere.
+
+    Two fields are NOT summed, and both would be wrong if they were:
+
+    * ``candidates_scanned`` is the same EKPO pull read twice, once per gate.
+      Added together it would claim the build scanned the table twice.
+    * the distinct counts overlap -- a material can have a repair line and a
+      purchase line -- so they are recomputed over the combined rows rather
+      than added.
+    """
+    vendors = {line.vendor for line in lines if line.vendor}
+    return replace(
+        repair,
+        total_lines=repair.total_lines + purchase.total_lines,
+        open_lines=repair.open_lines + purchase.open_lines,
+        overdue_lines=repair.overdue_lines + purchase.overdue_lines,
+        no_due_date_lines=repair.no_due_date_lines + purchase.no_due_date_lines,
+        lines_with_lead_time=repair.lines_with_lead_time + purchase.lines_with_lead_time,
+        lines_beyond_lead_time=repair.lines_beyond_lead_time + purchase.lines_beyond_lead_time,
+        lines_on_eighty_series=repair.lines_on_eighty_series + purchase.lines_on_eighty_series,
+        lines_with_po_header=repair.lines_with_po_header + purchase.lines_with_po_header,
+        lines_corroborated_by_doc_type=(
+            repair.lines_corroborated_by_doc_type + purchase.lines_corroborated_by_doc_type
+        ),
+        lines_with_dispatch=repair.lines_with_dispatch + purchase.lines_with_dispatch,
+        excluded_deleted_lines=repair.excluded_deleted_lines + purchase.excluded_deleted_lines,
+        excluded_delivery_completed_lines=(
+            repair.excluded_delivery_completed_lines + purchase.excluded_delivery_completed_lines
+        ),
+        excluded_blocked_lines=repair.excluded_blocked_lines + purchase.excluded_blocked_lines,
+        excluded_rfq_lines=repair.excluded_rfq_lines + purchase.excluded_rfq_lines,
+        excluded_received_lines=repair.excluded_received_lines + purchase.excluded_received_lines,
+        # Recomputed, not added.
+        distinct_materials=len({line.material_id for line in lines}),
+        distinct_vendors=len(vendors),
+        vendors_resolved_to_a_name=len(
+            {line.vendor for line in lines if line.vendor and line.vendor_name}
+        ),
+    )
+
+
 def load_repair_lines(
     db: Session,
     cfg: I8Settings | None = None,

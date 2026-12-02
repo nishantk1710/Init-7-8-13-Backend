@@ -66,6 +66,7 @@ from app.initiatives.i8.declarations import DeclarationRow, build_queue
 from app.initiatives.i8.new_item_price import MissingPrice, fetch_new_item_prices
 from app.initiatives.i8.register import (
     CLOSED,
+    combine_register_stats,
     NEW_PURCHASE,
     OPEN,
     ORDERED_OPEN,
@@ -644,8 +645,9 @@ def build_snapshot(
             # instead of the repair one. Kept in its own list -- see
             # Snapshot.purchase_lines for why it must not join `lines`.
             purchase_lines: list[RepairLine] = []
+            purchase_stats = RegisterStats()
             if cfg.unified_register_enabled:
-                purchase_lines, _ = load_repair_lines(
+                purchase_lines, purchase_stats = load_repair_lines(
                     db, cfg, today=reference_date, candidates=candidates,
                     sources=sources, line_type=NEW_PURCHASE,
                 )
@@ -676,12 +678,26 @@ def build_snapshot(
                 candidates=candidates,
                 sources=sources,
                 reservation_lines=reservation_lines,
-                also_read=(line.pr_number for line in lines if line.pr_number),
+                # Both halves' PRs, from one EBAN read. Before 2-Dec-2026 only
+                # the repair half was named here, so every new-purchase row
+                # came back with no requisitioner and no PR date at all.
+                also_read=(
+                    line.pr_number
+                    for line in tuple(lines) + tuple(purchase_lines)
+                    if line.pr_number
+                ),
                 requisitions_out=requisitions,
                 by_document_type=cfg.unified_register_enabled,
             )
-            lines = with_requisition_details(
-                lines, requisitions, index_reservations(reservation_lines, cfg)
+            reservation_index = index_reservations(reservation_lines, cfg)
+            lines = with_requisition_details(lines, requisitions, reservation_index)
+            # The purchase half too (2-Dec-2026). It was left out when this
+            # half was added, and the fields default to None, so nothing broke
+            # -- the detail page simply said "Not recorded" for a requisitioner
+            # EBAN was holding all along. A new purchase names no reservation,
+            # which the index already answers with nothing.
+            purchase_lines = with_requisition_details(
+                purchase_lines, requisitions, reservation_index
             )
             # New-item prices, for the signal that compares a repair against
             # replacing the part. Read through the coding screen's staged
@@ -719,6 +735,10 @@ def build_snapshot(
             del reservation_lines
             # The job each assistant session was for: its own reservation line.
             session_jobs = load_session_jobs(db, cfg, sources=sources)
+            if cfg.unified_register_enabled:
+                register_stats = combine_register_stats(
+                    register_stats, purchase_stats, lines=tuple(lines) + tuple(purchase_lines)
+                )
             register_stats = replace(
                 register_stats,
                 open_repair_requests=request_stats.open_repair_requests,
