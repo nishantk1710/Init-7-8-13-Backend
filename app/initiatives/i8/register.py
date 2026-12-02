@@ -252,6 +252,16 @@ class RepairLine:
     repair, the same code a PR row shows. The queue's requester. A code; the
     name is looked up where it is served."""
 
+    pr_created_by: str | None = None
+    """EBAN.ERNAM of that PR: the SAP user who keyed it in. Filled on all
+    13,011 in-scope 80-series PRs (2-Dec-2026), but it is not always a person
+    -- 36 distinct values on repair PRs, 71 on new-buy, mixing numbered users
+    (6000069) with desk accounts (REP, GINCO, OAR).
+
+    NOT the requester on a repair. The person who wanted the unit raised the
+    RESERVATION, and who that was is RKPF.USNAM, which SAP does not send us
+    yet. This is who typed the requisition."""
+
     # --- the price's currency (29-Oct-2026) ------------------------------
     currency: str | None = None
     """EKKO.WAERS: the currency :attr:`net_price` is in, ``ZAR`` on every open
@@ -1178,7 +1188,7 @@ def with_requisition_details(
     requisitions: Mapping[tuple[str, str], Mapping],
     reservations: Mapping[tuple[str, str], str] | None = None,
 ) -> list[RepairLine]:
-    """Each line with its repair PR's date, department and reservation filled in.
+    """Each line with its repair PR's date, department, user and reservation.
 
     ``requisitions`` maps (BANFN, BNFPO) to a PR row with ``badat`` and
     ``afnam`` -- the rows the requisition loader reads anyway (27-Oct-2026), so
@@ -1208,6 +1218,7 @@ def with_requisition_details(
                 line,
                 pr_requested_on=pr["badat"] if pr is not None else line.pr_requested_on,
                 pr_department=pr["afnam"] if pr is not None else line.pr_department,
+                pr_created_by=pr["ernam"] if pr is not None else line.pr_created_by,
                 reservation=reservation,
             )
         )

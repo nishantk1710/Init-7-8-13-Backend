@@ -50,7 +50,8 @@ def eban(banfn="2000029113", bnfpo="10", **overrides) -> dict:
     row = dict(
         banfn=banfn, bnfpo=bnfpo, matnr="8000003325", werks="1300", txz01="BEARING ASSEMBLY",
         menge=Decimal("1.000"), meins="EA", badat=date(2026, 9, 15), lfdat=date(2026, 9, 20),
-        loekz=None, statu="N", bsart="ZMNP", afnam="10305", rsnum="1916164",
+        loekz=None, statu="N", bsart="ZMNP", afnam="10305", ernam="6000069",
+        rsnum="1916164",
     )
     row.update(overrides)
     return row
@@ -248,6 +249,7 @@ class TestTheRequest:
             requested_on=date(2026, 9, 15),
             need_date=date(2026, 9, 20),
             department="10305",
+            created_by="6000069",
             requisition_status="N",
             document_type="ZMNP",
             repair_order="940000004981",

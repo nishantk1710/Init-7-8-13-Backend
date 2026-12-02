@@ -123,6 +123,11 @@ class RepairRequest:
         splits at the LAST hyphen, giving document ``PR-{BANFN}``."""
         return f"PR-{self.purchase_requisition}-{self.item}"
 
+    created_by: str | None = None
+    """EBAN.ERNAM: the SAP user who keyed the PR in. Not the requester -- the
+    person who wanted the unit raised the reservation, and that is RKPF.USNAM,
+    which SAP does not send us yet."""
+
 
 @dataclass(frozen=True)
 class RequestStats:
@@ -404,6 +409,7 @@ def _build_request(
         requested_on=pr["badat"],
         need_date=pr["lfdat"],
         department=pr["afnam"],
+        created_by=pr["ernam"],
         requisition_status=pr["statu"],
         document_type=pr["bsart"],
         repair_order=line["aufnr"] if line else None,
@@ -433,7 +439,7 @@ _REQUISITION_SQL = """
 -- The PR items those lines name. Every item of each PR is read and the match on
 -- (BANFN, BNFPO) is made in Python, as the register matches its PO lines.
 select banfn, bnfpo, matnr, werks, txz01, menge, meins, badat, lfdat, loekz,
-       statu, bsart, afnam, rsnum, ebeln, ebelp
+       statu, bsart, afnam, ernam, rsnum, ebeln, ebelp
 from v_eban
 where banfn in :requisitions
 """
