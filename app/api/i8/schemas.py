@@ -204,6 +204,25 @@ class RepairChain(I8Model):
     register was rebuilt on EBAN (1-Dec-2026), so a row stored by an older
     build still validates, and a frontend that does not read it is unaffected."""
 
+    raised_by: str | None = None
+    """EBAN.ERNAM: the SAP user who keyed the requisition in. Not always a
+    person -- desk accounts (REP, GINCO, OAR) raise most new purchases.
+
+    Deliberately NOT called `requester`: that name is taken on this model and
+    means the department code (AFNAM), which is a different thing."""
+
+    reserved_by: str | None = None
+    """RKPF.USNAM: who raised the reservation, which on a repair is the person
+    who actually wanted the unit. Null on every line today -- SAP sends no
+    RKPF table (checked on prod, 2-Dec-2026) -- and null for ever on a new
+    purchase, which has no reservation. The screen shows it only where it
+    could exist, and says "Not recorded" there."""
+
+    reservation_date: str | None = None
+    """RKPF.RSDAT, the reservation's base date. Null today for the same
+    reason, and the empty slot the reservation stage has carried since
+    19-Nov-2026."""
+
     reservation: str | None = None
     """RESB.RSNUM of the repair order this line's PR came from. Null is normal,
     not a gap: a new-buy PR names no reservation, and nor does a repair raised
