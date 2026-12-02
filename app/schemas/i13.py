@@ -193,6 +193,124 @@ class ReservationLedgerEntryResponse(BaseModel):
     plan_recorded: bool = False
     planned_start: date | None = None
     planned_end: date | None = None
+    #: For a Non-AI OAR reservation (raised without the assistant since go-live):
+    #: what the assistant would have suggested on the day it was raised. Null
+    #: when it has not been sized, or I13_NON_AI_SUGGESTION_ENABLED is off.
+    ai_on_the_day: "AiOnTheDayBrief | None" = None
+
+
+class AiOnTheDayBrief(BaseModel):
+    """The ledger column: what the assistant would have suggested on the day."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    outcome: str
+    """AI lower, Same, AI higher, Guide only, Not enough history or No suggestion."""
+    pattern: str
+    suggested: int | None = None
+    reserved_quantity: Decimal
+    difference: Decimal | None = None
+    """Reserved less suggested; negative when the assistant would have suggested more."""
+    saving_quantity: Decimal | None = None
+    saving_value: Decimal | None = None
+    currency: str | None = None
+    advisory: bool = False
+    created_on: date
+    created_on_basis: str
+    capture_kind: str
+
+
+class AiOnTheDayMonth(BaseModel):
+    month: str
+    quantity: float
+
+
+class AiOnTheDayPoLine(BaseModel):
+    po_number: str
+    po_item: str
+    created_on: date | None = None
+    ordered: Decimal | None = None
+    state: str
+    received_before: Decimal | None = None
+    counted: Decimal | None = None
+    note: str = ""
+
+
+class AiOnTheDayMoveGroup(BaseModel):
+    movement_type: str
+    count: int
+    quantity: Decimal | None = None
+
+
+class AiOnTheDayDetail(AiOnTheDayBrief):
+    """The side panel "How this was worked out"."""
+
+    reservation_number: str
+    reservation_item: str
+    material: str
+    material_description: str | None = None
+    plant: str
+    requirement_date: date | None = None
+    unit: str | None = None
+    history_last_month: str
+    series: list[AiOnTheDayMonth]
+    average: float
+    issue_months: int
+    adi: float | None = None
+    cv2: float | None = None
+    window_months: int | None = None
+    window_basis: str
+    service_level: float
+    z: float | None = None
+    spread: float | None = None
+    buffer: float | None = None
+    chance: float | None = None
+    plan_months: int | None = None
+    typical_size: float | None = None
+    largest_month: float | None = None
+    raw: float | None = None
+    plan: int | None = None
+    ceiling: int | None = None
+    capped: bool = False
+    target: float | None = None
+    stock_on_day: Decimal | None = None
+    open_po_on_day: Decimal
+    held: float
+    stock_today: Decimal | None = None
+    stock_rebuilt_negative: bool = False
+    stock_type_moves_after: bool = False
+    moves_after: list[AiOnTheDayMoveGroup] = []
+    po_lines: list[AiOnTheDayPoLine] = []
+    unit_price: Decimal | None = None
+    price_note: str | None = None
+    reason: str
+    rule_version: str
+    computed_at: datetime
+
+
+class AiOnTheDayTotals(BaseModel):
+    """The card: Non-AI reservations since go-live, sized as the assistant would have."""
+
+    enabled: bool
+    go_live_date: date | None = None
+    lines: int = 0
+    ai_lower: int = 0
+    same: int = 0
+    ai_higher: int = 0
+    guide_only: int = 0
+    not_enough_history: int = 0
+    no_suggestion: int = 0
+    saving_quantity: Decimal = Decimal("0")
+    saving_value: Decimal = Decimal("0")
+    currency: str = "ZAR"
+    lines_without_price: int = 0
+    lines_dated_by_requirement: int = 0
+    first_day: date | None = None
+    last_day: date | None = None
+    last_computed_at: datetime | None = None
+
+
+ReservationLedgerEntryResponse.model_rebuild()
 
 
 class UtilisationLedgerEntryResponse(BaseModel):

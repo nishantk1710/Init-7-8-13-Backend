@@ -389,11 +389,11 @@ class SqlSnapshot:
         if lifecycle_status is not None and not isinstance(lifecycle_status, str):
             extra.append(R.f1.in_(sorted(lifecycle_status)))
             lifecycle_status = None
+        numbers: list[str] = []
         if reservation_keys is not None:
             numbers = sorted({k[0] for k in reservation_keys})
             if not numbers:
                 return [], 0
-            extra.append(R.f2.in_(numbers))
         clauses = self._where(
             kinds.RLEDGER, material=material, plant=plant, oar_only=oar_only,
             f1=lifecycle_status, f2=reservation_number or None, f3=pr_number or None, extra=extra,
@@ -404,7 +404,13 @@ class SqlSnapshot:
                 clauses, [*self._newest_first(R.d1), R.seq], limit, offset, columns=(R.payload, R.text1)
             )
             return [(codec.decode(ReservationLedgerEntry, json.loads(r.payload)), r.text1) for r in rows], total
-        rows = self.db.execute(select(R.payload, R.text1).where(*clauses).order_by(R.seq)).all()
+        # In chunks: the "AI on the day" filter can name thousands of reservations,
+        # and SQL Server takes at most 2,100 parameters in one statement.
+        rows = []
+        for i in range(0, len(numbers), 1000):
+            rows += self.db.execute(
+                select(R.payload, R.text1).where(*clauses, R.f2.in_(numbers[i : i + 1000])).order_by(R.seq)
+            ).all()
         entries = [(codec.decode(ReservationLedgerEntry, json.loads(r.payload)), r.text1) for r in rows]
         entries = [(e, s) for e, s in entries if (e.reservation_number, e.reservation_item) in reservation_keys]
         entries = newest_requirement_first(entries, key=lambda pair: pair[0])

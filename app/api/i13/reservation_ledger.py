@@ -11,9 +11,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from app.api.i13.deps import page, snapshot_or_live, with_expected_delivery, with_material_names
+from app.api.i13.non_ai_suggestion import briefs_for
+from app.api.i13.non_ai_suggestion import enabled as ai_on_the_day_enabled
 from app.core.db import get_db
 from app.initiatives.i13.attribution import attribute_consumption
 from app.initiatives.i13.models import LifecycleStatus, ReservationLedgerEntry
+from app.initiatives.i13.non_ai_suggestion import store as ai_on_the_day_store
 from app.initiatives.i13.ordering import newest_requirement_first
 from app.initiatives.i13.reservation_ledger import build_reservation_ledger
 from collections.abc import Mapping
@@ -30,7 +33,7 @@ from app.initiatives.i13.uat import SIMULATED_RANGE_START
 from app.integrations.sap.postgres_material import fetch_material_scope_index
 from app.integrations.sap.postgres_procurement import PostgresProcurementRepository
 from app.integrations.sap.postgres_reservation import PostgresReservationRepository
-from app.schemas.i13 import ReservationLedgerEntryResponse
+from app.schemas.i13 import AiOnTheDayBrief, ReservationLedgerEntryResponse
 from app.shared.material_scope import MaterialScope
 
 router = APIRouter()
@@ -99,6 +102,22 @@ class _Dates:
         }
 
 
+def ai_on_the_day_keys(db: Session, wanted: str | None) -> set[tuple[str, str]] | None:
+    """The rows ``?ai_on_the_day=`` asks for: ``any`` = every Non-AI reservation
+    sized, else one outcome (``AI lower``...). None when it asks for none; empty
+    when the feature is off, so the filter then matches nothing."""
+    if not wanted or not wanted.strip():
+        return None
+    if not ai_on_the_day_enabled():
+        return set()
+    outcome = wanted.strip()
+    return ai_on_the_day_store.keys(db, outcome=None if outcome.lower() == "any" else outcome)
+
+
+def _ai_for(db: Session, entries) -> Mapping[tuple[str, str], AiOnTheDayBrief]:
+    return briefs_for(db, [(e.reservation_number, e.reservation_item) for e in entries])
+
+
 def _to_response(
     entry: ReservationLedgerEntry,
     sessions: dict[tuple[str, str], str] | None = None,
@@ -107,6 +126,7 @@ def _to_response(
     references: Mapping[str, str] | None = None,
     requesters: Mapping[str, str] | None = None,
     dates: _Dates | None = None,
+    ai: Mapping[tuple[str, str], AiOnTheDayBrief] | None = None,
 ) -> ReservationLedgerEntryResponse:
     attribution = attribute_consumption(entry)
     response = ReservationLedgerEntryResponse.model_validate(entry)
@@ -128,6 +148,7 @@ def _to_response(
             "issued_before_history": issued_before_history(entry, history_start),
             "movement_history_start": history_start,
             **(dates.fields(entry, session_id) if dates is not None else {}),
+            "ai_on_the_day": (ai or {}).get(key),
         }
     )
 
@@ -146,6 +167,9 @@ def list_reservation_ledger(
     ),
     include_out_of_scope: bool = Query(False, description="Include non-OAR (Min-Max/Excluded) materials."),
     session_id: str | None = Query(None, description="Only reservations whose SGTXT names this session."),
+    ai_on_the_day: str | None = Query(
+        None, description="Only Non-AI reservations sized as the assistant would have: 'any', or one outcome (AI lower, Same, AI higher, Guide only, Not enough history)."
+    ),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
@@ -159,6 +183,9 @@ def list_reservation_ledger(
         if session_id:
             wanted_session = session_id.strip().upper()
             keys = {key for key, sid in sessions.items() if sid == wanted_session}
+        ai_keys = ai_on_the_day_keys(db, ai_on_the_day)
+        if ai_keys is not None:
+            keys = ai_keys if keys is None else keys & ai_keys
         rows, total = snapshot.reservation_ledger(
             material=material, plant=plant, reservation_number=reservation_number, pr_number=pr_number,
             lifecycle_status=wanted_statuses, oar_only=not include_out_of_scope, reservation_keys=keys,
@@ -167,8 +194,9 @@ def list_reservation_ledger(
         response.headers["X-Total-Count"] = str(total)
         texts = {(e.reservation_number, e.reservation_item): s for e, s in rows if s}
         dates = _Dates(db, [entry for entry, _ in rows], sessions)
+        ai = _ai_for(db, [entry for entry, _ in rows])
         return [
-            _to_response(entry, sessions, texts, snapshot.recorded_history_start, references, requesters, dates)
+            _to_response(entry, sessions, texts, snapshot.recorded_history_start, references, requesters, dates, ai)
             for entry, _ in rows
         ]
     if snapshot is not None:
@@ -208,13 +236,17 @@ def list_reservation_ledger(
         wanted = session_id.strip().upper()
         linked = {key for key, sid in sessions.items() if sid == wanted}
         entries = [e for e in entries if (e.reservation_number, e.reservation_item) in linked]
+    ai_keys = ai_on_the_day_keys(db, ai_on_the_day)
+    if ai_keys is not None:
+        entries = [e for e in entries if (e.reservation_number, e.reservation_item) in ai_keys]
     # Newest requirement date first, as the stored snapshot orders it.
     entries = newest_requirement_first(entries)
     # The in-memory snapshot holds the same history start; the live path does not know it.
     history_start = snapshot.movement_history_start if snapshot is not None else None
     shown = page(entries, response, limit=limit, offset=offset)
     dates = _Dates(db, shown, sessions)
-    return [_to_response(entry, sessions, sgtxt, history_start, references, requesters, dates) for entry in shown]
+    ai = _ai_for(db, shown)
+    return [_to_response(entry, sessions, sgtxt, history_start, references, requesters, dates, ai) for entry in shown]
 
 
 @router.get("/utilisation-ledger/{reservation_number}/{reservation_item}", response_model=ReservationLedgerEntryResponse)
@@ -237,7 +269,7 @@ def get_reservation_ledger_entry(
         sessions, references, requesters = _session_links(db)
         return _to_response(
             entry, sessions, {key: text} if text else {}, snapshot.recorded_history_start, references, requesters,
-            _Dates(db, [entry], sessions),
+            _Dates(db, [entry], sessions), _ai_for(db, [entry]),
         )
     if snapshot is not None:
         matching = [
@@ -269,5 +301,5 @@ def get_reservation_ledger_entry(
     sessions, references, requesters = _session_links(db)
     return _to_response(
         matching[0], sessions, sgtxt, snapshot.movement_history_start if snapshot is not None else None, references, requesters,
-        _Dates(db, [matching[0]], sessions),
+        _Dates(db, [matching[0]], sessions), _ai_for(db, [matching[0]]),
     )

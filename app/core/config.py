@@ -1521,6 +1521,16 @@ class Settings(BaseSettings):
     i13_qty_pattern_service_level: float = 0.9
     i13_qty_pattern_last_month: str | None = None
 
+    # "AI on the day" for Non-AI OAR reservations (app.initiatives.i13.non_ai_suggestion):
+    # after each detection run, every NO_PLAN reservation item not yet sized is
+    # sized by the demand-pattern rule as of the day it was raised and stored in
+    # i13_non_ai_suggestion; the Utilization Ledger shows it. Off by default.
+    # Needs the i13_non_ai_suggestion table (alembic, applied by hand).
+    i13_non_ai_suggestion_enabled: bool = False
+    # Reservation items sized per detection run, so one run stays short; the
+    # rest follow in the next runs (or `python -m app.initiatives.i13.non_ai_suggestion backfill`).
+    i13_non_ai_suggestion_batch: int = 300
+
     # --- WS7: the shared reservation-time assistant ------------------------
     #
     # Read by app/assistant/* and app/api/assistant/router.py. Every value

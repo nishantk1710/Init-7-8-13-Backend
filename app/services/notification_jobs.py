@@ -188,7 +188,32 @@ def _detect_everything(settings, *, session_factory, now: datetime) -> str:
         raise
     _last_detection_date = now.date()
     scope = "all types" if types is None else ", ".join(sorted(t.value for t in types)) or "no types"
-    return f"{result.created} created, {result.reused} kept, {result.resolved} resolved, {result.routed} routed ({scope})"
+    sized = _size_non_ai(settings, session_factory=session_factory, snapshot=snapshot)
+    return (
+        f"{result.created} created, {result.reused} kept, {result.resolved} resolved, {result.routed} routed ({scope})"
+        + (f"; AI on the day: {sized}" if sized else "")
+    )
+
+
+def _size_non_ai(settings, *, session_factory, snapshot) -> str | None:
+    """After detection: size the Non-AI items it raised that are not sized yet
+    ("AI on the day", ``I13_NON_AI_SUGGESTION_ENABLED``). Its own transaction,
+    so a failure here never undoes the detection run it follows."""
+    if not settings.i13_non_ai_suggestion_enabled or snapshot is None:
+        return None
+    from app.initiatives.i13.non_ai_suggestion.runner import refresh
+    from app.initiatives.i13.snapshot_store import lifecycle as store
+
+    try:
+        with session_factory() as db:
+            # The stored snapshot reads through its own session: open it on this one.
+            served = store.current(db) if store.enabled() else snapshot
+            result = refresh(db, served)
+            db.commit()
+        return str(result)
+    except Exception:  # noqa: BLE001 -- detection already saved; report and carry on
+        logger.exception("I13 AI on the day failed; detection's results are kept")
+        return "failed (see the log)"
 
 
 def _exception_detection() -> str:

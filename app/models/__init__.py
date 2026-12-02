@@ -54,6 +54,7 @@ from app.models.i13_act_exception import (
     ActNotificationRecord,
 )
 from app.models.i13_consumption_attribution import ConsumptionAttributionRecord
+from app.models.i13_non_ai_suggestion import NonAiSuggestionRecord
 from app.models.i13_quantity_suggestion import QuantityJustificationRecord, QuantitySuggestionRecord
 from app.models.i13_reclassification import ReclassificationCandidateMart
 from app.models.i13_session_link import SessionReservationLink, UatReservationSgtxt
@@ -133,6 +134,7 @@ __all__ = [
     "NotificationSla",
     "QuantityJustificationRecord",
     "QuantitySuggestionRecord",
+    "NonAiSuggestionRecord",
     "ReservationLinkJob",
     "SapRemovedRow",
     "PlanningGroupObservation",

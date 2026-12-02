@@ -17,6 +17,7 @@ from app.api.i13 import consumption_attribution as consumption_attribution_route
 from app.api.i13 import exceptions as exceptions_routes
 from app.api.i13 import ledger as ledger_routes
 from app.api.i13 import movement_metrics as movement_metrics_routes
+from app.api.i13 import non_ai_suggestion as non_ai_suggestion_routes
 from app.api.i13 import plan_vs_issued as plan_vs_issued_routes
 from app.api.i13 import procurement_chain as procurement_chain_routes
 from app.api.i13 import quantity_suggestion as quantity_suggestion_routes
@@ -82,6 +83,8 @@ router.include_router(usage_routes.router)
 router.include_router(session_link_routes.router)
 # The summary report over the screens above; 404 unless I13_REPORT_ENABLED.
 router.include_router(report_routes.router)
+# "AI on the day" for Non-AI OAR reservations; off unless I13_NON_AI_SUGGESTION_ENABLED.
+router.include_router(non_ai_suggestion_routes.router)
 
 # The raw extract tables I13 actually reads -- see app/seed/manifest.py for
 # the full delivery; this is the I13-relevant subset.
