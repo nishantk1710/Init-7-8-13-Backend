@@ -518,7 +518,7 @@ def test_a_preview_of_unapproved_axes_is_labelled_as_one():
     text = category_shadow.render(r, limit=3)
     assert "PREVIEW OF UNAPPROVED AXES" in text and "NOT approved" in text
     for expected_line in ("passed: a side is LOW or unclassified", "passed: same category, a side is MEDIUM",
-                          "rejected: different category", "rejected: approved hard-axis conflict"):
+                          "rejected: different category", "rejected: hard-axis or cross-axis rule"):
         assert expected_line in text
 
 

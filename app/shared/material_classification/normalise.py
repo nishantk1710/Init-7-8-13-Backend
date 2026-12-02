@@ -63,6 +63,9 @@ class NormalisedDescription:
     tokens: tuple[Token, ...]
     part_number_marker: bool
     truncated: bool
+    name_text: str = ""
+    """The cleaned, upper-cased text before any part-number marker (synonyms applied, ``F/THREAD`` already
+    ``FULL THREAD``). What the attribute reader reads, so a part number can never be read as a size."""
 
     def region(self, name: str) -> tuple[Token, ...]:
         return tuple(t for t in self.tokens if t.region == name)
@@ -201,4 +204,5 @@ def normalise(description: str | None) -> NormalisedDescription:
         tokens=tuple(tokens),
         part_number_marker=part_number_marker,
         truncated=len(raw.strip()) >= TRUNCATION_LENGTH,
+        name_text=cleaned,
     )

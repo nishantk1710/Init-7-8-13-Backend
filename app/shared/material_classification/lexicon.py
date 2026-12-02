@@ -19,9 +19,24 @@ import re
 # --------------------------------------------------------------------------------- phrase synonyms
 # Applied to the upper-cased text BEFORE tokenising, in order. (pattern, replacement)
 
+_ROD_QUALIFIER = r"(?:HT|HIGH\s+TENSILE|E\.?\s?GALV\.?|GALV\.?|GALVANI[SZ]ED|S/S|SS|STAINLESS(?:\s+STEEL)?|BLACK)"
+
 PHRASE_SYNONYMS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     (re.compile(p), r)
     for p, r in (
+        # F/ and P/ in front of a thread word abbreviate FULL / PART thread (``SCREW,HEX HEAD(F/THREAD)``,
+        # ``SCREW,HEX HEAD P/THREAD``). Anywhere else ``F/`` keeps meaning FOR (``STUD F/PLATE PUMP WARMAN``).
+        # Seen in production: F/THREAD, F/THREADED, P/THREAD.
+        (r"\bF/\s*(?=THR(?:EAD(?:ED|S)?)?\b)", "FULL "),
+        (r"\bP/\s*(?=THR(?:EAD(?:ED|S)?)?\b)", "PART "),
+        # SAP names a threaded rod "SCREW ... THREADED ... ROD": SCREW FULL THREADED ROD M30 X 1000MM,
+        # SCREW FULL THREADED HT ROD M39, SCREW FULL THREADED E.GALV ROD M10, SCREW F/THREADED HT ROD M10 X 1000MM.
+        # The whole phrase is ONE component, a threaded rod; its qualifiers are kept, after it. ROD on its own is
+        # never rewritten: production uses it for grinding rods, welding rods, tie rods, piston rods and rod mills.
+        (rf"\bSCREWS?[\s,]+(FULL[\s\-]+|FULLY[\s\-]+)?(?:THREADED|THREAD|THR\.?)\s+((?:{_ROD_QUALIFIER}\s+)*)RODS?\b",
+         r"\1THREADED ROD \2"),
+        (r"\bSETSCREWS?\b", "SET SCREW"),
+        (r"\bU[\s\-]+BOLTS?\b", "UBOLT"),
         (r"\bO[\s\-'`’´]+RINGS?\b", "ORING"),
         (r"\bO'RINGS?\b", "ORING"),
         (r"\bORINGS?\b", "ORING"),
@@ -62,6 +77,8 @@ WORD_SYNONYMS: dict[str, str] = {
     "SPANNERS": "SPANNER",
     "CTRL": "CONTROL",
     "SUPPORTING": "SUPPORT",
+    "THR": "THREAD",
+    "E.GALV": "GALVANISED",
 }
 
 # Misspellings that have actually been seen in production descriptions, each with the word it is.

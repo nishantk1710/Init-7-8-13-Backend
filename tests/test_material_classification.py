@@ -553,7 +553,7 @@ def test_a_subcategory_must_use_an_axis_its_category_declares():
 # The fingerprint pins the taxonomy AND lexicon AND rules version. If this fails you changed one of them: bump
 # taxonomy.TAXONOMY_VERSION (or version.RULES_VERSION for a rule change) and update the value below, so that every
 # stored classification from the old version is recognised as stale and rebuilt.
-EXPECTED_FINGERPRINT = "0d364dba5de2bd54"
+EXPECTED_FINGERPRINT = "0af680c4ff2a6637"
 
 
 def test_the_classifier_version_is_pinned_to_the_data():

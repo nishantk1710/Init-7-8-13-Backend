@@ -286,6 +286,52 @@ SELECT unresolved_words, COUNT(*) AS materials FROM material_classification
 Add a word only after the taxonomy owner has said what it is (component, modifier, maker, specification); never on
 frequency alone.
 
+## Fastener identity (taxonomy v0.4-draft, rules 2)
+
+Taken 2026-12-02 from the 5,046 fastener-like production descriptions (of 67,970), after the false match
+`SCREW HEX HEAD FULL THREAD` -> donor `SCREW FULL THR ROD M20X1000MM`. The fix is in how descriptions are READ, not a
+looser or tighter score. Regression set: `tests/test_material_identity_fasteners.py` (real descriptions).
+
+| Decision | Rule | Status |
+| --- | --- | --- |
+| `F/`, `P/` before a thread word | FULL / PART thread (`SCREW,HEX HEAD(F/THREAD)`). Elsewhere `F/` still means FOR (`STUD F/PLATE PUMP WARMAN`) | applied |
+| Threaded rod | `SCREW ... THREADED/THR [HT, E.GALV...] ROD` and `THREADED ROD` are category `threaded_rod`. `ROD` alone decides nothing (grinding, welding, tie, piston rods; rod mills). `FULL THREAD` on a screw is not a rod | applied |
+| SET SCREW | an unqualified set screw is hex-head and fully threaded (209 of 267 say HEX; 5 say socket/grub/Allen). Socket, grub or Allen override it. Recorded as *implied* in the evidence | applied |
+| Head shape vs drive | `screw.head` (hexagon, countersunk, cheese, pan, button, headless) and `screw.drive` (socket) are separate axes. `CAP` sets neither. A HEX next to a socket drive is the socket (all 24 such production screws are socket screws) | applied; both axes PROPOSED |
+| STUD BOLT | a stud | applied |
+| Bolt subtypes | U-bolt, Huck, eye, carriage, anchor (`RAWL`) on `bolt.type` | applied; axis SOFT, PROPOSED |
+| Technical attributes | diameter, length, grade, material, coating, standard, thread coverage; each KNOWN / MISSING / AMBIGUOUS with evidence; a value cut by the 40-character limit is AMBIGUOUS. Recomputed from the description, not stored | applied; **no rule reads them** |
+| Screw vs bolt as a hard category split (decision 3) | unchanged from v0.3: different categories | **pending engineering review** -- no further restriction added |
+| Bolt / stud supplied with nuts or washers (decision 7) | identity kept as the *tentative* category, reason `SUPPLIED_WITH_MATING_PARTS`, confidence LOW -- so no rule can act on it | **pending approval** |
+
+On the 5,046 production fastener descriptions: HIGH 1,225 -> 1,568, MEDIUM 909 -> 692, LOW 2,912 -> 2,786; 500 changed;
+33 threaded rods identified (31 were LOW, 6 were mis-read as screws).
+
+## Compatibility policy (`compatibility.py`, `compat-1`)
+
+The single definition of whether two materials may be OAR neighbours *as far as what they are goes*. `gate.decide`
+(exact path) and `gate.encode` (vectorised path, applied in numpy before the shortlist) both come from it;
+`tests/i7/test_oar_compatibility.py` holds the two paths to the same verdict pair by pair.
+
+| Outcome | When | Effect |
+| --- | --- | --- |
+| `COMPATIBLE` | both identities known, no active rule says they differ | kept |
+| `INCOMPATIBLE` | category mismatch (HIGH/MEDIUM), an approved hard axis, or an approved cross-axis rule | removed before scoring |
+| `INSUFFICIENT_EVIDENCE` | a side is LOW or unclassified | **kept** -- unknown is never a conflict |
+
+It reads only the classifications: never a description, a shared word, a dimension, a score or an attribute.
+
+| Rule | Kind | Status |
+| --- | --- | --- |
+| category identity | different reliable categories | active whenever the gate is on (unchanged since v0.3) |
+| every taxonomy hard axis | same axis, conflicting values | PROPOSED (taxonomy `Axis.status`) |
+| `screw.hex_head_vs_socket_drive` | `screw.head=hexagon` on one side, `screw.drive=socket` on the other | **PROPOSED** -- awaiting engineering review |
+
+A rule is approved by setting its `status` in `compatibility.RULES` (changes the policy fingerprint and therefore the
+run key). `GateConfig` refuses an unapproved rule; only `GateConfig.preview()` (shadow report) can apply one. The
+shadow script: `--rules proposed` previews them, `--classify-in-memory` classifies with the current classifier
+(stored rows from an older version are ignored), `--compare-run N` compares against a stored run read-only.
+
 ## Decisions still open (business approval required)
 
 1. **HIBE, UNBW, ZUSE, FERT, HALB, ROH in OAR.** The evidence says UNBW/ZUSE/FERT/HALB/ROH produce no estimate and have no

@@ -1,6 +1,7 @@
 """OAR's use of the shared Category / Subcategory gate on the EXACT retrieval path.
 
-The rule itself lives in ``app.shared.material_classification.gate.decide`` -- one pure function of two
+The rule itself lives in ``app.shared.material_classification.compatibility.assess`` (through ``gate.decide``) -- one
+pure function of two
 classifications, shared with the vectorised path (``oar.retrieval``) and checked against it pair by pair in
 ``tests/i7/test_oar_category_gate.py``. This module only applies it to a list.
 
@@ -34,7 +35,7 @@ def pair_outcome(target: CandidateAttributes, candidate: CandidateAttributes, ga
     """The gate's decision for one pair. ``PASS`` whenever the gate is off."""
     if not gate.enabled:
         return GateOutcome.PASS
-    return decide(target.classification, candidate.classification, gate.hard_axes)
+    return decide(target.classification, candidate.classification, gate.hard_axes, rules=gate.rules)
 
 
 def filter_eligible(
