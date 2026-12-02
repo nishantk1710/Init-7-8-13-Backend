@@ -162,6 +162,9 @@ class TestANewPurchaseGetsAShorterLifecycle:
             due_date=None, days_at_vendor=None, pr_number="1000293920",
             pr_item="10", pr_requested_on=date(2026, 9, 1), pr_department=None,
             line_type=register.NEW_PURCHASE,
+            # A real RepairLine always carries this, and the timeline reads it:
+            # "At vendor" is not drawn on a line SAP has closed (2-Dec-2026).
+            line_status=register.OPEN,
         )
         values.update(over)
         return SimpleNamespace(**values)
@@ -349,3 +352,44 @@ class TestTheRowSaysWhetherItsPartWasNoticed:
 
         assert "needs_look" in RegisterViewCounts.model_fields
         assert '"needsLook"' in inspect.getsource(router.get_register)
+
+
+class TestAClosedLineIsNotAtTheVendor:
+    """"At vendor" is present tense, and a closed line's unit came back.
+
+    Shown with the clock still running it read "at the vendor, 700 days" on a
+    line closed two years ago, because days_at_vendor is dispatch-to-today.
+    """
+
+    @staticmethod
+    def _line(**over):
+        from types import SimpleNamespace
+
+        values = dict(
+            purchasing_document="4500001706", item="00010", item_category="3",
+            doc_type="ZREP", raised_at=date(2025, 7, 17), dispatched_at=date(2025, 8, 1),
+            due_date=None, days_at_vendor=480, pr_number="2000028722", pr_item="00010",
+            pr_requested_on=date(2025, 7, 17), pr_department="10303",
+            line_type=register.REPAIR, line_status=register.OPEN,
+        )
+        values.update(over)
+        return SimpleNamespace(**values)
+
+    def stages(self, **over) -> list[str]:
+        from app.api.i8.mappers import timeline
+
+        return [s.stage for s in timeline(self._line(**over), date(2026, 12, 2))]
+
+    def test_an_open_line_still_shows_it(self) -> None:
+        """The most useful thing on the register: a unit sitting at a vendor."""
+        assert "at_vendor" in self.stages()
+
+    def test_a_closed_line_does_not(self) -> None:
+        assert "at_vendor" not in self.stages(line_status=register.CLOSED)
+
+    def test_a_closed_line_keeps_the_dispatch_it_had(self) -> None:
+        """Only the present-tense stage goes. "Sent to vendor" is a thing that
+        happened and still carries its date."""
+        stages = self.stages(line_status=register.CLOSED)
+        assert "dispatched" in stages
+        assert stages[-1] == "dispatched"

@@ -53,6 +53,7 @@ from app.initiatives.i8.config import I8Settings
 from app.initiatives.i8.declarations import DeclarationRow
 from app.initiatives.i8.models import RepairAttestation
 from app.initiatives.i8.register import (
+    CLOSED,
     NEW_PURCHASE,
     OPEN,
     REPAIR,
@@ -501,7 +502,7 @@ def timeline(
     ]
     if purchase:
         return stages
-    stages += [
+    stages.append(
         LifecycleStage(
             stage="dispatched",
             label="Sent to vendor",
@@ -512,7 +513,27 @@ def timeline(
                 else "No goods issue to the vendor (movement 541) is linked to this line."
             ),
             days_since=days_between(line.dispatched_at, today),
-        ),
+        )
+    )
+    # "At vendor" is a statement in the present tense, and a line SAP has
+    # closed is not at the vendor -- the unit came back. Dropped on a closed
+    # line (2-Dec-2026) rather than shown with a clock that never stops:
+    # days_at_vendor is dispatch-to-today, which is right while the line is
+    # open and nonsense once it is not, so a line closed two years ago read
+    # "at the vendor, 700 days".
+    #
+    # Dropped rather than stopped because SAP gives us no closing date. ELIKZ
+    # is a flag. The goods receipt would date it, and that was considered and
+    # declined (2-Dec-2026): the 541 was posted on the same day as the 101 on
+    # 2,701 of 2,985 lines, so dispatch-to-receipt reads as ~0 days on
+    # historical lines and would be a worse answer than no answer.
+    #
+    # The same rule as the vendor leg on a new purchase above, and as
+    # "Removed from machine" before it: a stage that cannot be true is not
+    # drawn.
+    if line.line_status == CLOSED:
+        return stages
+    stages.append(
         LifecycleStage(
             stage="at_vendor",
             label="At vendor",
@@ -521,8 +542,8 @@ def timeline(
             occurred_at=line.dispatched_at,
             evidence=_at_vendor_evidence(line),
             days_since=line.days_at_vendor,
-        ),
-    ]
+        )
+    )
     return stages
 
 

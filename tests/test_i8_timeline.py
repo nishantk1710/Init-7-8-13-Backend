@@ -28,6 +28,11 @@ def _line(**over):
         pr_item="10",
         pr_requested_on=date(2026, 9, 1),
         pr_department=None,
+        # Required on a real RepairLine since closed lines were listed
+        # (23-Nov-2026), and the timeline now reads it: "At vendor" is not
+        # drawn on a line SAP has closed.
+        line_status="OPEN",
+        line_type="REPAIR",
     )
     values.update(over)
     return SimpleNamespace(**values)
