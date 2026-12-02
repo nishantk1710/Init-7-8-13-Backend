@@ -21,7 +21,7 @@ through, exactly as before.
 
 from fastapi import APIRouter, Depends
 
-from app.api import health, me, ready, users
+from app.api import health, me, ready, training, users
 from app.api.assistant.router import justifications_router
 from app.api.assistant.router import router as assistant_router
 from app.api.assistant.requests_router import router as assistant_requests_router
@@ -64,6 +64,9 @@ api_router.include_router(criticality_router, dependencies=SIGNED_IN)  # -> /api
 
 # More -> Materials: every material type, so outside the initiative prefixes too.
 api_router.include_router(materials_router, dependencies=SIGNED_IN)  # -> /api/materials/*
+
+# The home page's training videos: one per module, so outside the prefixes too.
+api_router.include_router(training.router, dependencies=SIGNED_IN)  # -> /api/training/videos
 
 # --- Extension points: one Spares AI backend, three business modules. ---
 from app.api.i8.router import router as i8_router
