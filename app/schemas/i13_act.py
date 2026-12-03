@@ -30,6 +30,8 @@ class ActExceptionResponse(BaseModel):
 
     """MAKT / ZMM065 name, where either has one -- see app.shared.material_names."""
     plant: str
+    #: MARC-DISMM (MRP type) for the material and plant -- see app.shared.material_facts.
+    mrp_type: str | None = None
 
     reservation_number: str | None
     reservation_item: str | None

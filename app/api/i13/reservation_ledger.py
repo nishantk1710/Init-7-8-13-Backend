@@ -118,8 +118,9 @@ def _to_response(
             "attribution_evidence": attribution.evidence,
             "session_id": session_id,
             "session_reference": (references or {}).get(session_id, session_id) if session_id else None,
-            # Only a reservation made through the assistant has one: SAP carries
-            # no requester (RESB-WEMPF is the goods recipient, not who asked).
+            # The name typed in the assistant. A Non-AI reservation has none;
+            # its requester is ``created_by`` (RKPF-USNAM), copied from the
+            # entry. RESB-WEMPF is the goods recipient, not who asked.
             "requester_name": (requesters or {}).get(session_id) if session_id else None,
             "sgtxt": (sgtxt or {}).get(key),
             "uat_simulated": int(entry.reservation_number) >= SIMULATED_RANGE_START

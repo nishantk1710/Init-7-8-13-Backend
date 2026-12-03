@@ -222,6 +222,11 @@ TABLES: dict[str, tuple[Col, ...]] = {
         # has neither, or an extract without the column. Read by Non-AI
         # detection's go-live cutoff (app.initiatives.i13.act_runner).
         _c("created_on", "CRDAT", kind="date"),
+        # Created by: RKPF-USNAM, the SAP user who keyed the reservation in --
+        # the requester the Ledger shows for a Non-AI reservation. Asked of SAP
+        # in Dec 2026; NULL until the extract carries it (the view resolves a
+        # missing column to NULL, and a raw merge that adds it rebuilds the view).
+        _c("created_by", "USNAM"),
         _c("requirement_quantity", "BDMNG", kind="num"),
         _c("base_unit_of_measure", "MEINS"),
         _c("debit_credit_ind", "SHKZG"),

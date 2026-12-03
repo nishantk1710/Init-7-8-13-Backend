@@ -70,7 +70,9 @@ from app.initiatives.i13.snapshot_store import codec
 #: of zero months, so the Usage pattern count is the dashboard's OAR count.
 #: 10 (27 Nov 2026): rledger payloads carry created_on (RESB-CRDAT), read at
 #: build time instead of from the n_resb view on every Ledger page.
-RECORD_LAYOUT = 10
+#: 11 (3 Dec 2026): rledger payloads carry created_by (RKPF-USNAM), the
+#: Ledger's requester for a Non-AI reservation.
+RECORD_LAYOUT = 11
 
 WATCH = "watch"
 MOVEMENT = "movement"

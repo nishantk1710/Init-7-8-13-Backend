@@ -68,3 +68,20 @@ def test_the_page_reads_the_created_date_from_the_entry_and_the_window_from_the_
     assert dates.fields(other, None) == {
         "created_date": None, "plan_recorded": False, "planned_start": None, "planned_end": None,
     }
+
+
+def test_the_reservation_row_carries_the_sap_user_who_created_it() -> None:
+    """RKPF-USNAM (Dec 2026): the Non-AI requester. Absent from the extract
+    until SAP sends it, so a row without the column reads None."""
+    assert _to_reservation_row(_resb_row(created_by="VZI1234"))["Usnam"] == "VZI1234"
+    assert _to_reservation_row(_resb_row(created_by="  "))["Usnam"] is None
+    assert _to_reservation_row(_resb_row())["Usnam"] is None
+
+
+def test_the_response_carries_created_by_beside_the_typed_requester() -> None:
+    entry = dataclasses.replace(
+        _ledger_entry(reservation_number="219937", reservation_item="2"), created_by="VZI1234"
+    )
+    response = route._to_response(entry)
+    assert response.created_by == "VZI1234"
+    assert response.requester_name is None  # Non-AI: nothing typed in the assistant

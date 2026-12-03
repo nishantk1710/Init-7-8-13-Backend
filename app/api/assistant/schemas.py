@@ -268,6 +268,8 @@ class PlanModel(AssistantModel):
     material_description: str | None = None
     """MAKT / ZMM065 name, where either has one -- see app.shared.material_names."""
     plant: str
+    #: MARC-DISMM (MRP type) for the material and plant -- see app.shared.material_facts.
+    mrp_type: str | None = None
     purpose: str
     planned_quantity: str
     window_start: date | None = None

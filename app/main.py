@@ -111,6 +111,12 @@ def _warm_on_startup(settings: Settings) -> None:
             material_names.start_loading()
             material_names.wait_for_load(material_names.STARTUP_WAIT_SECONDS)
 
+            # MRP type and base unit for the I13 lists and exports: two small
+            # views, loaded alongside what follows rather than waited for.
+            from app.shared import material_facts
+
+            material_facts.start_loading()
+
             # I08 now, when a stored snapshot is ready: it is a load (see the
             # docstring), and no I08 route reads what the two loaders below
             # produce -- the I13 ledger takes the delivery dates, the assistant's

@@ -16,6 +16,7 @@ from app.initiatives.i13.snapshot import I13Snapshot, SnapshotBuilding, Snapshot
 from app.initiatives.i13.snapshot_store import lifecycle as store
 from app.initiatives.i13.snapshot_store.reader import SqlSnapshot
 from app.initiatives.i13.expected_delivery import attach_expected_delivery
+from app.shared.material_facts import attach_material_facts
 from app.shared.material_names import attach_material_names
 
 T = TypeVar("T")
@@ -134,10 +135,12 @@ def with_expected_delivery() -> Callable[[Callable[..., Any]], Callable[..., Any
 def with_material_names(
     row_of: Callable[[Any], Any] | None = None,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-    """Fill ``material_description`` on whatever a list route returns.
+    """Fill ``material_description`` on whatever a list route returns, and
+    ``mrp_type`` / an empty ``unit`` where the row has them.
 
-    Placed under ``@router.get``. Reads the in-memory name list only (see
-    ``app.shared.material_names``), so it adds no query to the route.
+    Placed under ``@router.get``. Reads the in-memory lists only (see
+    ``app.shared.material_names`` and ``app.shared.material_facts``), so it
+    adds no query to the route.
     ``row_of`` picks the object carrying ``material`` when a response row
     nests it (a confirmation and its exception).
     """
@@ -147,7 +150,9 @@ def with_material_names(
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             result = route(*args, **kwargs)
             rows = result if isinstance(result, list) else [result]
-            attach_material_names([row_of(r) for r in rows] if row_of else rows)
+            targets = [row_of(r) for r in rows] if row_of else rows
+            attach_material_names(targets)
+            attach_material_facts(targets)
             return result
 
         return wrapper

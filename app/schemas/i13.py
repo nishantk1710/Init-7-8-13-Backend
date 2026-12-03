@@ -126,6 +126,8 @@ class ReservationLedgerEntryResponse(BaseModel):
 
     """MAKT / ZMM065 name, where either has one -- see app.shared.material_names."""
     plant: str
+    #: MARC-DISMM (MRP type) for the material and plant -- see app.shared.material_facts.
+    mrp_type: str | None = None
     reservation_quantity: Decimal
     requirement_date: date | None
 
@@ -170,6 +172,9 @@ class ReservationLedgerEntryResponse(BaseModel):
     #: The name in the assistant's Requester box, for a reservation linked to a
     #: session. None for a reservation raised directly in SAP (Non-AI).
     requester_name: str | None = None
+    #: RKPF-USNAM: the SAP user who created the reservation -- the requester the
+    #: Ledger shows for a Non-AI one. None until SAP's extract carries it.
+    created_by: str | None = None
     #: RESB.SGTXT as loaded (or as the UAT overlay says).
     sgtxt: str | None = None
     #: A reservation that exists only in the UAT overlay (simulated).
@@ -207,6 +212,8 @@ class UtilisationLedgerEntryResponse(BaseModel):
     material_description: str | None = None
     """MAKT / ZMM065 name, where either has one -- see app.shared.material_names."""
     plant: str
+    #: MARC-DISMM (MRP type) for the material and plant -- see app.shared.material_facts.
+    mrp_type: str | None = None
 
     reservation_number: str | None
     reservation_item: str | None
@@ -294,6 +301,10 @@ class WatchMetricResponse(BaseModel):
 
     """MAKT / ZMM065 name, where either has one -- see app.shared.material_names."""
     plant: str
+    #: MARA-MEINS: the base unit stock on hand is counted in.
+    unit: str | None = None
+    #: MARC-DISMM (MRP type) for the material and plant -- see app.shared.material_facts.
+    mrp_type: str | None = None
     material_scope: MaterialScope
 
     stock_on_hand: Decimal | None
@@ -541,6 +552,8 @@ class GrniEntryResponse(BaseModel):
     material_description: str | None = None
     """MAKT / ZMM065 name, where either has one -- see app.shared.material_names."""
     plant: str
+    #: MARC-DISMM (MRP type) for the material and plant -- see app.shared.material_facts.
+    mrp_type: str | None = None
     material_scope: str
     pr_number: str | None
     pr_item: str | None = None
@@ -588,6 +601,10 @@ class UsagePatternResponse(BaseModel):
 
     """MAKT / ZMM065 name, where either has one -- see app.shared.material_names."""
     plant: str
+    #: MARA-MEINS: the base unit stock on hand is counted in.
+    unit: str | None = None
+    #: MARC-DISMM (MRP type) for the material and plant -- see app.shared.material_facts.
+    mrp_type: str | None = None
     material_scope: str
     aging_band: str | None
     stock_on_hand: Decimal | None
@@ -757,6 +774,8 @@ class PlanVsIssuedRowResponse(BaseModel):
     material: str
     material_description: str | None = None
     plant: str
+    #: MARC-DISMM (MRP type) for the material and plant -- see app.shared.material_facts.
+    mrp_type: str | None = None
     reservations: list[str]
     session_id: str | None
     plan_id: str | None
