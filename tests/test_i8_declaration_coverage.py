@@ -168,11 +168,29 @@ class TestRequisitionDetails:
     def test_fills_each_line_from_its_pr_and_leaves_the_rest_unknown(self) -> None:
         line = repair_line(1, pr_number="2000029101", pr_item="10")
         other = repair_line(2, pr_number="2000029999", pr_item="10")
-        eban = {("2000029101", "10"): {"badat": date(2026, 8, 1), "afnam": "10305"}}
+        eban = {
+            ("2000029101", "10"): {
+                "badat": date(2026, 8, 1), "afnam": "10305", "ernam": "6000069",
+                "bsart": "ZMNP",
+            }
+        }
 
         filled, untouched = with_requisition_details([line, other], eban)
 
         assert (filled.pr_requested_on, filled.pr_department) == (date(2026, 8, 1), "10305")
+        # ERNAM too since 2-Dec-2026: who keyed the PR in, beside the
+        # department it was raised for.
+        assert filled.pr_created_by == "6000069"
         assert untouched == other
         assert (untouched.pr_requested_on, untouched.pr_department) == (None, None)
-        assert replace(filled, pr_requested_on=None, pr_department=None) == line
+        assert untouched.pr_created_by is None
+        assert (
+            replace(
+                filled,
+                pr_requested_on=None,
+                pr_department=None,
+                pr_created_by=None,
+                pr_doc_type=None,
+            )
+            == line
+        )

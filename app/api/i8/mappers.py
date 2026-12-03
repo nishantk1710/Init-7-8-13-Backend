@@ -22,6 +22,8 @@ from app.api.i8.schemas import (
     DeclarationMeta,
     DepartmentOption,
     LifecycleStage,
+    MaterialHistoryItem,
+    RegisterSignal,
     MaterialReference,
     PlantReference,
     RegisterFacets,
@@ -50,7 +52,16 @@ from app.initiatives.i8.coding_candidates import (
 from app.initiatives.i8.config import I8Settings
 from app.initiatives.i8.declarations import DeclarationRow
 from app.initiatives.i8.models import RepairAttestation
-from app.initiatives.i8.register import RegisterStats, RepairLine, is_placeholder_price, repair_cost
+from app.initiatives.i8.register import (
+    CLOSED,
+    NEW_PURCHASE,
+    OPEN,
+    REPAIR,
+    RegisterStats,
+    RepairLine,
+    is_placeholder_price,
+    repair_cost,
+)
 from app.initiatives.i8.requisitions import NOT_ORDERED, PR_RAISED, RepairRequest
 from app.initiatives.i8.service import Snapshot
 from app.initiatives.i8.universe import UniverseRow, UniverseStats
@@ -117,6 +128,7 @@ def repair_chain(
     declaration_status: str = "Required",
     criticality: str | None = None,
     declaration: DeclarationRow | None = None,
+    flagged: bool = False,
     usable_stock=None,
     damaged_stock=None,
     stock_condition_known: bool | None = None,
@@ -156,6 +168,17 @@ def repair_chain(
         repair_po=SAPDocumentReference(
             type="PO", document_number=line.purchasing_document, line=line.item
         ),
+        line_status=line.line_status,
+        line_type=line.line_type,
+        sap_doc_type=getattr(line, "pr_doc_type", None),
+        flagged=flagged,
+        raised_by=getattr(line, "pr_created_by", None),
+        # RKPF is not in the feed, so these are null on every line today. They
+        # are here rather than absent so the day SAP sends the table is a
+        # backend change alone.
+        reserved_by=None,
+        reservation_date=getattr(line, "reservation_created_on", None),
+        reservation=line.reservation,
         vendor=line.vendor,
         vendor_name=line.vendor_name,
         repair_status=line.repair_status,
@@ -209,6 +232,7 @@ def request_chain(
     new_unit_lead_time_days: int | None = None,
     criticality: str | None = None,
     declaration: DeclarationRow | None = None,
+    flagged: bool = False,
     usable_stock=None,
     damaged_stock=None,
     stock_condition_known: bool | None = None,
@@ -240,6 +264,19 @@ def request_chain(
             type="PR", document_number=request.purchase_requisition, line=request.item
         ),
         repair_po=None,
+        # A PR with no PO has nothing SAP can have marked delivery-completed,
+        # and the requisition loader only serves ones whose reservation lines
+        # are still open -- so these rows are open by construction.
+        line_status=OPEN,
+        # A repair PR row. The requisition loader serves repairs only, whether
+        # it recognises them by reservation or by document type.
+        line_type=REPAIR,
+        sap_doc_type=getattr(request, "document_type", None),
+        flagged=flagged,
+        raised_by=getattr(request, "created_by", None),
+        reserved_by=None,
+        reservation_date=getattr(request, "reservation_created_on", None),
+        reservation=request.reservation,
         vendor=None,
         vendor_name=None,
         repair_status=PR_RAISED,
@@ -368,6 +405,43 @@ def _declared_stage(
     )
 
 
+def register_signals(found) -> list[RegisterSignal]:
+    """The signals, as the API sends them. The rules live in
+    :mod:`app.initiatives.i8.signals`; this only shapes them."""
+    return [
+        RegisterSignal(
+            code=signal.code,
+            headline=signal.headline,
+            detail=signal.detail,
+            evidence=list(signal.evidence),
+        )
+        for signal in found
+    ]
+
+
+def material_history(entries) -> list[MaterialHistoryItem]:
+    """The detail page's "every requisition for this material" panel.
+
+    A straight projection of what ``Snapshot.history_for_material`` assembled;
+    the merging, the de-duplication of a converted PR and the ordering all
+    happen there, once per build, rather than per request.
+    """
+    return [
+        MaterialHistoryItem(
+            raised_at=entry.raised_at,
+            line_type=entry.line_type,
+            status=entry.status,
+            plant=entry.plant,
+            purchase_requisition=entry.purchase_requisition,
+            requisition_item=entry.requisition_item,
+            purchase_order=entry.purchase_order,
+            order_item=entry.order_item,
+            value=entry.value,
+        )
+        for entry in entries
+    ]
+
+
 def timeline(
     line: RepairLine,
     today,
@@ -387,6 +461,16 @@ def timeline(
     There is no "received" stage since 19-Oct-2026: every line served here is
     open in SAP, and goods receipts are not read. The line leaves the register
     when SAP marks it "Delivery completed".
+
+    **A new purchase gets a shorter lifecycle** (1-Dec-2026). It has no vendor
+    leg to show: 541 is the goods issue of a faulty unit to a repairer, and a
+    new unit is never sent anywhere, so "Sent to vendor" and "At vendor" would
+    be permanently blank on every purchase row. The same reasoning retired
+    "Removed from machine" above -- a stage that cannot ever be filled is
+    worse than absent, because the reader cannot tell it apart from one whose
+    data is missing. The condition declaration goes for the same reason: it
+    assesses a repairable unit coming off a machine, and nothing comes off a
+    machine when a new one is bought.
 
     **The declaration stage is no longer a hook.** It read "W5.3 owns this.
     Hook only." until W5.3 landed; it now carries the real attestation where one covers this line,
@@ -409,20 +493,27 @@ def timeline(
                 days_since=days_between(getattr(line, "pr_requested_on", None), today),
             )
         )
+    purchase = getattr(line, "line_type", REPAIR) == NEW_PURCHASE
+    if not purchase:
+        stages.append(_declared_stage(attestation, today, link, reference))
     stages += [
-        _declared_stage(attestation, today, link, reference),
         LifecycleStage(
             stage="po_raised",
-            label="Repair PO raised",
+            label="Purchase order raised" if purchase else "Repair PO raised",
             occurred_at=line.raised_at,
             evidence=(
-                f"Repair PO {line.purchasing_document}/{line.item} "
+                f"{'Purchase order' if purchase else 'Repair PO'} "
+                f"{line.purchasing_document}/{line.item} "
                 f"(item category {line.item_category}"
                 + (f", document type {line.doc_type}" if line.doc_type else "")
                 + ")"
             ),
             days_since=days_between(line.raised_at, today),
         ),
+    ]
+    if purchase:
+        return stages
+    stages.append(
         LifecycleStage(
             stage="dispatched",
             label="Sent to vendor",
@@ -433,7 +524,27 @@ def timeline(
                 else "No goods issue to the vendor (movement 541) is linked to this line."
             ),
             days_since=days_between(line.dispatched_at, today),
-        ),
+        )
+    )
+    # "At vendor" is a statement in the present tense, and a line SAP has
+    # closed is not at the vendor -- the unit came back. Dropped on a closed
+    # line (2-Dec-2026) rather than shown with a clock that never stops:
+    # days_at_vendor is dispatch-to-today, which is right while the line is
+    # open and nonsense once it is not, so a line closed two years ago read
+    # "at the vendor, 700 days".
+    #
+    # Dropped rather than stopped because SAP gives us no closing date. ELIKZ
+    # is a flag. The goods receipt would date it, and that was considered and
+    # declined (2-Dec-2026): the 541 was posted on the same day as the 101 on
+    # 2,701 of 2,985 lines, so dispatch-to-receipt reads as ~0 days on
+    # historical lines and would be a worse answer than no answer.
+    #
+    # The same rule as the vendor leg on a new purchase above, and as
+    # "Removed from machine" before it: a stage that cannot be true is not
+    # drawn.
+    if line.line_status == CLOSED:
+        return stages
+    stages.append(
         LifecycleStage(
             stage="at_vendor",
             label="At vendor",
@@ -442,8 +553,8 @@ def timeline(
             occurred_at=line.dispatched_at,
             evidence=_at_vendor_evidence(line),
             days_since=line.days_at_vendor,
-        ),
-    ]
+        )
+    )
     return stages
 
 

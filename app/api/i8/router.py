@@ -23,6 +23,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.i8.mappers import (
+    material_history,
+    register_signals,
     attestation_item,
     coding_candidate_item,
     coding_candidate_meta,
@@ -77,7 +79,7 @@ from app.initiatives.i8.coding_candidates import (
 )
 from app.initiatives.i8.config import I8Settings, get_i8_settings
 from app.initiatives.i8.material_number import is_eighty_series, normalise
-from app.initiatives.i8.register import RepairLine
+from app.initiatives.i8.register import CLOSED, LINE_TYPES, OPEN, REPAIR, RepairLine
 from app.initiatives.i8.repairable_unit import assess as assess_repairable_unit
 from app.initiatives.i8.requisitions import NOT_ORDERED, PR_RAISED, RepairRequest
 from app.initiatives.i8.service import (
@@ -173,6 +175,33 @@ def optional_db_dependency() -> Iterator[Session | None]:
 OptionalDbDep = Annotated[Session | None, Depends(optional_db_dependency)]
 
 
+#: What the register can be sorted by. One entry today; the shape is here so
+#: adding a second is a line rather than a design.
+SORTABLE_FIELDS: frozenset[str] = frozenset({"daysOpen"})
+
+
+def _sorted_rows(
+    rows: tuple[RepairLine | RepairRequest, ...], field: str, *, descending: bool
+) -> tuple[RepairLine | RepairRequest, ...]:
+    """The rows in the order asked for, PO rows and PR rows together.
+
+    **A row with no value sorts last whichever way the arrow points.** Ascending
+    it would otherwise lead, descending it would lead the other way, and either
+    way a reader looking for the oldest line gets a screen of blanks. "Unknown"
+    is not a small number and it is not a large one.
+
+    The key ends with the row's own identity so the order is total: rows that
+    share a day keep a fixed sequence, and a page boundary falls in the same
+    place on every request. Without it two rows with equal days could swap
+    between pages and one would be served twice while another vanished.
+    """
+    def key(row: RepairLine | RepairRequest):
+        value = getattr(row, "days_open", None)
+        return (value is None, -value if (descending and value is not None) else value or 0, row.key)
+
+    return tuple(sorted(rows, key=key))
+
+
 def _paginate(
     items: Sequence[T], page: int, page_size: int
 ) -> tuple[list[T], int]:
@@ -209,6 +238,7 @@ def _chain(
     cfg: I8Settings,
     lookup: dict[tuple[str, str | None], UniverseRow],
     view: AttestationView | None = None,
+    flagged: frozenset[tuple[str, str | None]] = frozenset(),
 ) -> RepairChain:
     """A register row enriched with its material's stock position.
 
@@ -226,6 +256,7 @@ def _chain(
         new_unit_lead_time_days=row.planned_delivery_days if row else None,
         criticality=row.criticality if row else None,
         declaration=view.declaration_by_line.get(line.key) if view else None,
+        flagged=(line.material_id, line.plant) in flagged,
         **stock_split(row, cfg),
     )
 
@@ -235,6 +266,7 @@ def _request_chain(
     cfg: I8Settings,
     lookup: dict[tuple[str, str | None], UniverseRow],
     view: AttestationView | None = None,
+    flagged: frozenset[tuple[str, str | None]] = frozenset(),
 ) -> RepairChain:
     """A repair PR's register row, with its material's stock position from the
     universe -- the same lookups a PO row gets in :func:`_chain` -- and its
@@ -248,6 +280,7 @@ def _request_chain(
         new_unit_lead_time_days=row.planned_delivery_days if row else None,
         criticality=row.criticality if row else None,
         declaration=_request_declaration(request, view) if view else None,
+        flagged=(request.material_id, request.plant) in flagged,
         **stock_split(row, cfg),
     )
 
@@ -451,6 +484,14 @@ def get_register(
     ),
     material: str | None = Query(None),
     repair_status: str | None = Query(None, alias="status"),
+    line_type: str | None = Query(
+        None,
+        alias="lineType",
+        description=(
+            "REPAIR or NEW_PURCHASE. Only meaningful while the unified "
+            "register is on; with it off every line is a repair."
+        ),
+    ),
     overdue_only: bool = Query(False, alias="overdueOnly"),
     overdue_status: str | None = Query(
         None,
@@ -504,18 +545,36 @@ def get_register(
             "one before it is applied."
         ),
     ),
+    line_status: str = Query(
+        "open",
+        alias="lineStatus",
+        description=(
+            "open (the default), closed, or all. Open is SAP's 'Delivery "
+            "completed' flag. The default is what keeps every caller that "
+            "says nothing -- the Overview above all -- seeing the open-only "
+            "register it saw before closed lines were listed (23-Nov-2026)."
+        ),
+    ),
     q: str | None = Query(
         None,
         max_length=200,
         description="Material number or description, repair line, or the PO or PR number",
     ),
+    sort: str | None = Query(
+        None,
+        description=(
+            "daysOpen or -daysOpen (the minus is descending). Omitted keeps "
+            "the default order: PO rows, then PRs."
+        ),
+    ),
     page: int = Query(1, ge=1),
     page_size: int = Query(None, alias="pageSize", ge=1),
 ) -> RegisterResponse:
-    """Repair lines SAP still has open, one page at a time.
+    """Repair lines, one page at a time -- open only unless ``lineStatus`` says
+    otherwise.
 
-    Open is SAP's "Delivery completed" flag, since 19-Oct-2026: a line SAP has
-    closed, deleted or blocked is not listed, and ``meta`` counts each kind.
+    Open is SAP's "Delivery completed" flag, since 19-Oct-2026. A line SAP has
+    deleted or blocked is still never listed, and ``meta`` counts each kind.
 
     ``meta`` describes the register whatever the filters. ``facets`` are taken
     before every filter, so a screen showing one page can still offer every
@@ -529,16 +588,59 @@ def get_register(
     page_size = min(page_size or cfg.default_page_size, cfg.max_page_size)
     lookup = _stock_lookup(snapshot)
 
+    # The repair PO lines, and -- while I8_UNIFIED_REGISTER_ENABLED is on --
+    # the new-purchase ones beside them. This is the ONLY place the two halves
+    # meet. They are built and stored apart (Snapshot.purchase_lines) because
+    # `lines` feeds open_repair_index and through it the reservation
+    # assistant's "is a repair already open for this part"; joining them any
+    # earlier would let a new purchase answer that question.
+    # Which parts the signals have something to say about. Precomputed on the
+    # snapshot, so marking a row costs a set lookup rather than running the
+    # rules per row, and the view can be counted before it is applied.
+    flagged = snapshot.flagged_materials if cfg.unified_register_enabled else frozenset()
     lines = snapshot.lines
+    if cfg.unified_register_enabled and snapshot.purchase_lines:
+        lines = tuple(lines) + tuple(snapshot.purchase_lines)
     # The open repair PRs with no PO yet, served after every PO row while the
     # switch is on. Never read while it is off, so the register is then exactly
     # what it was before they existed. Every filter below narrows them by what
     # their row shows: no vendor, PR Raised, NOT_ORDERED, Required, days from
     # the PR date, no expected return date.
     requests = snapshot.repair_requests if cfg.repair_requests_enabled else ()
+
+    # Open/closed first, before the facets are taken: a dropdown offering a
+    # vendor that only appears on closed lines would come back empty on the
+    # open register. A repair PR with no PO has nothing SAP can have closed,
+    # so "closed" empties the PR rows rather than filtering them.
+    wanted_line_status = (line_status or "open").strip().lower()
+    if wanted_line_status not in {"open", "closed", "all"}:
+        raise HTTPException(
+            # A bare 422, as elsewhere here: Starlette renamed the constant.
+                status_code=422,
+            detail=f"lineStatus must be open, closed or all -- not {line_status!r}",
+        )
+    if wanted_line_status == "open":
+        lines = tuple(line for line in lines if line.line_status == OPEN)
+    elif wanted_line_status == "closed":
+        lines = tuple(line for line in lines if line.line_status == CLOSED)
+        requests = ()
+
     facets = register_facets(
         lines, cfg, lambda row: _criticality_of(row, lookup), requests=requests
     )
+
+    if line_type:
+        wanted_type = line_type.strip().upper()
+        if wanted_type not in LINE_TYPES:
+            raise HTTPException(
+                # A bare 422, as elsewhere here: Starlette renamed the constant.
+                status_code=422,
+                detail=f"lineType must be one of {', '.join(LINE_TYPES)} -- not {line_type!r}",
+            )
+        lines = tuple(line for line in lines if line.line_type == wanted_type)
+        # A repair PR with no PO is a repair, so asking for new purchases
+        # empties the PR rows rather than filtering them one by one.
+        requests = requests if wanted_type == REPAIR else ()
 
     if plant:
         lines = tuple(line for line in lines if line.plant == plant)
@@ -652,11 +754,17 @@ def get_register(
     # overdue or at the vendor, but it can be declared on.
     # "Undeclared" is Required only -- Historical is not waiting, and Flagged
     # has its declaration. The PO tests below see PO lines only.
+    # "Overdue" and "At vendor" ask where a repair has got to, so both are put
+    # to OPEN lines only (23-Nov-2026). A closed line keeps the promised date
+    # it was given and the stage it last reached, and on the closed register
+    # that made the quick views read "Overdue 5,019" and "At vendor 3,103" --
+    # of work that is finished. Same rule as RegisterStats.overdue_lines.
     view_tests = {
-        "overdue": lambda line: line.overdue_status == "OVERDUE",
+        "overdue": lambda line: line.line_status == OPEN and line.overdue_status == "OVERDUE",
         "undeclared": lambda line: _declaration_status_of(line, view) == "Required",
-        "atVendor": lambda line: line.repair_status == "At Vendor",
+        "atVendor": lambda line: line.line_status == OPEN and line.repair_status == "At Vendor",
         "notOrdered": lambda line: False,
+        "needsLook": lambda line: (line.material_id, line.plant) in flagged,
     }
     view_counts = RegisterViewCounts(
         all=len(lines) + len(requests),
@@ -665,6 +773,8 @@ def get_register(
         + sum(1 for r in requests if _request_declaration_status(r, view) == "Required"),
         at_vendor=sum(1 for line in lines if view_tests["atVendor"](line)),
         not_ordered=len(requests),
+        needs_look=sum(1 for line in lines if view_tests["needsLook"](line))
+        + sum(1 for r in requests if (r.material_id, r.plant) in flagged),
     )
     if quick_view:
         test = view_tests.get(quick_view)
@@ -675,6 +785,8 @@ def get_register(
                 detail=f"Unknown view {quick_view!r}; use one of {', '.join(view_tests)}.",
             )
         lines = tuple(line for line in lines if test(line))
+        if quick_view == "needsLook":
+            requests = tuple(r for r in requests if (r.material_id, r.plant) in flagged)
         if quick_view == "undeclared":
             requests = tuple(r for r in requests if _request_declaration_status(r, view) == "Required")
         elif quick_view != "notOrdered":
@@ -683,14 +795,31 @@ def get_register(
     # PO rows first, then the PRs in the snapshot's order (PR date, number,
     # item), so a page boundary falls the same way on every request.
     rows: tuple[RepairLine | RepairRequest, ...] = (*lines, *requests)
+
+    # Sorting happens HERE, over every matching row, never over the page. The
+    # register is paged on the server, so sorting the 25 rows a page already
+    # holds would order each page against itself and call it sorted.
+    if sort:
+        wanted = sort.strip()
+        descending = wanted.startswith("-")
+        field = wanted.lstrip("-")
+        if field not in SORTABLE_FIELDS:
+            raise HTTPException(
+                # A bare 422, as elsewhere here: Starlette renamed the constant.
+                status_code=422,
+                detail=f"sort must be one of {', '.join(sorted(SORTABLE_FIELDS))}, "
+                f"optionally with a leading '-' -- not {sort!r}",
+            )
+        rows = _sorted_rows(rows, field, descending=descending)
+
     page_rows, total = _paginate(rows, page, page_size)
     return RegisterResponse(
         items=_with_session_references(
             db,
             [
-                _request_chain(row, cfg, lookup, view=view)
+                _request_chain(row, cfg, lookup, view=view, flagged=flagged)
                 if isinstance(row, RepairRequest)
-                else _chain(row, cfg, lookup, view)
+                else _chain(row, cfg, lookup, view, flagged=flagged)
                 for row in page_rows
             ],
         ),
@@ -744,6 +873,12 @@ def get_repair_line(
                 getattr(view.coverage, "request_links", {}).get(request.key),
                 _reference_typed(snapshot, request.purchase_requisition, request.item),
             ),
+            material_history=material_history(
+                snapshot.history_for_material(request.material_id, plant=request.plant)
+            ),
+            signals=register_signals(
+                snapshot.signals_for_material(request.material_id, plant=request.plant)
+            ),
         )
 
     line = snapshot.line(document, item)
@@ -760,6 +895,12 @@ def get_repair_line(
             view.coverage.covered.get(line.key),
             getattr(view.coverage, "links", {}).get(line.key),
             _reference_typed(snapshot, line.pr_number, line.pr_item),
+        ),
+        material_history=material_history(
+            snapshot.history_for_material(line.material_id, plant=line.plant)
+        ),
+        signals=register_signals(
+            snapshot.signals_for_material(line.material_id, plant=line.plant)
         ),
     )
 

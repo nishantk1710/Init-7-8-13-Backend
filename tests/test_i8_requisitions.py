@@ -41,6 +41,7 @@ def resb(banfn="2000029113", bnfpo="10", **overrides) -> dict:
     row = dict(
         rsnum="1916164", rspos="1", matnr="8000003325", werks="1300", bwart="543",
         banfn=banfn, bnfpo=bnfpo, aufnr="940000004981", xloek=None, kzear=None,
+        crdat=date(2026, 9, 10),
     )
     row.update(overrides)
     return row
@@ -50,7 +51,8 @@ def eban(banfn="2000029113", bnfpo="10", **overrides) -> dict:
     row = dict(
         banfn=banfn, bnfpo=bnfpo, matnr="8000003325", werks="1300", txz01="BEARING ASSEMBLY",
         menge=Decimal("1.000"), meins="EA", badat=date(2026, 9, 15), lfdat=date(2026, 9, 20),
-        loekz=None, statu="N", bsart="ZMNP", afnam="10305", rsnum="1916164",
+        loekz=None, statu="N", bsart="ZMNP", afnam="10305", ernam="6000069",
+        rsnum="1916164",
     )
     row.update(overrides)
     return row
@@ -248,6 +250,8 @@ class TestTheRequest:
             requested_on=date(2026, 9, 15),
             need_date=date(2026, 9, 20),
             department="10305",
+            created_by="6000069",
+            reservation_created_on=date(2026, 9, 10),
             requisition_status="N",
             document_type="ZMNP",
             repair_order="940000004981",
@@ -449,3 +453,61 @@ def test_no_sap_value_is_compared_literally() -> None:
             if isinstance(n, ast.Constant) and isinstance(n.value, str)
         }
         assert not literals & {"543", "X", "L", "S", "AN", "3"}, literals
+
+
+class TestRecognisingARepairByItsDocumentType:
+    """The 30-Nov-2026 SAP ruling, behind I8_UNIFIED_REGISTER_ENABLED.
+
+    Off, a repair PR is one a repair order's 543 line names. On, it is one
+    whose document type says so. The reservation is still read either way --
+    it stops being the identity and stays the evidence that the repair order
+    still wants the unit.
+    """
+
+    def by_type(self, resb_rows, eban_rows, po_rows=(), headers=None):
+        return classify_repair_requests(
+            resb_rows, eban_rows, index_back_pointers(po_rows), headers or {}, CFG, TODAY,
+            by_document_type=True,
+        )
+
+    def test_both_rules_find_an_ordinary_repair(self) -> None:
+        """A ZMNP PR named by an open 543 line: the two rules are reading the
+        same fact, so neither may miss it."""
+        resb_rows, eban_rows = [resb()], [eban()]
+        by_reservation, _ = classify(resb_rows, eban_rows)
+        by_document, _ = self.by_type(resb_rows, eban_rows)
+        assert len(by_reservation) == 1
+        assert len(by_document) == 1
+        assert by_reservation[0].purchase_requisition == by_document[0].purchase_requisition
+
+    def test_a_repair_with_no_reservation_is_found_only_by_document_type(self) -> None:
+        """3 of 6,343 repair PRs on the 24-Nov-2026 export name no reservation.
+        Under the old rule they could not be seen at all."""
+        eban_rows = [eban(rsnum=None)]
+        assert classify([], eban_rows)[0] == ()
+        found, _ = self.by_type([], eban_rows)
+        assert len(found) == 1
+
+    def test_a_new_buy_pr_is_not_a_repair_however_it_is_reached(self) -> None:
+        """The case the document type settles and the reservation cannot: a PR
+        a 543 line names but whose type says it buys a new unit."""
+        resb_rows, eban_rows = [resb()], [eban(bsart="NB")]
+        assert len(classify(resb_rows, eban_rows)[0]) == 1  # the old rule takes it
+        assert self.by_type(resb_rows, eban_rows)[0] == ()  # the document type does not
+
+    def test_a_deleted_repair_pr_is_still_excluded(self) -> None:
+        found, stats = self.by_type([resb()], [eban(loekz="X")])
+        assert found == ()
+        assert stats.requisitions_excluded_deleted == 1
+
+    def test_a_repair_already_ordered_is_still_excluded(self) -> None:
+        found, stats = self.by_type([resb()], [eban()], po_rows=[ekpo()])
+        assert found == ()
+        assert stats.requisitions_excluded_live_po == 1
+
+    def test_a_closed_reservation_still_excludes_it(self) -> None:
+        """The liveness test survives: a repair order that no longer wants the
+        unit still takes its PR off the list."""
+        found, stats = self.by_type([resb(kzear="X")], [eban()])
+        assert found == ()
+        assert stats.requisitions_excluded_reservation_closed == 1

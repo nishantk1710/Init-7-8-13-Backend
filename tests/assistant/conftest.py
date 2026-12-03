@@ -60,6 +60,8 @@ def repair_line(**overrides) -> RepairLine:
         item_category="3",
         pr_number=None,
         pr_item=None,
+        line_status="OPEN",
+        reservation=None,
         requisitioner="MILLERJ",
         doc_type="ZREP",
         corroborated_by_doc_type=True,

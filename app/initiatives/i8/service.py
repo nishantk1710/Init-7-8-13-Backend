@@ -42,6 +42,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
+from decimal import Decimal
 
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -62,8 +63,16 @@ from app.initiatives.i8.coding_candidates import (
 from app.initiatives.i8.coding_store import verdict_stamp as read_verdict_stamp
 from app.initiatives.i8.config import I8Settings, get_i8_settings
 from app.initiatives.i8.declarations import DeclarationRow, build_queue
-from app.initiatives.i8.new_item_price import MissingPrice
+from app.initiatives.i8.new_item_price import MissingPrice, fetch_new_item_prices
 from app.initiatives.i8.register import (
+    CLOSED,
+    combine_register_stats,
+    NEW_PURCHASE,
+    OPEN,
+    ORDERED_OPEN,
+    ORDERED_RECEIVED,
+    PR_RAISED,
+    REPAIR,
     RegisterStats,
     RepairLine,
     fetch_candidate_lines,
@@ -73,7 +82,13 @@ from app.initiatives.i8.register import (
     timed_step,
 )
 from app.initiatives.i8.repair_references import load_repair_references
-from app.initiatives.i8.requisitions import RepairRequest, fetch_repair_order_lines, load_repair_requests
+from app.initiatives.i8.signals import Signal, signals_for
+from app.initiatives.i8.requisitions import (
+    RepairRequest,
+    fetch_repair_order_lines,
+    index_reservations,
+    load_repair_requests,
+)
 from app.initiatives.i8.session_jobs import SessionJob, load_session_jobs
 from app.initiatives.i8.staged import staged_sources
 from app.initiatives.i8.universe import UniverseRow, UniverseStats, load_universe
@@ -268,6 +283,50 @@ def activity_coverage(db: Session, *, reference_date: date) -> date | None:
 
 
 @dataclass(frozen=True)
+class MaterialPrice:
+    """What one material costs new at one plant, for the signals.
+
+    Only a real price is carried. MBEW holds R1.00 as a placeholder on parts
+    nobody has priced, and the rule that compares a repair against a new price
+    would flag every repair ever ordered if a placeholder reached it -- so
+    ``new_item_price`` decides what counts and anything it will not price is
+    simply absent here.
+    """
+
+    material_id: str
+    plant: str
+    price: Decimal
+
+
+@dataclass(frozen=True)
+class MaterialHistoryEntry:
+    """One thing that was asked for, for one material: a repair or a purchase.
+
+    The detail page's "every requisition for this material" panel. It is the
+    one view that answers the question the register exists to raise -- has this
+    part been repaired over and over, or bought new over and over, and which
+    was happening when -- and it is assembled from what the snapshot already
+    holds rather than read again.
+    """
+
+    material_id: str
+    raised_at: date | None
+    line_type: str
+    status: str
+    due_date: date | None
+    """The PO line's promised date, where there is one. The signals need it to
+    say whether a repair still out is merely slow or genuinely late."""
+    plant: str | None
+    purchase_requisition: str | None
+    requisition_item: str | None
+    purchase_order: str | None
+    order_item: str | None
+    value: Decimal | None
+    """The PO line's net price where there is a PO line. None on a requisition
+    nobody has priced yet -- never zero, which would read as free."""
+
+
+@dataclass(frozen=True)
 class Snapshot:
     """Everything I08 serves, as of one reference date."""
 
@@ -306,6 +365,18 @@ class Snapshot:
     """The newest activity in the data (:func:`activity_coverage`). None when
     no activity view could be read."""
 
+    new_item_prices: tuple[MaterialPrice, ...] = ()
+    """New-item prices for the register's parts, when the unified register is
+    on; empty otherwise. Read once per build through the same staged path the
+    coding screen uses -- an unstaged MBEW lookup took 698-966s there."""
+
+    purchase_lines: tuple[RepairLine, ...] = ()
+    """The new-purchase PO lines, when I8_UNIFIED_REGISTER_ENABLED is on; empty
+    otherwise. Held apart from ``lines`` on purpose: ``lines`` feeds
+    ``open_repair_index``, and through it the reservation assistant's answer to
+    "is a repair already open for this part". A new purchase must never be able
+    to answer that, so the two never merge outside the register's own response."""
+
     repair_requests: tuple[RepairRequest, ...] = ()
     """Open repair PRs with no PO yet (requisitions.py), ordered by PR date.
     Kept apart from ``lines`` on purpose: every reader of ``lines`` -- the
@@ -343,13 +414,184 @@ class Snapshot:
     def lines_for_material(self, material_id: str) -> tuple[RepairLine, ...]:
         return tuple(line for line in self.lines if line.material_id == material_id)
 
+    def history_for_material(
+        self, material_id: str, *, plant: str | None = None
+    ) -> tuple[MaterialHistoryEntry, ...]:
+        """Everything asked for on one material, newest first.
+
+        Merged from what the build already produced -- repair PO lines, new
+        purchase PO lines, repair PRs with no PO, and the new-buy PRs in
+        ``acquisitions`` -- so no query is run for it.
+
+        **The trap this handles:** a new-buy PR that became a PO is in BOTH
+        ``acquisitions`` (as the requisition) and ``purchase_lines`` (as the
+        order). Listing both would show one purchase twice, and would make a
+        part look bought more often than it was -- which is exactly the number
+        a reader of this panel is counting. The order wins: it knows the
+        vendor, the price and whether it has been received.
+
+        Direct PO lines in ``acquisitions`` are left out, as they are left out
+        of the register itself (ruled 1-Dec-2026): ~102 across the whole
+        80-series, all but a handful before 2019.
+        """
+        entries = [
+            entry
+            for entry in self._history_index.get(material_id, ())
+            if plant is None or entry.plant == plant
+        ]
+        return tuple(entries)
+
+    def signals_for_material(
+        self, material_id: str, *, plant: str | None = None
+    ) -> tuple[Signal, ...]:
+        """What the register noticed about this part at this plant.
+
+        Read off the indexed history, so this costs a dict lookup and a pass
+        over one material's entries. ``reference_date`` is the snapshot's own,
+        never today's: a signal that says "287 days late" must mean 287 days
+        late as at the data, or it drifts every time the page is opened.
+        """
+        return signals_for(
+            self.history_for_material(material_id, plant=plant),
+            today=self.reference_date,
+            new_price=self._price_index.get((material_id, plant)),
+        )
+
+    @property
+    def _price_index(self) -> dict[tuple[str, str | None], Decimal]:
+        cached = self.__dict__.get("_prices")
+        if cached is None:
+            cached = {(p.material_id, p.plant): p.price for p in self.new_item_prices}
+            object.__setattr__(self, "_prices", cached)
+        return cached
+
+    @property
+    def flagged_materials(self) -> frozenset[tuple[str, str | None]]:
+        """(material, plant) pairs the signals have something to say about.
+
+        Precomputed so the register's list can mark a row without running the
+        rules per row, and so a "needs a look" view can count before filtering.
+        One pass over the history index, which is itself built once.
+
+        Materials, not lines: both rules are questions about a part at a plant
+        -- how many of its requests are waiting, and whether a repair of it is
+        late -- so every row of that part carries the same answer.
+        """
+        cached = self.__dict__.get("_flagged")
+        if cached is not None:
+            return cached
+
+        pairs: set[tuple[str, str | None]] = set()
+        for material_id, entries in self._history_index.items():
+            for plant in {entry.plant for entry in entries}:
+                if self.signals_for_material(material_id, plant=plant):
+                    pairs.add((material_id, plant))
+        flagged = frozenset(pairs)
+        object.__setattr__(self, "_flagged", flagged)
+        return flagged
+
+    @property
+    def _history_index(self) -> dict[str, tuple[MaterialHistoryEntry, ...]]:
+        """Every material's history, built once per snapshot.
+
+        The signals ask for one material's history about 1,500 times per build.
+        Rescanning both halves of the register each time is quadratic in the
+        number of lines, which at 7,889 is the difference between a build that
+        notices and one that does not.
+        """
+        cached = self.__dict__.get("_history_by_material")
+        if cached is not None:
+            return cached
+
+        entries: list[MaterialHistoryEntry] = []
+        ordered_from: set[tuple[str, str]] = set()
+
+        for line in tuple(self.lines) + tuple(self.purchase_lines):
+            if line.pr_number and line.pr_item:
+                ordered_from.add((line.pr_number, line.pr_item))
+            entries.append(
+                MaterialHistoryEntry(
+                    material_id=line.material_id,
+                    raised_at=getattr(line, "pr_requested_on", None) or line.raised_at,
+                    line_type=line.line_type,
+                    status=ORDERED_RECEIVED if line.line_status == CLOSED else ORDERED_OPEN,
+                    due_date=line.due_date,
+                    plant=line.plant,
+                    purchase_requisition=line.pr_number,
+                    requisition_item=line.pr_item,
+                    purchase_order=line.purchasing_document,
+                    order_item=line.item,
+                    value=line.net_price,
+                )
+            )
+
+        for request in self.repair_requests:
+            entries.append(
+                MaterialHistoryEntry(
+                    material_id=request.material_id,
+                    raised_at=request.requested_on,
+                    line_type=REPAIR,
+                    status=PR_RAISED,
+                    due_date=request.need_date,
+                    plant=request.plant,
+                    purchase_requisition=request.purchase_requisition,
+                    requisition_item=request.item,
+                    purchase_order=None,
+                    order_item=None,
+                    value=None,
+                )
+            )
+
+        for purchase in self.acquisitions:
+            if purchase.document_type != "PR":
+                continue
+            if (purchase.purchasing_document, purchase.item) in ordered_from:
+                continue
+            entries.append(
+                MaterialHistoryEntry(
+                    material_id=purchase.material_id,
+                    raised_at=purchase.raised_at,
+                    line_type=NEW_PURCHASE,
+                    status=PR_RAISED,
+                    due_date=None,
+                    plant=purchase.plant,
+                    purchase_requisition=purchase.purchasing_document,
+                    requisition_item=purchase.item,
+                    purchase_order=None,
+                    order_item=None,
+                    value=None,
+                )
+            )
+
+        # Newest first, and a stable order among entries raised the same day --
+        # several items of one PR routinely share a date.
+        entries.sort(
+            key=lambda e: (
+                e.raised_at or date.min,
+                e.purchase_requisition or "",
+                e.requisition_item or "",
+            ),
+            reverse=True,
+        )
+        grouped: dict[str, list[MaterialHistoryEntry]] = {}
+        for entry in entries:
+            grouped.setdefault(entry.material_id, []).append(entry)
+        index = {key: tuple(value) for key, value in grouped.items()}
+        object.__setattr__(self, "_history_by_material", index)
+        return index
+
     @property
     def _lines_by_key(self) -> dict[tuple[str, str], RepairLine]:
         # Built lazily and memoised on the instance. The dataclass is frozen,
         # so object.__setattr__ is how a cached attribute gets there.
         cached = self.__dict__.get("_key_index")
         if cached is None:
-            cached = {line.key: line for line in self.lines}
+            # Both halves: a new-purchase row is a row somebody can click, and
+            # indexing only `lines` made its detail page 404. This index is a
+            # lookup by (EBELN, EBELP), not a population anything counts, so
+            # joining them here carries none of the risk that keeps them apart
+            # in `lines` itself.
+            cached = {line.key: line for line in tuple(self.lines) + tuple(self.purchase_lines)}
             object.__setattr__(self, "_key_index", cached)
         return cached
 
@@ -398,6 +640,28 @@ def build_snapshot(
             lines, register_stats = load_repair_lines(
                 db, cfg, today=reference_date, candidates=candidates, sources=sources
             )
+            # The other half of the unified register (1-Dec-2026): the same
+            # pipeline over the same pull, gated on the standard item category
+            # instead of the repair one. Kept in its own list -- see
+            # Snapshot.purchase_lines for why it must not join `lines`.
+            purchase_lines: list[RepairLine] = []
+            purchase_stats = RegisterStats()
+            if cfg.unified_register_enabled:
+                purchase_lines, purchase_stats = load_repair_lines(
+                    db, cfg, today=reference_date, candidates=candidates,
+                    sources=sources, line_type=NEW_PURCHASE,
+                )
+            # Said out loud, every build, because "the switch is on but the
+            # register looks the same" has three causes that look identical
+            # from the screen -- the setting not reaching the process, a stored
+            # snapshot being served instead of a fresh one, and the build
+            # genuinely finding nothing. This line tells them apart.
+            logger.info(
+                "I08 unified register: %s -- %d repair lines, %d new-purchase lines",
+                "ON" if cfg.unified_register_enabled else "OFF",
+                len(lines),
+                len(purchase_lines),
+            )
             # The repair orders' lines, read once: they name the open repair
             # PRs, and they tell a repair PR from a new-buy one.
             reservation_lines = fetch_repair_order_lines(db, cfg, sources=sources)
@@ -414,10 +678,53 @@ def build_snapshot(
                 candidates=candidates,
                 sources=sources,
                 reservation_lines=reservation_lines,
-                also_read=(line.pr_number for line in lines if line.pr_number),
+                # Both halves' PRs, from one EBAN read. Before 2-Dec-2026 only
+                # the repair half was named here, so every new-purchase row
+                # came back with no requisitioner and no PR date at all.
+                also_read=(
+                    line.pr_number
+                    for line in tuple(lines) + tuple(purchase_lines)
+                    if line.pr_number
+                ),
                 requisitions_out=requisitions,
+                by_document_type=cfg.unified_register_enabled,
             )
-            lines = with_requisition_details(lines, requisitions)
+            reservation_index = index_reservations(reservation_lines, cfg)
+            lines = with_requisition_details(lines, requisitions, reservation_index)
+            # The purchase half too (2-Dec-2026). It was left out when this
+            # half was added, and the fields default to None, so nothing broke
+            # -- the detail page simply said "Not recorded" for a requisitioner
+            # EBAN was holding all along. A new purchase names no reservation,
+            # which the index already answers with nothing.
+            purchase_lines = with_requisition_details(
+                purchase_lines, requisitions, reservation_index
+            )
+            # New-item prices, for the signal that compares a repair against
+            # replacing the part. Read through the coding screen's staged
+            # path, which is what made this lookup survivable.
+            new_item_prices: list[MaterialPrice] = []
+            if cfg.unified_register_enabled:
+                plants_by_material: dict[str, set[str]] = {}
+                for row in tuple(lines) + tuple(purchase_lines):
+                    if row.material_id and row.plant:
+                        plants_by_material.setdefault(row.material_id, set()).add(row.plant)
+                for request in repair_requests:
+                    if request.material_id and request.plant:
+                        plants_by_material.setdefault(request.material_id, set()).add(request.plant)
+                with timed_step("new-item prices (MBEW)"):
+                    priced = fetch_new_item_prices(
+                        db, plants_by_material, cfg, staged=bool(staged)
+                    )
+                new_item_prices = [
+                    MaterialPrice(material_id=material, plant=item.plant, price=item.price)
+                    for material, items in priced.items()
+                    for item in items
+                    # A price, not a reason there is none: `missing` carries
+                    # the R1.00 placeholder among others, and a placeholder
+                    # would make every repair look extravagant.
+                    if item.missing is None and item.price is not None
+                ]
+
             del requisitions
             # The new-buy PRs, and the direct PO lines in the same pull.
             acquisitions = load_new_acquisitions(
@@ -428,6 +735,10 @@ def build_snapshot(
             del reservation_lines
             # The job each assistant session was for: its own reservation line.
             session_jobs = load_session_jobs(db, cfg, sources=sources)
+            if cfg.unified_register_enabled:
+                register_stats = combine_register_stats(
+                    register_stats, purchase_stats, lines=tuple(lines) + tuple(purchase_lines)
+                )
             register_stats = replace(
                 register_stats,
                 open_repair_requests=request_stats.open_repair_requests,
@@ -443,9 +754,11 @@ def build_snapshot(
 
     elapsed = time.monotonic() - started
     logger.info(
-        "I08 snapshot built in %.2fs: %d open repair lines, %d open repair PRs, %d universe rows",
+        "I08 snapshot built in %.2fs: %d repair lines (%d open), %d open repair PRs, "
+        "%d universe rows",
         elapsed,
         len(lines),
+        sum(1 for line in lines if line.line_status == OPEN),
         len(repair_requests),
         len(universe),
     )
@@ -454,6 +767,8 @@ def build_snapshot(
         built_at=datetime.now(timezone.utc),
         build_seconds=round(elapsed, 2),
         lines=tuple(lines),
+        purchase_lines=tuple(purchase_lines),
+        new_item_prices=tuple(new_item_prices),
         register_stats=register_stats,
         universe=tuple(universe),
         universe_stats=universe_stats,

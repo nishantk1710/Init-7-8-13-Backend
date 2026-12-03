@@ -138,11 +138,24 @@ class TestTheRegisterLeavesOutWhatCameBack:
         assert received_in_part.qty_under_repair == 1
         assert received_in_part.repair_status == AT_VENDOR
 
-    def test_a_line_sap_closed_is_counted_as_closed_not_received(self, monkeypatch) -> None:
+    def test_a_line_sap_closed_is_listed_as_closed_not_dropped_as_received(
+        self, monkeypatch
+    ) -> None:
+        """A closed line stays, received in full or not (23-Nov-2026).
+
+        Full receipt is how a repair ends, so the 4-Nov "back on the shelf"
+        rule -- which is about lines SAP has NOT closed -- would drop nearly
+        every closed line if it were applied to them, and listing closed lines
+        would achieve nothing.
+        """
         rows = [candidate("10", elikz="X")]
         moves = {("4500001696", "10"): movements(received="1")}
         monkeypatch.setattr(register, "_evidence", lambda *a, **k: ({}, moves, {}, {}, {}))
         lines, stats = load_repair_lines(None, CFG, today=TODAY, candidates=rows)
-        assert lines == []
+        assert [line.item for line in lines] == ["10"]
+        assert lines[0].line_status == "CLOSED"
         assert stats.excluded_delivery_completed_lines == 1
         assert stats.excluded_received_lines == 0
+        # The register holds it; the open-only figure does not count it.
+        assert stats.total_lines == 1
+        assert stats.open_lines == 0

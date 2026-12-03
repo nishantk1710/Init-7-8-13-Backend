@@ -48,6 +48,17 @@ select
     -- the middle fails with "cannot change name of view column". A new column
     -- goes here, at the bottom, or the views stop being replaceable in place
     -- and every deploy needs a drop first.
-    nullif(requisitioner, '')          as afnam
+    nullif(requisitioner, '')          as afnam,
+    -- PEINH, the price unit: NETPR is the price for THIS MANY units, not for
+    -- one (2-Dec-2026). Exposed so the register can divide and compare like
+    -- with like -- MBEW's side has always been divided (new_item_price
+    -- .unit_price), and the repair side had not been, so a PO priced per 10
+    -- read as ten times too dear against the new price.
+    --
+    -- It bites almost nothing today: 5,872 of 5,874 in-scope 80-series repair
+    -- PO lines carry PEINH=1. It is wired anyway, because the two lines that
+    -- do not are wrong now and the asymmetry is a trap for whoever prices
+    -- something per 100 later.
+    sap_num(price_unit)                as peinh
 from n_ekpo
 where in_scope_plant(plant);

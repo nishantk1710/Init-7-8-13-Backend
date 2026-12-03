@@ -189,6 +189,50 @@ class RepairChain(I8Model):
     repair_pr: SAPDocumentReference
     repair_po: SAPDocumentReference | None = None
 
+    line_status: str = "OPEN"
+    """OPEN or CLOSED -- SAP's "Delivery completed" flag. Defaults to OPEN so a
+    row built before closed lines were listed (23-Nov-2026) still validates."""
+
+    flagged: bool = False
+    """Whether the register noticed something about this part at this plant.
+    The detail page says what. False is the normal answer and means nothing is
+    wrong, not that nothing was checked."""
+
+    sap_doc_type: str | None = None
+    """EBAN.BSART, as SAP wrote it: ZMNP, NB, ZMPR. The value `lineType` was
+    decided from. Served for the export, which names SAP's own value rather
+    than the words on screen; the register does not show it."""
+
+    line_type: str = "REPAIR"
+    """REPAIR or NEW_PURCHASE -- whether this line sends a unit out for repair
+    or buys a new one. Defaults to REPAIR because every row was one until the
+    register was rebuilt on EBAN (1-Dec-2026), so a row stored by an older
+    build still validates, and a frontend that does not read it is unaffected."""
+
+    raised_by: str | None = None
+    """EBAN.ERNAM: the SAP user who keyed the requisition in. Not always a
+    person -- desk accounts (REP, GINCO, OAR) raise most new purchases.
+
+    Deliberately NOT called `requester`: that name is taken on this model and
+    means the department code (AFNAM), which is a different thing."""
+
+    reserved_by: str | None = None
+    """RKPF.USNAM: who raised the reservation, which on a repair is the person
+    who actually wanted the unit. Null on every line today -- SAP sends no
+    RKPF table (checked on prod, 2-Dec-2026) -- and null for ever on a new
+    purchase, which has no reservation. The screen shows it only where it
+    could exist, and says "Not recorded" there."""
+
+    reservation_date: date | None = None
+    """RKPF.RSDAT, the reservation's base date. Null today for the same
+    reason, and the empty slot the reservation stage has carried since
+    19-Nov-2026."""
+
+    reservation: str | None = None
+    """RESB.RSNUM of the repair order this line's PR came from. Null is normal,
+    not a gap: a new-buy PR names no reservation, and nor does a repair raised
+    outside the reservation flow."""
+
     vendor: str | None = None
     vendor_name: str | None = None
 
@@ -456,6 +500,10 @@ class RegisterViewCounts(I8Model):
     at_vendor: int
     not_ordered: int = 0
     """Repair PRs with no PO yet. 0 while ``I8_REPAIR_REQUESTS_ENABLED`` is off."""
+    needs_look: int = 0
+    """Rows whose part the register noticed something about (1-Dec-2026). 0
+    while the unified register is off: the signals read a history that is only
+    assembled then."""
 
 
 class RegisterResponse(I8Model):
@@ -481,9 +529,40 @@ class LifecycleStage(I8Model):
     days_since: int | None = None
 
 
+class MaterialHistoryItem(I8Model):
+    """One earlier repair or purchase of the same material."""
+
+    raised_at: date | None
+    line_type: str
+    status: str
+    plant: str | None = None
+    purchase_requisition: str | None = None
+    requisition_item: str | None = None
+    purchase_order: str | None = None
+    order_item: str | None = None
+    value: Decimal | None = None
+
+
+class RegisterSignal(I8Model):
+    """One thing the register noticed about this part, and what says so."""
+
+    code: str
+    headline: str
+    detail: str
+    evidence: list[str] = []
+
+
 class RepairDetail(I8Model):
     line: RepairChain
     timeline: list[LifecycleStage]
+    signals: list[RegisterSignal] = []
+    """What the register noticed about this part. Empty is the normal case and
+    means nothing is wrong, not that nothing was checked -- the screen says so
+    in those words."""
+    material_history: list[MaterialHistoryItem] = []
+    """Everything asked for on this material, newest first -- repairs and
+    purchases together. Empty from a backend that predates it, and empty where
+    the register holds nothing else for the part."""
 
 
 # --- Attestation and declarations (W5.3) ------------------------------------

@@ -43,6 +43,16 @@ select
     sap_num(requirement_quantity)                        as bdmng,
     nullif(base_unit_of_measure, '')                     as meins,
     sap_num(quantity_withdrawn)                          as enmng,
-    nullif(text, '')                                     as sgtxt
+    nullif(text, '')                                     as sgtxt,
+    -- When the reservation was created (2-Dec-2026). RESB.CRDAT, which SAP
+    -- started sending with the 24-Nov export; it is RKPF-RSDAT for a manual
+    -- reservation and the order's creation date for an order component, so it
+    -- is "created", not a base date, and the screen says so. This is what
+    -- fills the reservation stage's empty date slot, open since 19-Nov-2026 --
+    -- RKPF itself is not in the feed and is not coming.
+    --
+    -- APPENDED AT THE END, and it has to stay that way: `create or replace
+    -- view` can only add columns after the existing ones. See 21_v_ekpo.sql.
+    sap_date(created_on)                                 as crdat
 from n_resb
 where in_scope_plant(plant);

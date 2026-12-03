@@ -127,6 +127,22 @@ ZERO = Decimal(0)
 PO_ISSUED = "PO Issued"
 AT_VENDOR = "At Vendor"
 
+# RepairLine.line_status. Two values, not three: "Cancelled" was proposed on
+# 19-Oct-2026 but a deleted line is still never built, so there is nothing for
+# a third value to describe. Add it when deleted lines are listed, not before.
+OPEN = "OPEN"
+CLOSED = "CLOSED"
+
+#: What a register line IS, once the register holds new purchases as well as
+#: repairs (1-Dec-2026). Decided by the requisition's document type
+#: (:func:`is_repair_requisition`) at PR stage and by the PO item category
+#: (:func:`is_repair_line`) at PO stage -- two readings of the same fact, which
+#: the 24-Nov-2026 cross-tab measured agree on every in-scope 80-series line.
+REPAIR = "REPAIR"
+NEW_PURCHASE = "NEW_PURCHASE"
+
+LINE_TYPES: tuple[str, ...] = (REPAIR, NEW_PURCHASE)
+
 
 @dataclass(frozen=True)
 class RepairLine:
@@ -150,6 +166,19 @@ class RepairLine:
 
     pr_number: str | None
     pr_item: str | None
+
+    line_status: str
+    """``OPEN`` or ``CLOSED``, SAP's "Delivery completed" flag by another name
+    (:func:`is_delivery_completed`). Before 23-Nov-2026 a closed line was never
+    built, so this field reads as the answer to a question the register used to
+    settle by omission. Every open-only figure now depends on the API's
+    ``status`` filter defaulting to open rather than on the line not existing."""
+
+    reservation: str | None
+    """``RESB.RSNUM`` of the repair order whose 543 line raised this line's PR,
+    via :mod:`app.initiatives.i8.requisitions`. None on a line whose PR no
+    reservation names -- every new-buy PR (3 of 6,259 carry one, 26-Oct-2026)
+    and any repair raised outside the reservation flow."""
 
     requisitioner: str | None
     """EKPO.AFNAM -- who asked for it. A code, not a name: no person directory
@@ -223,6 +252,26 @@ class RepairLine:
     repair, the same code a PR row shows. The queue's requester. A code; the
     name is looked up where it is served."""
 
+    pr_doc_type: str | None = None
+    """EBAN.BSART of that PR: the document type the line's TYPE was decided
+    from (``is_repair_requisition``). ZMNP is a repair, anything else on an
+    80-series part is a new purchase.
+
+    Carried for the export, which names the SAP value rather than the words on
+    screen: a spreadsheet is read away from the register, often by somebody
+    checking it against SAP, and "Sent for repair" is not a value they can
+    search for in ME53N."""
+
+    pr_created_by: str | None = None
+    """EBAN.ERNAM of that PR: the SAP user who keyed it in. Filled on all
+    13,011 in-scope 80-series PRs (2-Dec-2026), but it is not always a person
+    -- 36 distinct values on repair PRs, 71 on new-buy, mixing numbered users
+    (6000069) with desk accounts (REP, GINCO, OAR).
+
+    NOT the requester on a repair. The person who wanted the unit raised the
+    RESERVATION, and who that was is RKPF.USNAM, which SAP does not send us
+    yet. This is who typed the requisition."""
+
     # --- the price's currency (29-Oct-2026) ------------------------------
     currency: str | None = None
     """EKKO.WAERS: the currency :attr:`net_price` is in, ``ZAR`` on every open
@@ -233,6 +282,23 @@ class RepairLine:
     received_qty: Decimal = Decimal(0)
     """MSEG 101 less 102, less 122 plus 123, on this PO line. Above zero only
     on a line received in part: one received in full is not built."""
+
+    # --- repair or new purchase (1-Dec-2026) ------------------------------
+    line_type: str = REPAIR
+    """``REPAIR`` or ``NEW_PURCHASE``. Defaults to REPAIR because for most of
+    this module's life every line was one: the register was built from repair
+    PO lines alone, and the default keeps every caller that predates the
+    unified register correct without naming it."""
+
+    # --- when the reservation was created (2-Dec-2026) --------------------
+    reservation_created_on: date | None = None
+    """``RESB.CRDAT`` of the reservation in :attr:`reservation`.
+
+    RKPF-RSDAT for a manual reservation, the maintenance order's creation date
+    for an order component -- so it is "created", not a base date, and the
+    screen says so. This fills the reservation stage's empty date slot, open
+    since 19-Nov-2026: RKPF itself is not in the feed and is not coming, and
+    SAP started sending RESB.CRDAT with the 24-Nov-2026 export."""
 
     @property
     def is_overdue(self) -> bool:
@@ -260,7 +326,7 @@ class RepairLine:
 _CANDIDATES_SQL = """
 select
     p.ebeln, p.ebelp, p.matnr, p.werks, p.pstyp, p.txz01,
-    p.menge, p.meins, p.netpr, p.elikz, p.banfn, p.bnfpo, p.erdat, p.loekz,
+    p.menge, p.meins, p.netpr, p.peinh, p.elikz, p.banfn, p.bnfpo, p.erdat, p.loekz,
     p.afnam
 from v_ekpo p
 where p.ebeln is not null
@@ -299,6 +365,50 @@ def fetch_candidate_lines(
     )
 
 
+# The requisition pull, for the register built on EBAN (1-Dec-2026). The LIKE
+# is the usual loose prefilter (material_number.series_like_patterns) and the
+# only narrowing done in SQL, exactly as in the EKPO pull above and in
+# acquisitions._REQUISITION_SQL: 80-series detection and the repair/new-purchase
+# split are Python predicates that a test can point at.
+#
+# v_eban already carries every column this needs -- bsart, statu, badat, lfdat,
+# ebeln/ebelp, rsnum and afnam were exposed on 27-Oct-2026 for the open repair
+# PRs -- so there is no view change behind this.
+_REQUISITION_CANDIDATES_SQL = """
+select
+    banfn, bnfpo, matnr, werks, txz01, menge, meins, badat, lfdat,
+    loekz, statu, bsart, ebeln, ebelp, rsnum, afnam, lifnr
+from v_eban
+where {matnr_like}
+"""
+
+
+def fetch_requisition_candidates(
+    db: Session,
+    cfg: I8Settings,
+    *,
+    sources: Sources | None = None,
+) -> list[Mapping]:
+    """Pull PR lines, unfiltered by document type or deletion. Deliberately.
+
+    The counterpart of :func:`fetch_candidate_lines` for the register built on
+    requisitions. What is NOT here is the same list as there: no predicate on
+    the document type, none on the deletion flag, none on 80-series beyond the
+    loose LIKE. Each of those is a named Python predicate so the rule lives in
+    one testable place and the counts reconcile.
+    """
+    matnr_like, params = like_any("matnr", "pattern", series_like_patterns(cfg))
+    with timed_step("register candidates (EBAN)"):
+        return list(
+            db.execute(
+                text(reading(_REQUISITION_CANDIDATES_SQL.format(matnr_like=matnr_like), sources)),
+                params,
+            )
+            .mappings()
+            .all()
+        )
+
+
 def is_repair_line(row: Mapping, cfg: I8Settings) -> bool:
     """Whether this PO line is a repair line. THE Pstyp ruling, in one place.
 
@@ -307,6 +417,81 @@ def is_repair_line(row: Mapping, cfg: I8Settings) -> bool:
     ``$filter`` at cutover, and a function is something a test can point at.
     """
     return row["pstyp"] == cfg.repair_item_category
+
+
+#: What a register line is doing, once the register holds requisitions and not
+#: only the repair PO lines SAP still has open (1-Dec-2026). Four values, and
+#: deliberately not five: "deleted in SAP" is not a state a line is shown in,
+#: it is a reason a line is left out (ruled 1-Dec-2026), and it is counted in
+#: RegisterStats like every other exclusion.
+PR_RAISED = "PR_RAISED"
+RFQ_RAISED = "RFQ_RAISED"
+ORDERED_OPEN = "ORDERED_OPEN"
+ORDERED_RECEIVED = "ORDERED_RECEIVED"
+
+REQUISITION_STATUSES: tuple[str, ...] = (PR_RAISED, RFQ_RAISED, ORDERED_OPEN, ORDERED_RECEIVED)
+
+
+def requisition_status(row: Mapping, po_line: Mapping | None, cfg: I8Settings) -> str:
+    """Where a requisition line has got to: one of :data:`REQUISITION_STATUSES`.
+
+    ``po_line`` is the ``v_ekpo`` row the requisition became, or None when it
+    has not become one. A requisition that names a PO SAP no longer holds is
+    treated as not ordered -- the register describes what SAP has now, not what
+    it once had.
+
+    **"Ordered -- received" is SAP's "Delivery completed" flag and nothing
+    else**, exactly as :func:`is_delivery_completed` has decided open since
+    19-Oct-2026. Goods receipts are not read here either: the register said
+    ~732 lines were open where SAP counted ~106 the last time it decided from
+    receipts. The word on screen changes from "open" to "received" but the rule
+    underneath is the one that passed UAT.
+    """
+    if po_line is None:
+        return RFQ_RAISED if row["statu"] == cfg.requisition_rfq_status else PR_RAISED
+    return ORDERED_RECEIVED if is_delivery_completed(po_line, cfg) else ORDERED_OPEN
+
+
+def is_repair_requisition(row: Mapping, cfg: I8Settings) -> bool:
+    """Whether this PR line asks for a repair. THE Bsart ruling, in one place.
+
+    SAP team, 30-Nov-2026: on an 80-series material the requisition's document
+    type decides -- ZMNP means "send this unit out for repair", and every other
+    type means "buy a new one". RESB cannot identify a repairable and direct
+    POs are not created, so this is the whole rule at requisition stage.
+
+    The companion to :func:`is_repair_line`, one stage earlier. Item category
+    gates a PO line; this gates the requisition that line was raised from, and
+    unlike item category it still answers for a requisition that has no PO at
+    all. ``EBAN.PSTYP`` is empty on every in-scope 80-series PR row and is not
+    in SAP's projection, so nothing else at this stage could answer.
+
+    **It does not stand alone: the caller must have narrowed to 80-series
+    first.** ZMNP is a maintenance requisition type and covers service lines
+    too. Those carry no material number, so the 80-series filter removes them
+    -- but a caller that forgets it will count them. Measured on the
+    24-Nov-2026 production export, with the filter applied: ZMNP and item
+    category 3 select exactly the same 5,852 PO lines, zero crossovers in
+    either direction.
+    """
+    return row["bsart"] == cfg.repair_pr_doc_type
+
+
+def is_new_purchase_po_line(row: Mapping, cfg: I8Settings) -> bool:
+    """Whether this PO line buys a new unit. The mirror of :func:`is_repair_line`.
+
+    **It tests the material as well as the item category, and that is not
+    symmetry for its own sake.** Item category 3 occurs only on 80-series parts
+    -- measured across 62,000+ other lines, which is what made it a safe gate
+    on its own. Item category 0 is the ordinary standard purchase line and
+    occurs on everything SAP buys, so without the series test this gate would
+    pull the whole purchasing history into the register.
+
+    The same predicate as ``acquisitions.is_new_purchase_line`` minus the
+    deletion test, which the register's pipeline applies separately so that a
+    deleted line is counted as deleted rather than silently skipped here.
+    """
+    return row["pstyp"] == cfg.new_purchase_item_category and is_eighty_series(row["matnr"], cfg)
 
 
 def is_deleted_line(row: Mapping, cfg: I8Settings) -> bool:
@@ -347,6 +532,32 @@ def is_rfq_line(header: Mapping | None, cfg: I8Settings) -> bool:
     with no header is not called an RFQ -- see the module docstring.
     """
     return header is not None and header["bsart"] == cfg.rfq_doc_type
+
+
+def unit_net_price(row: Mapping) -> Decimal | None:
+    """EKPO.NETPR for ONE unit: the net price divided by its price unit.
+
+    SAP quotes a PO line's price per ``PEINH`` units, not per one. MBEW's side
+    of every comparison has always been divided (``new_item_price.unit_price``)
+    and this side had not been, so a line priced per 10 read as ten times too
+    dear against the new price.
+
+    PEINH is 1 on 5,872 of 5,874 in-scope 80-series repair PO lines
+    (2-Dec-2026), so this changes almost nothing today. The two it does change
+    were wrong, and the asymmetry was a trap for whoever prices something per
+    100 later.
+
+    A missing or non-positive price unit means the row cannot say what the
+    price is FOR, so the price is not reported rather than guessed at 1 --
+    the same rule :func:`new_item_price.unit_price` applies to MBEW.
+    """
+    price = row["netpr"]
+    if price is None:
+        return None
+    per = row.get("peinh")
+    if per is None or per <= 0:
+        return None
+    return price / per
 
 
 def is_placeholder_price(net_price: Decimal | None, cfg: I8Settings) -> bool:
@@ -634,6 +845,7 @@ def _build_line(
     lead_time: int | None,
     today: date,
     cfg: I8Settings,
+    line_type: str = REPAIR,
 ) -> RepairLine:
     ordered_qty = row["menge"] if row["menge"] is not None else ZERO
 
@@ -674,11 +886,16 @@ def _build_line(
         description=row["txz01"],
         ordered_qty=ordered_qty,
         unit=row["meins"],
-        net_price=row["netpr"],
+        net_price=unit_net_price(row),
         currency=currency,
         item_category=row["pstyp"],
         pr_number=row["banfn"],
         pr_item=row["bnfpo"],
+        line_type=line_type,
+        line_status=CLOSED if is_delivery_completed(row, cfg) else OPEN,
+        # Filled in by load_repair_lines once the requisitions are keyed by
+        # PR; _build_line sees one row and has no reservation to read.
+        reservation=None,
         requisitioner=row["afnam"],
         doc_type=doc_type,
         corroborated_by_doc_type=doc_type == cfg.repair_doc_type,
@@ -736,10 +953,15 @@ class RegisterStats:
 
     total_lines: int = 0
     open_lines: int = 0
-    """The same number as ``total_lines``: every line in the register is open in
-    SAP. Kept under its own name because it is the figure the screens quote."""
+    """The lines SAP still has open. Was the same number as ``total_lines``
+    until 23-Nov-2026, when closed lines started being listed; it is the figure
+    the screens quote, so it keeps its old meaning and they keep theirs."""
 
     overdue_lines: int = 0
+    """Overdue lines among the OPEN ones. A closed line cannot be late: its
+    promised date is behind it because the repair finished, so counting it
+    would turn every historical line into a breach -- 5,062 of them against 24
+    on the 23-Nov production copy."""
 
     no_due_date_lines: int = 0
     """Lines with no promised date -- the NO_DUE_DATE queue."""
@@ -814,6 +1036,58 @@ class RegisterStats:
     """Repair PRs whose repair-order lines are all deleted or final-issued."""
 
 
+def combine_register_stats(
+    repair: RegisterStats,
+    purchase: RegisterStats,
+    *,
+    lines: Sequence[RepairLine],
+) -> RegisterStats:
+    """One set of counts over both halves of the unified register.
+
+    The screen's caption is read as describing the table under it, so a figure
+    taken from the repair half alone is simply wrong once purchases are listed:
+    before this, the header said "40 open repair lines" above 11,562 rows, and
+    1,662 deleted new-purchase lines were dropped and counted nowhere.
+
+    Two fields are NOT summed, and both would be wrong if they were:
+
+    * ``candidates_scanned`` is the same EKPO pull read twice, once per gate.
+      Added together it would claim the build scanned the table twice.
+    * the distinct counts overlap -- a material can have a repair line and a
+      purchase line -- so they are recomputed over the combined rows rather
+      than added.
+    """
+    vendors = {line.vendor for line in lines if line.vendor}
+    return replace(
+        repair,
+        total_lines=repair.total_lines + purchase.total_lines,
+        open_lines=repair.open_lines + purchase.open_lines,
+        overdue_lines=repair.overdue_lines + purchase.overdue_lines,
+        no_due_date_lines=repair.no_due_date_lines + purchase.no_due_date_lines,
+        lines_with_lead_time=repair.lines_with_lead_time + purchase.lines_with_lead_time,
+        lines_beyond_lead_time=repair.lines_beyond_lead_time + purchase.lines_beyond_lead_time,
+        lines_on_eighty_series=repair.lines_on_eighty_series + purchase.lines_on_eighty_series,
+        lines_with_po_header=repair.lines_with_po_header + purchase.lines_with_po_header,
+        lines_corroborated_by_doc_type=(
+            repair.lines_corroborated_by_doc_type + purchase.lines_corroborated_by_doc_type
+        ),
+        lines_with_dispatch=repair.lines_with_dispatch + purchase.lines_with_dispatch,
+        excluded_deleted_lines=repair.excluded_deleted_lines + purchase.excluded_deleted_lines,
+        excluded_delivery_completed_lines=(
+            repair.excluded_delivery_completed_lines + purchase.excluded_delivery_completed_lines
+        ),
+        excluded_blocked_lines=repair.excluded_blocked_lines + purchase.excluded_blocked_lines,
+        excluded_rfq_lines=repair.excluded_rfq_lines + purchase.excluded_rfq_lines,
+        excluded_received_lines=repair.excluded_received_lines + purchase.excluded_received_lines,
+        # Recomputed, not added.
+        distinct_materials=len({line.material_id for line in lines}),
+        distinct_vendors=len(vendors),
+        vendors_resolved_to_a_name=len(
+            {line.vendor for line in lines if line.vendor and line.vendor_name}
+        ),
+    )
+
+
 def load_repair_lines(
     db: Session,
     cfg: I8Settings | None = None,
@@ -823,6 +1097,7 @@ def load_repair_lines(
     material: str | None = None,
     candidates: Sequence[Mapping] | None = None,
     sources: Sources | None = None,
+    line_type: str = REPAIR,
 ) -> tuple[list[RepairLine], RegisterStats]:
     """Build the register. Layers 1 and 2, then the Layer 3 arithmetic.
 
@@ -853,18 +1128,33 @@ def load_repair_lines(
     )
 
     # Layer 1. The Pstyp ruling: in Python, over rows already fetched. Then
-    # what SAP still has open, in the same place and for the same reason:
-    # not deleted, not "Delivery completed", not blocked. In that order, so a
-    # line is counted under the first of the three that applies to it.
-    repair_candidates = [row for row in candidates if is_repair_line(row, cfg)]
+    # what SAP has deleted or blocked, in the same place and for the same
+    # reason. In that order, so a line is counted under the first that applies.
+    #
+    # "Delivery completed" NO LONGER REMOVES A LINE (23-Nov-2026). The register
+    # lists closed lines too, and each line carries :attr:`RepairLine.line_status`
+    # saying which it is. What protects every open-only figure -- the Overview's
+    # tiles above all, which passed UAT on the ELIKZ rule -- is that the API
+    # filters to open by DEFAULT: see ``status`` in app/api/i8/router.py. A
+    # caller that says nothing still sees exactly what it saw before.
+    # Which half of the register is being built. REPAIR is the gate this module
+    # has always used and the default, so every existing caller is unchanged;
+    # NEW_PURCHASE builds the other half of the unified register (1-Dec-2026).
+    # Everything after the gate is identical either way -- deleted, blocked, on
+    # an RFQ and received-in-full mean the same thing for a purchase as for a
+    # repair -- which is why this is a parameter and not a second pipeline.
+    gate = is_repair_line if line_type == REPAIR else is_new_purchase_po_line
+    repair_candidates = [row for row in candidates if gate(row, cfg)]
     live = [row for row in repair_candidates if not is_deleted_line(row, cfg)]
-    undelivered = [row for row in live if not is_delivery_completed(row, cfg)]
-    repair_rows = [row for row in undelivered if not is_blocked_line(row, cfg)]
+    repair_rows = [row for row in live if not is_blocked_line(row, cfg)]
     excluded = {
         "candidates_scanned": scanned,
         "excluded_deleted_lines": len(repair_candidates) - len(live),
-        "excluded_delivery_completed_lines": len(live) - len(undelivered),
-        "excluded_blocked_lines": len(undelivered) - len(repair_rows),
+        # Set once the register is built, below: it now counts the closed
+        # lines the register HOLDS, so it cannot be taken here, before the
+        # rows that are dropped for other reasons have gone.
+        "excluded_delivery_completed_lines": 0,
+        "excluded_blocked_lines": len(live) - len(repair_rows),
     }
 
     if not repair_rows:
@@ -892,25 +1182,53 @@ def load_repair_lines(
             lead_time=_lead_time_days(lead_times.get((row["matnr"], row["werks"]))),
             today=today,
             cfg=cfg,
+            line_type=line_type,
         )
         for row in order_rows
     ]
     # Received in full but not closed in SAP: back on the shelf, not out for
     # repair (ruled 4-Nov-2026). Counted last, so a line SAP has also closed,
     # deleted or blocked is counted as that.
-    lines = [line for line in built if not is_fully_received(line.ordered_qty, line.received_qty)]
+    # OPEN lines only (23-Nov-2026). The 4-Nov ruling is about a line SAP has
+    # NOT closed -- its name says so -- where full receipt means the part is
+    # back on the shelf rather than out for repair. A closed line is finished,
+    # and full receipt is the ordinary way a repair finishes: applying the
+    # test to closed lines would drop almost every one of them and quietly
+    # undo listing them at all.
+    lines = [
+        line
+        for line in built
+        if line.line_status == CLOSED
+        or not is_fully_received(line.ordered_qty, line.received_qty)
+    ]
     excluded["excluded_received_lines"] = len(built) - len(lines)
+    # The closed lines the register holds. Taken here, over the rows that
+    # survived every drop, so it never double-counts a line already counted as
+    # deleted, blocked or an RFQ -- the exclusion counts stay a partition, and
+    # this one reads as total_lines - open_lines.
+    excluded["excluded_delivery_completed_lines"] = sum(
+        1 for line in lines if line.line_status == CLOSED
+    )
 
     vendors = {line.vendor for line in lines if line.vendor}
+    # Since 23-Nov-2026 total_lines and open_lines are no longer the same
+    # number: closed lines are built. ``open_lines`` keeps its old meaning,
+    # which is what the Overview and the UAT notes rest on.
+    #
+    # The three "how is it going" counts below are taken over the OPEN lines
+    # for the same reason: lateness is a question about work still in flight.
+    # Measured on the 23-Nov production copy, counting closed lines too turned
+    # 24 overdue into 5,062 -- not a worse number, a different question.
+    open_rows = [line for line in lines if line.line_status == OPEN]
     stats = RegisterStats(
         total_lines=len(lines),
-        open_lines=len(lines),
-        overdue_lines=sum(1 for line in lines if line.is_overdue),
+        open_lines=len(open_rows),
+        overdue_lines=sum(1 for line in open_rows if line.is_overdue),
         no_due_date_lines=sum(
-            1 for line in lines if line.overdue_status == "NO_DUE_DATE"
+            1 for line in open_rows if line.overdue_status == "NO_DUE_DATE"
         ),
         lines_with_lead_time=sum(1 for line in lines if line.lead_time_days),
-        lines_beyond_lead_time=sum(1 for line in lines if line.is_beyond_lead_time),
+        lines_beyond_lead_time=sum(1 for line in open_rows if line.is_beyond_lead_time),
         # Measured, not assumed: this is how the register proves the two
         # signals agree rather than taking it on trust.
         lines_on_eighty_series=sum(
@@ -929,13 +1247,15 @@ def load_repair_lines(
         **excluded,
     )
     logger.info(
-        "I08 register: %d open repair lines of %d candidates (%d overdue; "
-        "left out: %d delivery completed, %d blocked, %d deleted in SAP, %d on an RFQ, "
+        "I08 register: %d %s lines of %d candidates -- %d open, %d closed "
+        "(%d overdue; left out: %d blocked, %d deleted in SAP, %d on an RFQ, "
         "%d received in full but not closed)",
         stats.total_lines,
+        "repair" if line_type == REPAIR else "new-purchase",
         stats.candidates_scanned,
+        stats.open_lines,
+        stats.total_lines - stats.open_lines,
         stats.overdue_lines,
-        stats.excluded_delivery_completed_lines,
         stats.excluded_blocked_lines,
         stats.excluded_deleted_lines,
         stats.excluded_rfq_lines,
@@ -964,24 +1284,42 @@ def open_repair_index(
 def with_requisition_details(
     lines: Sequence[RepairLine],
     requisitions: Mapping[tuple[str, str], Mapping],
+    reservations: Mapping[tuple[str, str], tuple[str, date | None]] | None = None,
 ) -> list[RepairLine]:
-    """Each line with its repair PR's date and department filled in.
+    """Each line with its repair PR's date, department, user and reservation.
 
     ``requisitions`` maps (BANFN, BNFPO) to a PR row with ``badat`` and
     ``afnam`` -- the rows the requisition loader reads anyway (27-Oct-2026), so
     EBAN is not read twice. A line whose PR is not among them keeps None: the
     PR was not read, which is not the same as "no department".
+
+    ``reservations`` maps the same key to RESB.RSNUM
+    (:func:`app.initiatives.i8.requisitions.index_reservations`). It is a
+    SEPARATE lookup rather than another column on the PR row because the two
+    answer differently: the PR row comes from EBAN and is absent when the PR
+    was not read, while the reservation comes from RESB and is absent when no
+    repair order names the PR -- which is the normal case for a new-buy line,
+    not a gap. Folding them together would make "no reservation" and "PR not
+    read" the same empty cell.
     """
+    reservations = reservations or {}
     out: list[RepairLine] = []
     for line in lines:
-        pr = (
-            requisitions.get((line.pr_number, line.pr_item))
-            if line.pr_number and line.pr_item
-            else None
-        )
+        key = (line.pr_number, line.pr_item) if line.pr_number and line.pr_item else None
+        pr = requisitions.get(key) if key is not None else None
+        reservation = reservations.get(key) if key is not None else None
+        if pr is None and reservation is None:
+            out.append(line)
+            continue
         out.append(
-            replace(line, pr_requested_on=pr["badat"], pr_department=pr["afnam"])
-            if pr is not None
-            else line
+            replace(
+                line,
+                pr_requested_on=pr["badat"] if pr is not None else line.pr_requested_on,
+                pr_department=pr["afnam"] if pr is not None else line.pr_department,
+                pr_created_by=pr["ernam"] if pr is not None else line.pr_created_by,
+                pr_doc_type=pr["bsart"] if pr is not None else line.pr_doc_type,
+                reservation=reservation[0] if reservation else None,
+                reservation_created_on=reservation[1] if reservation else None,
+            )
         )
     return out

@@ -57,6 +57,10 @@ def _row(**overrides):
         "menge": Decimal(1),
         "meins": "EA",
         "netpr": Decimal(100),
+        # The price unit SAP quotes NETPR against. 1 on 14,886 of 14,894
+        # in-scope 80-series PO lines (2-Dec-2026); the register divides by it
+        # so the repair price and the MBEW price are both per one unit.
+        "peinh": Decimal(1),
         "elikz": "",
         "banfn": None,
         "bnfpo": None,
@@ -217,10 +221,21 @@ class TestOpenIsSapsCall:
         assert is_blocked_line({"loekz": "L"}, self.CFG) is False
         assert is_blocked_line({"loekz": None}, self.CFG) is False
 
-    def test_closed_lines_are_counted_and_never_built(self) -> None:
-        """Each left-out line is counted under the first reason that applies:
-        deleted, then delivery completed, then blocked. Nothing here reaches
-        the database -- with no open line there is nothing to look up."""
+    def test_a_closed_line_is_built_and_tagged_while_deleted_and_blocked_are_not(
+        self, monkeypatch
+    ) -> None:
+        """Since 23-Nov-2026 "delivery completed" tags a line rather than
+        dropping it; deleted and blocked still drop it.
+
+        The left-out lines are still counted under the first reason that
+        applies -- but "closed" is no longer one of those reasons, so a line
+        that is both blocked and closed is now counted as blocked, where it
+        used to be counted as closed. ``excluded_delivery_completed_lines``
+        becomes the closed lines the register HOLDS, which keeps the exclusion
+        counts a partition. What keeps the open-only figures still is
+        ``open_lines``, and the API's ``lineStatus`` default on top of it.
+        """
+        monkeypatch.setattr(register, "_evidence", lambda *args, **kwargs: ({}, {}, {}, {}, {}))
         candidates = [
             _row(ebelp="10", loekz="L", elikz="X"),  # deleted, and closed
             _row(ebelp="20", elikz="X"),  # closed, nothing received
@@ -229,16 +244,26 @@ class TestOpenIsSapsCall:
             _row(ebelp="50", pstyp="0"),  # not a repair line at all
         ]
         lines, stats = load_repair_lines(None, self.CFG, today=TODAY, candidates=candidates)
-        assert lines == []
-        assert stats.total_lines == stats.open_lines == 0
+        # Only the closed-but-otherwise-sound line survives: deleted and
+        # blocked are counted before "closed" is even asked.
+        assert [line.item for line in lines] == ["20"]
+        assert lines[0].line_status == "CLOSED"
+        assert stats.total_lines == 1
+        assert stats.open_lines == 0
         assert stats.excluded_deleted_lines == 1
-        assert stats.excluded_delivery_completed_lines == 2
-        assert stats.excluded_blocked_lines == 1
+        # The one closed line the register kept -- not the two rows that are
+        # closed, since the blocked one was dropped as blocked.
+        assert stats.excluded_delivery_completed_lines == 1
+        assert stats.excluded_blocked_lines == 2
         assert stats.candidates_scanned == 5
 
-    def test_only_the_open_line_is_built(self, monkeypatch) -> None:
+    def test_the_open_line_is_built_as_it_always_was(self, monkeypatch) -> None:
         """The whole ordered quantity is out, the clock runs to today, and the
-        line has no receipt to stop it -- goods receipts are not read."""
+        line has no receipt to stop it -- goods receipts are not read.
+
+        The closed line beside it is now built too, so what distinguishes them
+        is ``line_status`` and ``open_lines``, not presence.
+        """
         monkeypatch.setattr(register, "_evidence", lambda *args, **kwargs: ({}, {}, {}, {}, {}))
         candidates = [
             _row(ebelp="10", elikz="X"),
@@ -246,12 +271,13 @@ class TestOpenIsSapsCall:
             _row(ebelp="30", loekz="S"),
         ]
         lines, stats = load_repair_lines(None, self.CFG, today=TODAY, candidates=candidates)
-        [line] = lines
+        [line] = [row for row in lines if row.line_status == "OPEN"]
         assert line.item == "20"
         assert line.repair_status == PO_ISSUED
         assert line.qty_under_repair == Decimal(2)
         assert line.days_open == days_between(date(2026, 6, 1), TODAY)
-        assert stats.total_lines == stats.open_lines == 1
+        assert stats.open_lines == 1
+        assert stats.total_lines == 2
         assert stats.excluded_delivery_completed_lines == 1
         assert stats.excluded_blocked_lines == 1
 
@@ -304,8 +330,15 @@ class TestAnRfqIsNotAnOrder:
         # The two figures the Overview put side by side agree again.
         assert sum(line.qty_under_repair for line in lines) == stats.open_lines
 
-    def test_an_rfq_sap_has_closed_is_counted_as_closed(self, monkeypatch) -> None:
-        """Counted under the first reason that applies, and the RFQ test is last."""
+    def test_an_rfq_sap_has_closed_is_counted_as_an_rfq(self, monkeypatch) -> None:
+        """Both RFQ lines are counted as RFQs now (23-Nov-2026).
+
+        "Closed" used to be a reason to leave a line out, and being the
+        earlier test it took this row. Now it only tags, so the RFQ test --
+        still last among the reasons to DROP a line -- is the first that
+        applies to a closed RFQ. Either way the line is not listed, which is
+        what the 21-Oct ruling was about.
+        """
         monkeypatch.setattr(
             register,
             "_evidence",
@@ -317,8 +350,9 @@ class TestAnRfqIsNotAnOrder:
         ]
         lines, stats = load_repair_lines(None, self.CFG, today=TODAY, candidates=candidates)
         assert lines == []
-        assert stats.excluded_delivery_completed_lines == 1
-        assert stats.excluded_rfq_lines == 1
+        assert stats.excluded_rfq_lines == 2
+        # Nothing was kept, so no closed line is held.
+        assert stats.excluded_delivery_completed_lines == 0
 
 
 # --- configuration discipline --------------------------------------------
@@ -674,3 +708,182 @@ class TestNothingIsHardCoded:
         # I08 drifting back to its own shorter spelling of Black Mountain.
         assert cfg.plant_name_map == {"1300": "Black Mountain Mining", "1500": "Gamsberg"}
         assert "3000" not in cfg.plant_name_map
+
+
+class TestRepairVersusNewPurchaseAtTheRequisition:
+    """The 30-Nov-2026 SAP ruling: on an 80-series part, EBAN.BSART decides.
+
+    ZMNP is "send this unit out for repair"; every other document type is a new
+    purchase. Verified on the 24-Nov-2026 production export against the
+    item-category gate SAP confirmed on 15-Oct: with the 80-series filter
+    applied the two select exactly the same lines, zero crossovers.
+
+    This is the rule that lets the register hold a repair with no PO, which
+    item category cannot do -- EBAN.PSTYP is empty on every in-scope 80-series
+    PR row.
+    """
+
+    CFG = I8Settings(_env_file=None)
+
+    def test_zmnp_is_a_repair_request(self) -> None:
+        assert register.is_repair_requisition({"bsart": "ZMNP"}, self.CFG) is True
+
+    @pytest.mark.parametrize("doc_type", ["NB", "ZMPR"])
+    def test_every_other_document_type_is_a_new_purchase(self, doc_type: str) -> None:
+        """NB 6,446 and ZMPR 278 on the 24-Nov export. ZMPR counts as a new
+        purchase, ruled 1-Dec-2026."""
+        assert register.is_repair_requisition({"bsart": doc_type}, self.CFG) is False
+
+    @pytest.mark.parametrize("missing", ["", None])
+    def test_a_requisition_with_no_document_type_is_not_a_repair(self, missing) -> None:
+        assert register.is_repair_requisition({"bsart": missing}, self.CFG) is False
+
+    def test_the_document_type_is_configuration(self) -> None:
+        """VZI can rename the convention in one .env line, as with every other
+        SAP value I08 reads."""
+        cfg = I8Settings(_env_file=None, repair_pr_doc_type="ZREPAIR")
+        assert register.is_repair_requisition({"bsart": "ZREPAIR"}, cfg) is True
+        assert register.is_repair_requisition({"bsart": "ZMNP"}, cfg) is False
+
+    def test_it_agrees_with_the_item_category_gate_on_the_po_leg(self) -> None:
+        """The two rules are independent readings of the same fact, so a line
+        that passes one must pass the other. This is the property the 24-Nov
+        cross-tab measured over 14,863 PO lines; here it is asserted on the
+        pairs that cross-tab found, so a change to either setting that breaks
+        the correspondence fails loudly.
+        """
+        pairs = [("ZMNP", "3"), ("NB", "0"), ("ZMPR", "0")]
+        for bsart, pstyp in pairs:
+            by_requisition = register.is_repair_requisition({"bsart": bsart}, self.CFG)
+            by_item_category = register.is_repair_line({"pstyp": pstyp}, self.CFG)
+            assert by_requisition is by_item_category, f"{bsart} and item category {pstyp} disagree"
+
+
+class TestRequisitionStatus:
+    """Where a register line has got to, once the register holds requisitions.
+
+    Four states and deliberately not five: "deleted in SAP" is a reason a line
+    is left out (ruled 1-Dec-2026), not a state it is shown in.
+
+    The shape on the 24-Nov-2026 production export, over the 7,889 live
+    in-scope 80-series PR lines: ordered 7,106, PR raised 714, RFQ raised 69.
+    """
+
+    CFG = I8Settings(_env_file=None)
+
+    def test_no_purchase_order_is_pr_raised(self) -> None:
+        assert register.requisition_status({"statu": "N"}, None, self.CFG) == register.PR_RAISED
+
+    def test_a_quotation_is_a_stage_of_its_own(self) -> None:
+        """Somebody is asking vendors for a price; that is not the same as a
+        requisition nobody has touched."""
+        assert register.requisition_status({"statu": "A"}, None, self.CFG) == register.RFQ_RAISED
+
+    def test_an_order_sap_still_has_open(self) -> None:
+        status = register.requisition_status({"statu": "B"}, {"elikz": None}, self.CFG)
+        assert status == register.ORDERED_OPEN
+
+    def test_delivery_completed_is_received(self) -> None:
+        """The same flag that has decided "open" since 19-Oct-2026, under a new
+        label. Goods receipts are not read here either."""
+        status = register.requisition_status({"statu": "B"}, {"elikz": "X"}, self.CFG)
+        assert status == register.ORDERED_RECEIVED
+
+    def test_a_requisition_naming_a_po_sap_no_longer_holds_is_not_ordered(self) -> None:
+        """The register describes what SAP has now, not what it once had."""
+        assert register.requisition_status({"statu": "B"}, None, self.CFG) == register.PR_RAISED
+
+    def test_the_quotation_status_is_configuration(self) -> None:
+        cfg = I8Settings(_env_file=None, requisition_rfq_status="Q")
+        assert register.requisition_status({"statu": "Q"}, None, cfg) == register.RFQ_RAISED
+        assert register.requisition_status({"statu": "A"}, None, cfg) == register.PR_RAISED
+
+    def test_every_status_is_one_of_the_four(self) -> None:
+        cases = [
+            ({"statu": "N"}, None),
+            ({"statu": "A"}, None),
+            ({"statu": "B"}, {"elikz": None}),
+            ({"statu": "B"}, {"elikz": "X"}),
+            ({"statu": None}, None),
+        ]
+        for row, po in cases:
+            assert register.requisition_status(row, po, self.CFG) in register.REQUISITION_STATUSES
+
+
+class TestTheNewPurchaseGate:
+    """The mirror of the repair gate, for the other half of the register.
+
+    The asymmetry is the point: :func:`is_repair_line` tests the item category
+    alone because category 3 occurs only on 80-series parts, measured across
+    62,000+ other lines. Category 0 is the ordinary standard purchase line and
+    occurs on everything SAP buys, so this gate must test the material too or
+    it drags the whole purchasing history into the register.
+    """
+
+    CFG = I8Settings(_env_file=None)
+
+    def test_a_standard_line_on_a_repairable_part_is_a_new_purchase(self) -> None:
+        row = {"pstyp": "0", "matnr": "8000000007"}
+        assert register.is_new_purchase_po_line(row, self.CFG) is True
+
+    def test_a_standard_line_on_any_other_part_is_not_in_the_register(self) -> None:
+        """The test that stops 80-series becoming "every purchase SAP has made"."""
+        row = {"pstyp": "0", "matnr": "5000073675"}
+        assert register.is_new_purchase_po_line(row, self.CFG) is False
+
+    def test_a_repair_line_is_not_a_new_purchase(self) -> None:
+        row = {"pstyp": "3", "matnr": "8000000007"}
+        assert register.is_new_purchase_po_line(row, self.CFG) is False
+        assert register.is_repair_line(row, self.CFG) is True
+
+    def test_the_two_gates_never_both_match(self) -> None:
+        """A line is one or the other, never both -- the register would list it
+        twice, once under each type."""
+        for pstyp in ["0", "3", "2", "9", ""]:
+            row = {"pstyp": pstyp, "matnr": "8000000007"}
+            both = register.is_repair_line(row, self.CFG) and register.is_new_purchase_po_line(
+                row, self.CFG
+            )
+            assert both is False, f"item category {pstyp!r} matched both gates"
+
+    def test_the_item_category_is_configuration(self) -> None:
+        cfg = I8Settings(_env_file=None, new_purchase_item_category="7")
+        assert register.is_new_purchase_po_line({"pstyp": "7", "matnr": "8000000007"}, cfg) is True
+        assert register.is_new_purchase_po_line({"pstyp": "0", "matnr": "8000000007"}, cfg) is False
+
+    def test_a_line_defaults_to_repair(self) -> None:
+        """Every caller that predates the unified register builds repairs, and
+        says nothing about it."""
+        assert register.REPAIR in register.LINE_TYPES
+        assert register.NEW_PURCHASE in register.LINE_TYPES
+
+
+class TestTheRepairPriceIsPerOneUnit:
+    """NETPR is the price for PEINH units, not for one.
+
+    MBEW's side of every price comparison has always been divided
+    (new_item_price.unit_price); this side had not been, so a line priced per
+    10 read as ten times too dear against the new price. PEINH is 1 on 14,886
+    of 14,894 in-scope 80-series PO lines, so this changes almost nothing --
+    but the handful it changes were wrong, and the asymmetry was a trap for
+    whoever prices something per 100 later.
+    """
+
+    def test_a_price_per_one_unit_is_itself(self) -> None:
+        assert register.unit_net_price({"netpr": Decimal("2515.82"), "peinh": Decimal(1)}) == Decimal("2515.82")
+
+    def test_a_price_per_ten_is_divided(self) -> None:
+        assert register.unit_net_price({"netpr": Decimal("1000.00"), "peinh": Decimal(10)}) == Decimal("100.00")
+
+    def test_no_price_stays_no_price(self) -> None:
+        assert register.unit_net_price({"netpr": None, "peinh": Decimal(1)}) is None
+
+    @pytest.mark.parametrize("per", [None, Decimal(0)])
+    def test_without_a_usable_price_unit_the_price_is_not_reported(self, per) -> None:
+        """The row cannot say what the price is FOR, so it is not guessed at 1
+        -- the same rule MBEW's side applies. It costs nothing: of the 4
+        in-scope lines with PEINH=0, none carries a price at all."""
+        assert register.unit_net_price({"netpr": Decimal("100.00"), "peinh": per}) is None
+
+    def test_a_row_that_predates_the_column_reports_nothing(self) -> None:
+        assert register.unit_net_price({"netpr": Decimal("100.00")}) is None
