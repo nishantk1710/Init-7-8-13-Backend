@@ -170,6 +170,7 @@ def repair_chain(
         ),
         line_status=line.line_status,
         line_type=line.line_type,
+        sap_doc_type=getattr(line, "pr_doc_type", None),
         flagged=flagged,
         raised_by=getattr(line, "pr_created_by", None),
         # RKPF is not in the feed, so these are null on every line today. They
@@ -270,6 +271,7 @@ def request_chain(
         # A repair PR row. The requisition loader serves repairs only, whether
         # it recognises them by reservation or by document type.
         line_type=REPAIR,
+        sap_doc_type=getattr(request, "document_type", None),
         flagged=flagged,
         raised_by=getattr(request, "created_by", None),
         reserved_by=None,

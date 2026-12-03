@@ -198,6 +198,11 @@ class RepairChain(I8Model):
     The detail page says what. False is the normal answer and means nothing is
     wrong, not that nothing was checked."""
 
+    sap_doc_type: str | None = None
+    """EBAN.BSART, as SAP wrote it: ZMNP, NB, ZMPR. The value `lineType` was
+    decided from. Served for the export, which names SAP's own value rather
+    than the words on screen; the register does not show it."""
+
     line_type: str = "REPAIR"
     """REPAIR or NEW_PURCHASE -- whether this line sends a unit out for repair
     or buys a new one. Defaults to REPAIR because every row was one until the

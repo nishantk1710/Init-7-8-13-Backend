@@ -171,6 +171,7 @@ class TestRequisitionDetails:
         eban = {
             ("2000029101", "10"): {
                 "badat": date(2026, 8, 1), "afnam": "10305", "ernam": "6000069",
+                "bsart": "ZMNP",
             }
         }
 
@@ -184,6 +185,12 @@ class TestRequisitionDetails:
         assert (untouched.pr_requested_on, untouched.pr_department) == (None, None)
         assert untouched.pr_created_by is None
         assert (
-            replace(filled, pr_requested_on=None, pr_department=None, pr_created_by=None)
+            replace(
+                filled,
+                pr_requested_on=None,
+                pr_department=None,
+                pr_created_by=None,
+                pr_doc_type=None,
+            )
             == line
         )

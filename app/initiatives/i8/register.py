@@ -252,6 +252,16 @@ class RepairLine:
     repair, the same code a PR row shows. The queue's requester. A code; the
     name is looked up where it is served."""
 
+    pr_doc_type: str | None = None
+    """EBAN.BSART of that PR: the document type the line's TYPE was decided
+    from (``is_repair_requisition``). ZMNP is a repair, anything else on an
+    80-series part is a new purchase.
+
+    Carried for the export, which names the SAP value rather than the words on
+    screen: a spreadsheet is read away from the register, often by somebody
+    checking it against SAP, and "Sent for repair" is not a value they can
+    search for in ME53N."""
+
     pr_created_by: str | None = None
     """EBAN.ERNAM of that PR: the SAP user who keyed it in. Filled on all
     13,011 in-scope 80-series PRs (2-Dec-2026), but it is not always a person
@@ -1307,6 +1317,7 @@ def with_requisition_details(
                 pr_requested_on=pr["badat"] if pr is not None else line.pr_requested_on,
                 pr_department=pr["afnam"] if pr is not None else line.pr_department,
                 pr_created_by=pr["ernam"] if pr is not None else line.pr_created_by,
+                pr_doc_type=pr["bsart"] if pr is not None else line.pr_doc_type,
                 reservation=reservation[0] if reservation else None,
                 reservation_created_on=reservation[1] if reservation else None,
             )
