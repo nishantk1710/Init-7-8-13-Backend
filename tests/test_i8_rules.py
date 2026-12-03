@@ -57,6 +57,10 @@ def _row(**overrides):
         "menge": Decimal(1),
         "meins": "EA",
         "netpr": Decimal(100),
+        # The price unit SAP quotes NETPR against. 1 on 14,886 of 14,894
+        # in-scope 80-series PO lines (2-Dec-2026); the register divides by it
+        # so the repair price and the MBEW price are both per one unit.
+        "peinh": Decimal(1),
         "elikz": "",
         "banfn": None,
         "bnfpo": None,
@@ -852,3 +856,34 @@ class TestTheNewPurchaseGate:
         says nothing about it."""
         assert register.REPAIR in register.LINE_TYPES
         assert register.NEW_PURCHASE in register.LINE_TYPES
+
+
+class TestTheRepairPriceIsPerOneUnit:
+    """NETPR is the price for PEINH units, not for one.
+
+    MBEW's side of every price comparison has always been divided
+    (new_item_price.unit_price); this side had not been, so a line priced per
+    10 read as ten times too dear against the new price. PEINH is 1 on 14,886
+    of 14,894 in-scope 80-series PO lines, so this changes almost nothing --
+    but the handful it changes were wrong, and the asymmetry was a trap for
+    whoever prices something per 100 later.
+    """
+
+    def test_a_price_per_one_unit_is_itself(self) -> None:
+        assert register.unit_net_price({"netpr": Decimal("2515.82"), "peinh": Decimal(1)}) == Decimal("2515.82")
+
+    def test_a_price_per_ten_is_divided(self) -> None:
+        assert register.unit_net_price({"netpr": Decimal("1000.00"), "peinh": Decimal(10)}) == Decimal("100.00")
+
+    def test_no_price_stays_no_price(self) -> None:
+        assert register.unit_net_price({"netpr": None, "peinh": Decimal(1)}) is None
+
+    @pytest.mark.parametrize("per", [None, Decimal(0)])
+    def test_without_a_usable_price_unit_the_price_is_not_reported(self, per) -> None:
+        """The row cannot say what the price is FOR, so it is not guessed at 1
+        -- the same rule MBEW's side applies. It costs nothing: of the 4
+        in-scope lines with PEINH=0, none carries a price at all."""
+        assert register.unit_net_price({"netpr": Decimal("100.00"), "peinh": per}) is None
+
+    def test_a_row_that_predates_the_column_reports_nothing(self) -> None:
+        assert register.unit_net_price({"netpr": Decimal("100.00")}) is None

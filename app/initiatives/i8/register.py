@@ -316,7 +316,7 @@ class RepairLine:
 _CANDIDATES_SQL = """
 select
     p.ebeln, p.ebelp, p.matnr, p.werks, p.pstyp, p.txz01,
-    p.menge, p.meins, p.netpr, p.elikz, p.banfn, p.bnfpo, p.erdat, p.loekz,
+    p.menge, p.meins, p.netpr, p.peinh, p.elikz, p.banfn, p.bnfpo, p.erdat, p.loekz,
     p.afnam
 from v_ekpo p
 where p.ebeln is not null
@@ -522,6 +522,32 @@ def is_rfq_line(header: Mapping | None, cfg: I8Settings) -> bool:
     with no header is not called an RFQ -- see the module docstring.
     """
     return header is not None and header["bsart"] == cfg.rfq_doc_type
+
+
+def unit_net_price(row: Mapping) -> Decimal | None:
+    """EKPO.NETPR for ONE unit: the net price divided by its price unit.
+
+    SAP quotes a PO line's price per ``PEINH`` units, not per one. MBEW's side
+    of every comparison has always been divided (``new_item_price.unit_price``)
+    and this side had not been, so a line priced per 10 read as ten times too
+    dear against the new price.
+
+    PEINH is 1 on 5,872 of 5,874 in-scope 80-series repair PO lines
+    (2-Dec-2026), so this changes almost nothing today. The two it does change
+    were wrong, and the asymmetry was a trap for whoever prices something per
+    100 later.
+
+    A missing or non-positive price unit means the row cannot say what the
+    price is FOR, so the price is not reported rather than guessed at 1 --
+    the same rule :func:`new_item_price.unit_price` applies to MBEW.
+    """
+    price = row["netpr"]
+    if price is None:
+        return None
+    per = row.get("peinh")
+    if per is None or per <= 0:
+        return None
+    return price / per
 
 
 def is_placeholder_price(net_price: Decimal | None, cfg: I8Settings) -> bool:
@@ -850,7 +876,7 @@ def _build_line(
         description=row["txz01"],
         ordered_qty=ordered_qty,
         unit=row["meins"],
-        net_price=row["netpr"],
+        net_price=unit_net_price(row),
         currency=currency,
         item_category=row["pstyp"],
         pr_number=row["banfn"],
