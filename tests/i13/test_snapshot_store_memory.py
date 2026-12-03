@@ -479,6 +479,9 @@ ALL = Batch("0", "9999999999")
 # "rledger" re-recorded 2026-11-27 in all three: each reservation's payload
 # carries created_on (RESB-CRDAT), read at build time (kinds.RECORD_LAYOUT 10).
 # Same row counts.
+# "rledger" re-recorded 2026-12-03 in all three: each payload carries
+# created_by (RKPF-USNAM), None in these tenants (kinds.RECORD_LAYOUT 11).
+# Same row counts; every other kind unchanged.
 EXPECTED: dict[str, dict[str, tuple[int, str]]] = {
     # mixed, 25-Nov-2026: usage +39, a row for each OAR position with no
     # movement in the kept months (87 OAR rows = the 87 OAR positions;
@@ -492,14 +495,14 @@ EXPECTED: dict[str, dict[str, tuple[int, str]]] = {
         "exception": (151, "46ce4895f8e71b5c"), "grni": (80, "cdbe217240794569"),
         "lledger": (286, "8df6d11e71eae704"), "movement": (186, "455ab3f7e52a194f"),
         "oarkey": (87, "2bdab53cb4c794cc"), "reclass": (87, "4a01e7d45b270f1e"),
-        "rledger": (294, "a8de54058d1c66e9"), "usage": (161, "c074e22ce42640d3"),
+        "rledger": (294, "12337f2308874331"), "usage": (161, "c074e22ce42640d3"),
         "watch": (192, "2b87ac6dda0df2ba"), "planvs": (125, "cfa93fedea00d007"),
     },
     "giant_procurement": {
         "attrib": (3, "f77f2830ef44df9f"), "chain": (1483, "17e55edc51ed3706"),
         "exception": (2, "635263fdeb4ddacc"), "lledger": (1483, "11aedebaab7b4af0"),
         "movement": (1, "e888732abb0b5eb0"), "oarkey": (1, "34de90e00df89cf2"),
-        "reclass": (1, "796ae91ff3f6fa23"), "rledger": (3, "21940ab20246757a"),
+        "reclass": (1, "796ae91ff3f6fa23"), "rledger": (3, "70dafc619fce8294"),
         "usage": (1, "ed89b5283468661c"), "watch": (1, "5ed9bb4c2ae856d7"),
         "planvs": (2, "4c09732999600622"),
     },
@@ -508,7 +511,7 @@ EXPECTED: dict[str, dict[str, tuple[int, str]]] = {
         "exception": (4435, "2a46b5743a731d76"), "grni": (6, "9dd86a35f35ae9f6"),
         "lledger": (12, "82095c661447c011"),
         "movement": (1, "145d27f46ec8471e"), "oarkey": (1, "702ce6717c803e00"),
-        "reclass": (1, "99733b38e83d2030"), "rledger": (4481, "4f1eb5029d468a8d"),
+        "reclass": (1, "99733b38e83d2030"), "rledger": (4481, "49797093ec4cef25"),
         "usage": (1, "4db03c5965f3dd07"), "watch": (1, "aff23366b80b2fe5"),
         "planvs": (4480, "9999314cdf33caea"),
     },

@@ -166,6 +166,7 @@ def _attach_reservation(
                 reservation_quantity=reservation_quantity,
                 requirement_date=requirement_date,
                 created_on=reservation.get("Crdat"),
+                created_by=reservation.get("Usnam"),
                 pr_number=banfn,
                 pr_item=bnfpo,
                 po_number=po_number,

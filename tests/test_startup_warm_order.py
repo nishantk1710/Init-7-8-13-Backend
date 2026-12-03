@@ -42,7 +42,7 @@ def run(monkeypatch):
     from app.initiatives.i8.snapshot_store import lifecycle as i8_store
     from app.initiatives.i13 import expected_delivery
     from app.integrations.criticality import baseline
-    from app.shared import material_names, sap_normalise
+    from app.shared import material_facts, material_names, sap_normalise
 
     calls: list[str] = []
     seen: dict[str, object] = {}
@@ -62,6 +62,7 @@ def run(monkeypatch):
     monkeypatch.setattr(sap_normalise, "rebuild_read_layers", rec("views"))
     monkeypatch.setattr(material_names, "start_loading", rec("names.start"))
     monkeypatch.setattr(material_names, "wait_for_load", rec("names.wait"))
+    monkeypatch.setattr(material_facts, "start_loading", rec("facts.start"))
     monkeypatch.setattr(expected_delivery, "start_loading", rec("eket.start"))
     monkeypatch.setattr(expected_delivery, "wait_for_load", rec("eket.wait"))
     monkeypatch.setattr(material_index, "start_loading", rec("index.start"))
@@ -93,7 +94,7 @@ LOADERS = ["eket.start", "eket.wait", "index.start", "index.wait", "departments.
 def test_a_stored_snapshot_starts_i8_before_the_slow_loaders(run):
     calls, after, _ = run(_settings(), stored=True)
 
-    assert calls == ["criticality", "views", "names.start", "names.wait", "i8.start", *LOADERS, "i13.start"]
+    assert calls == ["criticality", "views", "names.start", "names.wait", "facts.start", "i8.start", *LOADERS, "i13.start"]
     assert calls.count("i8.start") == 1  # the fallback start must not run a second time
     assert after is I8_THREAD  # I13 still waits for I08
 
@@ -101,7 +102,7 @@ def test_a_stored_snapshot_starts_i8_before_the_slow_loaders(run):
 def test_with_nothing_stored_i8_builds_after_the_loaders(run):
     calls, after, _ = run(_settings(), stored=False)
 
-    assert calls == ["criticality", "views", "names.start", "names.wait", *LOADERS, "i8.start", "i13.start"]
+    assert calls == ["criticality", "views", "names.start", "names.wait", "facts.start", *LOADERS, "i8.start", "i13.start"]
     assert after is I8_THREAD
 
 

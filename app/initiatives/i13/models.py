@@ -314,6 +314,10 @@ class ReservationLedgerEntry:
     # requirement date (27-Nov-2026). None where SAP sends none.
     created_on: date | None = None
 
+    # RKPF-USNAM: the SAP user who created the reservation. The Ledger's
+    # requester for a Non-AI reservation. None until SAP's extract carries it.
+    created_by: str | None = None
+
 
 @dataclass(frozen=True)
 class AttributionResult:

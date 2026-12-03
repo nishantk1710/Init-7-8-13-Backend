@@ -83,6 +83,9 @@ def _to_reservation_row(record: Any) -> Row:
         # request: n_resb is a view, and a lookup by reservation scans it whole
         # (79 s a Ledger page on non-prod, 27-Nov-2026).
         "Crdat": _any_date(getattr(record, "created_on", None)),
+        # RKPF-USNAM: the SAP user who created the reservation. Read at build
+        # time like Crdat. None until SAP's extract carries it.
+        "Usnam": (getattr(record, "created_by", None) or "").strip() or None,
         "Bdmng": _decimal(record.requirement_quantity),
         "Meins": _text_or_none(record.base_unit_of_measure),
         "Enmng": _decimal(record.quantity_withdrawn),
@@ -120,7 +123,7 @@ _RESERVATION_FETCH_QUERY = """
         material, plant, storage_location, requirement_date, requirement_quantity,
         base_unit_of_measure, quantity_withdrawn, value_withdrawn,
         purchase_requisition, item_of_requisition, "order", movement_type,
-        receiving_plant, receiving_stor_loc, goods_recipient, text, created_on
+        receiving_plant, receiving_stor_loc, goods_recipient, text, created_on, created_by
     FROM n_resb
     WHERE material <> '' AND plant <> '' AND {plant_scope}
       {reservation_filter}
