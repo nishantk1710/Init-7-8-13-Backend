@@ -9,7 +9,8 @@ whole extract, ``staged=True`` reading the narrowed copies ``staged.py`` makes
 The tenant is shaped to cross every staging filter: a repair line on a non-80
 material (its lead time only reachable through the staged PO materials), keys
 zero-padded differently in EKPO and MSEG, a deleted, a blocked and a
-delivery-completed line (the three SAP-closed kinds the register leaves out), a
+delivery-completed line (the first two the register leaves out; the third it
+lists as CLOSED since 23-Nov-2026), a
 541 with its plant-side twin and one with item '0', lines and stock at an
 out-of-scope plant, and ordinary lines the staging leaves out but the register
 still counts as scanned. And repair orders' reservation lines (RESB 543) naming
@@ -35,6 +36,7 @@ from sqlalchemy import text
 
 from app.core.config import get_settings
 from app.core.criticality import CriticalityResult, CriticalitySource, CriticalityTier
+from app.initiatives.i8.register import CLOSED, OPEN
 
 needs_db = pytest.mark.skipif(not get_settings().database_url, reason="DATABASE_URL not set")
 pytestmark = [needs_db]
@@ -282,10 +284,20 @@ def test_the_tenant_crosses_every_filter(built) -> None:
     """Guards the comparison below against passing on an empty build."""
     direct, _, _ = built
     keys = {line.key for line in direct.lines}
-    # Open in SAP only: not the deleted (3/10), blocked (4/10) or delivery-completed (1/30) lines,
-    # nor (4-Nov-2026) the one received in full (1/20).
-    assert keys == {("4100000001", "10"), ("4100000002", "10")}
+    # Not the deleted (3/10) or blocked (4/10) lines, nor (4-Nov-2026) the one
+    # received in full (1/20).
+    #
+    # The delivery-completed line (1/30) IS here, since 23-Nov-2026: the
+    # register lists closed lines and each carries line_status. What protects
+    # every open-only figure is that the API filters to open by DEFAULT, not
+    # that the line was never built. This assertion read the old way until
+    # 3-Dec-2026, and said so only in CI -- it needs a database, so it skips on
+    # a developer machine and the branch that changed the behaviour went green
+    # locally.
+    assert keys == {("4100000001", "10"), ("4100000001", "30"), ("4100000002", "10")}
     by_key = {line.key: line for line in direct.lines}
+    assert by_key[("4100000001", "30")].line_status == CLOSED
+    assert by_key[("4100000001", "10")].line_status == OPEN
     assert by_key[("4100000002", "10")].lead_time_days == 45  # non-80 repair, MARC via staged materials
     # Two sent, one reversed by a 542; vendor side only, twins excluded.
     assert by_key[("4100000001", "10")].dispatched_qty == 1
@@ -294,6 +306,9 @@ def test_the_tenant_crosses_every_filter(built) -> None:
     assert direct.register_stats.excluded_received_lines == 1
     assert by_key[("4100000001", "10")].vendor_name == "ACME ROTATING"
     assert direct.register_stats.excluded_deleted_lines == 1
+    # Not "excluded" any more so much as "closed and listed": the count is the
+    # closed lines the register HOLDS. The name is kept because the Overview
+    # and the UAT notes quote it.
     assert direct.register_stats.excluded_delivery_completed_lines == 1
     assert direct.register_stats.excluded_blocked_lines == 1
     assert direct.register_stats.candidates_scanned == 9  # every in-scope line with a PO and an item
