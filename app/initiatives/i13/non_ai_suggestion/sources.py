@@ -81,6 +81,19 @@ _EBAN = """
     WHERE purchase_requisition IN :prs
 """
 
+#: The same two reads without the number list: ``_fetch_via_ekpo`` limits them
+#: on the server to the documents of these materials' EKPO lines, in one query.
+_EBAN_ALL = """
+    SELECT purchase_requisition, item_of_requisition, requisition_date
+    FROM n_eban
+"""
+
+_EKBE_ALL = """
+    SELECT purchasing_document, item, movement_type, quantity, debit_credit_ind, posting_date
+    FROM n_ekbe
+    WHERE po_history_category = 'E' AND posting_date <> ''
+"""
+
 _EKBE = """
     SELECT purchasing_document, item, movement_type, quantity, debit_credit_ind, posting_date
     FROM n_ekbe
@@ -186,7 +199,13 @@ def _po_lines(db: Session, materials: list[str]) -> tuple[dict[Key, list[PoLine]
     prs = sorted({clean(r["purchase_requisition"]) for r in lines if clean(r["purchase_requisition"])})
     requisition_dates: dict[Key, date] = {}
     if prs:
-        for r in _fetch_prefiltered(db, _EBAN, "eban", "purchase_requisition", "prs", prs, 10):
+        wanted_prs = set(prs)
+        found = _fetch_via_ekpo(db, _EBAN_ALL, "eban", "purchase_requisition", "purchase_requisition", materials)
+        if found is None:
+            found = _fetch_prefiltered(db, _EBAN, "eban", "purchase_requisition", "prs", prs, 10)
+        for r in found:
+            if clean(r["purchase_requisition"]) not in wanted_prs:
+                continue
             when = as_date(r["requisition_date"])
             if when is not None:
                 requisition_dates[(clean(r["purchase_requisition"]), clean(r["item_of_requisition"]))] = when
@@ -194,7 +213,13 @@ def _po_lines(db: Session, materials: list[str]) -> tuple[dict[Key, list[PoLine]
     pos = sorted({clean(r["purchasing_document"]) for r in lines})
     receipts: dict[Key, list[tuple[date, Decimal]]] = defaultdict(list)
     if pos:
-        for r in _fetch_prefiltered(db, _EKBE, "ekbe", "purchasing_document", "pos", pos, 10):
+        wanted_pos = set(pos)
+        found = _fetch_via_ekpo(db, _EKBE_ALL, "ekbe", "purchasing_document", "purchasing_document", materials)
+        if found is None:
+            found = _fetch_prefiltered(db, _EKBE, "ekbe", "purchasing_document", "pos", pos, 10)
+        for r in found:
+            if clean(r["purchasing_document"]) not in wanted_pos:
+                continue
             posted, qty = as_date(r["posting_date"]), as_decimal(r["quantity"])
             if posted is None or qty is None:
                 continue
@@ -346,6 +371,56 @@ def _mkpf_for_mseg(db: Session, param: str) -> str | None:
     )
 
 
+def _restricted_by_ekpo(db: Session, table: str, key_label: str, ekpo_label: str, param: str) -> str | None:
+    """``n_<table>`` for only the rows whose ``key_label`` is the ``ekpo_label``
+    of an EKPO line whose raw MATNR is in ``:param``. Like ``_mkpf_for_mseg``:
+    a list of PO or PR numbers would need one full scan per 400 of them."""
+    child, ekpo = _raw_parts(db, table), _raw_parts(db, "ekpo")
+    if child is None or ekpo is None:
+        return None
+    (body, source, quote), (_, ekpo_source, _) = child, ekpo
+    key, parent_key, matnr = source.get(key_label), ekpo_source.get(ekpo_label), ekpo_source.get("material")
+    if not (key and parent_key and matnr):
+        return None
+    return (
+        f"({body} WHERE {quote(key)} IN (SELECT {quote(parent_key)} FROM raw_ekpo "
+        f"WHERE LTRIM(RTRIM({quote(matnr)})) IN :{param}))"
+    )
+
+
+def _fetch_via_ekpo(
+    db: Session, sql: str, table: str, key_label: str, ekpo_label: str, materials: list[str]
+) -> list[Any] | None:
+    """The rows of ``sql`` (over ``n_<table>``, no number list) for the EKPO
+    documents of ``materials``: one query per 400 materials. None when the raw
+    tables are not there or the read fails -- the caller then reads by number.
+    The caller still keeps only the numbers it wants."""
+    began = time.monotonic()
+    try:
+        sub = _restricted_by_ekpo(db, table, key_label, ekpo_label, "raw_materials")
+    except Exception as exc:  # noqa: BLE001 -- the read by number still works
+        logger.warning("AI on the day: EKPO-limited %s unavailable (%s)", table, exc)
+        return None
+    if not sub:
+        return None
+    statement = text(sql.replace(f"FROM n_{table}", f"FROM {sub} n_{table}", 1)).bindparams(
+        bindparam("raw_materials", expanding=True)
+    )
+    rows: list[Any] = []
+    try:
+        for i in range(0, len(materials), PREFILTER_CHUNK):
+            spellings = _raw_spellings(materials[i : i + PREFILTER_CHUNK], 18)
+            rows += db.execute(statement, {"raw_materials": spellings}).mappings().all()
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        if "1222" in str(exc):
+            raise
+        logger.warning("AI on the day: EKPO-limited %s read failed (%s); reading by number", table, exc)
+        return None
+    logger.info("AI on the day: %s %d rows in %.1f s", table.upper(), len(rows), time.monotonic() - began)
+    return rows
+
+
 def _fetch_prefiltered(
     db: Session, sql: str, table: str, label: str, name: str, values: list[str], width: int,
     params: dict[str, Any] | None = None,
@@ -367,6 +442,10 @@ def _fetch_prefiltered(
             headers = _mkpf_for_mseg(db, f"raw_{name}")
             if headers:
                 fast = fast.replace("JOIN n_mkpf h", f"JOIN {headers} h", 1)
+        if table == "ekpo" and "JOIN n_ekko k" in fast:
+            headers = _restricted_by_ekpo(db, "ekko", "purchasing_document", "purchasing_document", f"raw_{name}")
+            if headers:
+                fast = fast.replace("JOIN n_ekko k", f"JOIN {headers} k", 1)
         statement = text(fast).bindparams(bindparam(name, expanding=True), bindparam(f"raw_{name}", expanding=True))
         try:
             rows: list[Any] = []

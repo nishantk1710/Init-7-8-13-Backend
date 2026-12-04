@@ -436,3 +436,48 @@ def test_mseg_read_is_bounded_and_po_lines_are_not(monkeypatch):
 
     sources.day_inputs(None, {("M", "1300")})
     assert ":since" not in seen["mseg"][0] and seen["mseg"][1] is None
+
+
+# --- EBAN / EKBE / EKKO limited through EKPO's materials, in one query -------------
+
+
+def test_requisitions_and_receipts_are_limited_through_ekpo_materials():
+    from sqlalchemy import text as sql_text
+
+    engine = create_engine("sqlite://")
+    with Session(engine) as session:
+        session.execute(sql_text('CREATE TABLE raw_ekpo ("EBELN" TEXT, "EBELP" TEXT, "MATNR" TEXT, "WERKS" TEXT, "BANFN" TEXT, "BNFPO" TEXT)'))
+        session.execute(sql_text('CREATE TABLE raw_eban ("BANFN" TEXT, "BNFPO" TEXT, "BADAT" TEXT, "MATNR" TEXT)'))
+        session.execute(sql_text('CREATE TABLE raw_ekbe ("EBELN" TEXT, "EBELP" TEXT, "BWART" TEXT, "MENGE" TEXT, "BUDAT" TEXT)'))
+        eban = sources._restricted_by_ekpo(session, "eban", "purchase_requisition", "purchase_requisition", "raw_materials")
+        ekbe = sources._restricted_by_ekpo(session, "ekbe", "purchasing_document", "purchasing_document", "raw_materials")
+        assert 'WHERE "BANFN" IN (SELECT "BANFN" FROM raw_ekpo WHERE LTRIM(RTRIM("MATNR")) IN :raw_materials)' in eban
+        assert 'WHERE "EBELN" IN (SELECT "EBELN" FROM raw_ekpo WHERE LTRIM(RTRIM("MATNR")) IN :raw_materials)' in ekbe
+        # No raw EKKO: nothing to limit, the caller keeps the plain view.
+        assert sources._restricted_by_ekpo(session, "ekko", "purchasing_document", "purchasing_document", "x") is None
+
+
+def test_po_lines_keep_only_their_own_documents_and_fall_back_by_number(monkeypatch):
+    ekpo = [{"purchasing_document": "4500000001", "item": "10", "material": "M", "plant": "1300",
+             "order_quantity": "5", "delivery_completed": "", "deletion_indicator": "", "creation_date": "2026-01-10",
+             "purchase_requisition": "1000000001", "item_of_requisition": "10", "purchasing_doc_type": "NB",
+             "created_on": "2026-01-10"}]
+    receipts = [
+        {"purchasing_document": "4500000001", "item": "10", "movement_type": "101", "quantity": "2",
+         "debit_credit_ind": "S", "posting_date": "2026-02-01"},
+        # Another plant's PO for the same material: read with it, never counted here.
+        {"purchasing_document": "4599999999", "item": "10", "movement_type": "101", "quantity": "9",
+         "debit_credit_ind": "S", "posting_date": "2026-02-01"},
+    ]
+    by_number: list = []
+
+    def prefiltered(_db, _sql, table, *_a, params=None):
+        by_number.append(table)
+        return ekpo if table == "ekpo" else []
+
+    monkeypatch.setattr(sources, "_fetch_prefiltered", prefiltered)
+    monkeypatch.setattr(sources, "_fetch_via_ekpo", lambda _db, _sql, table, *_a: receipts if table == "ekbe" else None)
+    lines, _ = sources._po_lines(None, ["M"])
+    (line,) = lines[("M", "1300")]
+    assert [qty for _, qty in line.receipts] == [Decimal(2)]
+    assert by_number == ["ekpo", "eban"]  # EBAN fell back to the read by number; EKBE did not
