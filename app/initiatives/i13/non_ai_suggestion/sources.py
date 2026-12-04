@@ -68,10 +68,8 @@ _MSEG_SINCE = " AND h.posting_date >= :since"
 _EKPO = f"""
     SELECT p.purchasing_document, p.item, p.material, p.plant, p.order_quantity,
            p.delivery_completed, p.deletion_indicator, p.creation_date,
-           p.purchase_requisition, p.item_of_requisition,
-           k.purchasing_doc_type, k.created_on
+           p.purchase_requisition, p.item_of_requisition
     FROM n_ekpo p
-    LEFT JOIN n_ekko k ON k.purchasing_document = p.purchasing_document
     WHERE p.material IN :materials AND {sql_predicate("p.plant")} AND p.purchasing_document <> ''
 """
 
@@ -81,7 +79,20 @@ _EBAN = """
     WHERE purchase_requisition IN :prs
 """
 
-#: The same two reads without the number list: ``_fetch_via_ekpo`` limits them
+#: EKKO is read on its own and matched in Python: joined in SQL, both sides
+#: are trimmed keys with no index, and 6,130 EKPO lines took 26 minutes on prod.
+_EKKO = """
+    SELECT purchasing_document, purchasing_doc_type, created_on
+    FROM n_ekko
+    WHERE purchasing_document IN :pos
+"""
+
+_EKKO_ALL = """
+    SELECT purchasing_document, purchasing_doc_type, created_on
+    FROM n_ekko
+"""
+
+#: The same reads without the number list: ``_fetch_via_ekpo`` limits them
 #: on the server to the documents of these materials' EKPO lines, in one query.
 _EBAN_ALL = """
     SELECT purchase_requisition, item_of_requisition, requisition_date
@@ -211,9 +222,15 @@ def _po_lines(db: Session, materials: list[str]) -> tuple[dict[Key, list[PoLine]
                 requisition_dates[(clean(r["purchase_requisition"]), clean(r["item_of_requisition"]))] = when
 
     pos = sorted({clean(r["purchasing_document"]) for r in lines})
-    receipts: dict[Key, list[tuple[date, Decimal]]] = defaultdict(list)
+    headers: dict[str, Any] = {}
     if pos:
         wanted_pos = set(pos)
+        found = _fetch_via_ekpo(db, _EKKO_ALL, "ekko", "purchasing_document", "purchasing_document", materials)
+        if found is None:
+            found = _fetch_prefiltered(db, _EKKO, "ekko", "purchasing_document", "pos", pos, 10)
+        headers = {clean(r["purchasing_document"]): r for r in found if clean(r["purchasing_document"]) in wanted_pos}
+    receipts: dict[Key, list[tuple[date, Decimal]]] = defaultdict(list)
+    if pos:
         found = _fetch_via_ekpo(db, _EKBE_ALL, "ekbe", "purchasing_document", "purchasing_document", materials)
         if found is None:
             found = _fetch_prefiltered(db, _EKBE, "ekbe", "purchasing_document", "pos", pos, 10)
@@ -232,11 +249,12 @@ def _po_lines(db: Session, materials: list[str]) -> tuple[dict[Key, list[PoLine]
     for r in lines:
         line = (clean(r["purchasing_document"]), clean(r["item"]))
         loaded.add(line)
+        header = headers.get(line[0]) or {}
         ordered = as_decimal(r["order_quantity"])
         state = PoState.OPEN
         # The live rule, po_lines.po_line_state.
         if respect_closed:
-            if clean(r["purchasing_doc_type"]).upper() in non_order or ordered == Decimal("0"):
+            if clean(header.get("purchasing_doc_type")).upper() in non_order or ordered == Decimal("0"):
                 state = PoState.NOT_AN_ORDER
             elif clean(r["deletion_indicator"]) or clean(r["delivery_completed"]).upper() == "X":
                 state = PoState.CLOSED
@@ -247,7 +265,7 @@ def _po_lines(db: Session, materials: list[str]) -> tuple[dict[Key, list[PoLine]
                 po_item=line[1],
                 # EKPO-AEDAT is a last-changed date, so it is never used.
                 created_on=line_created_on(
-                    as_date(r["creation_date"]), as_date(r["created_on"]), requisition_dates.get(requisition)
+                    as_date(r["creation_date"]), as_date(header.get("created_on")), requisition_dates.get(requisition)
                 ),
                 ordered=ordered or Decimal("0"),
                 state=state,
@@ -442,10 +460,6 @@ def _fetch_prefiltered(
             headers = _mkpf_for_mseg(db, f"raw_{name}")
             if headers:
                 fast = fast.replace("JOIN n_mkpf h", f"JOIN {headers} h", 1)
-        if table == "ekpo" and "JOIN n_ekko k" in fast:
-            headers = _restricted_by_ekpo(db, "ekko", "purchasing_document", "purchasing_document", f"raw_{name}")
-            if headers:
-                fast = fast.replace("JOIN n_ekko k", f"JOIN {headers} k", 1)
         statement = text(fast).bindparams(bindparam(name, expanding=True), bindparam(f"raw_{name}", expanding=True))
         try:
             rows: list[Any] = []

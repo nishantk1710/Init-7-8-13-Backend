@@ -460,8 +460,14 @@ def test_requisitions_and_receipts_are_limited_through_ekpo_materials():
 def test_po_lines_keep_only_their_own_documents_and_fall_back_by_number(monkeypatch):
     ekpo = [{"purchasing_document": "4500000001", "item": "10", "material": "M", "plant": "1300",
              "order_quantity": "5", "delivery_completed": "", "deletion_indicator": "", "creation_date": "2026-01-10",
-             "purchase_requisition": "1000000001", "item_of_requisition": "10", "purchasing_doc_type": "NB",
-             "created_on": "2026-01-10"}]
+             "purchase_requisition": "1000000001", "item_of_requisition": "10"},
+            {"purchasing_document": "5500000001", "item": "10", "material": "M", "plant": "1300",
+             "order_quantity": "7", "delivery_completed": "", "deletion_indicator": "", "creation_date": "2026-01-10",
+             "purchase_requisition": "", "item_of_requisition": ""}]
+    # EKKO is read on its own and matched by PO number; 5500000001 is a contract.
+    ekko = [{"purchasing_document": "4500000001", "purchasing_doc_type": "NB", "created_on": "2026-01-09"},
+            {"purchasing_document": "5500000001", "purchasing_doc_type": "MK", "created_on": "2026-01-09"},
+            {"purchasing_document": "4599999999", "purchasing_doc_type": "MK", "created_on": "2026-01-09"}]
     receipts = [
         {"purchasing_document": "4500000001", "item": "10", "movement_type": "101", "quantity": "2",
          "debit_credit_ind": "S", "posting_date": "2026-02-01"},
@@ -476,8 +482,12 @@ def test_po_lines_keep_only_their_own_documents_and_fall_back_by_number(monkeypa
         return ekpo if table == "ekpo" else []
 
     monkeypatch.setattr(sources, "_fetch_prefiltered", prefiltered)
-    monkeypatch.setattr(sources, "_fetch_via_ekpo", lambda _db, _sql, table, *_a: receipts if table == "ekbe" else None)
+    via_ekpo = {"ekbe": receipts, "ekko": ekko}
+    monkeypatch.setattr(sources, "_fetch_via_ekpo", lambda _db, _sql, table, *_a: via_ekpo.get(table))
+    monkeypatch.setattr(sources, "get_settings", lambda: SimpleNamespace(
+        i13_non_order_doc_type_set={"MK"}, i13_open_po_respect_closed=True))
     lines, _ = sources._po_lines(None, ["M"])
-    (line,) = lines[("M", "1300")]
-    assert [qty for _, qty in line.receipts] == [Decimal(2)]
+    order, contract = lines[("M", "1300")]
+    assert [qty for _, qty in order.receipts] == [Decimal(2)]
+    assert (order.state, contract.state) == (PoState.OPEN, PoState.NOT_AN_ORDER)
     assert by_number == ["ekpo", "eban"]  # EBAN fell back to the read by number; EKBE did not
