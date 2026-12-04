@@ -50,6 +50,13 @@ def token_session(login: str, tenant: str | None):
     from sqlalchemy.orm import sessionmaker
 
     parsed = make_url(get_settings().database_url)
+    if not parsed.drivername.startswith("mssql") or not parsed.host:
+        raise SystemExit(
+            f"DATABASE_URL points at {parsed.drivername}://{parsed.host or ''}{':' + str(parsed.port) if parsed.port else ''}, "
+            "not an Azure SQL server. Set it in THIS terminal first, e.g. "
+            '$env:DATABASE_URL = "mssql+pyodbc://<server>.database.windows.net:1433/<database>'
+            '?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes"'
+        )
     kw = {"tenant_id": tenant} if tenant else {}
     credential = (
         DeviceCodeCredential(**kw) if login == "device" else InteractiveBrowserCredential(login_hint=parsed.username or None, **kw)
