@@ -257,12 +257,18 @@ class Settings(BaseSettings):
     # 2026-10-15). DepartmentCodeSet is the other: VZI's department list,
     # exposed by SAP on 22-23 Oct 2026, merged into raw_dept_codes (in-scope
     # plants only; the table is created by the first pull where it does not
-    # exist). Small sets only -- a full OData read of a large one is refused at
-    # the read ceiling. Off by default, like the other timers.
+    # exist). RequestApprovalSet (the reservation request approval matrix,
+    # ZMM_RESAPPR, 409 rows on QA) and ReleaseCodeDescriptionSet (release-code
+    # names, T16FD, 495) came with SAP's December 2026 transport; on a system
+    # whose snapshot predates it they are reported as unknown sets and the
+    # rest of the pull runs. Small sets only -- a full OData read of a large
+    # one is refused at the read ceiling. Off by default, like the other timers.
     odata_full_pull_enabled: bool = False
 
     # Comma-separated entity sets.
-    odata_full_pull_sets: str = "MaterialValuationSet,DepartmentCodeSet"
+    odata_full_pull_sets: str = (
+        "MaterialValuationSet,DepartmentCodeSet,RequestApprovalSet,ReleaseCodeDescriptionSet"
+    )
 
     # Day of the week (0 = Monday ... 6 = Sunday) and hour, UTC. Sunday
     # 02:00 UTC is 04:00 in South Africa, after the I13 build window.
@@ -344,6 +350,7 @@ class Settings(BaseSettings):
     # earlier than this many months ago. Measured on PRD (24 Nov 2026): 49,331
     # POs have an "open" item by the flags alone -- most from 2013-2016, never
     # closed in SAP -- and 1,117 have such a line due in the last 12 months.
+    # The same bound applies to reservation requests, by their creation date.
     open_docs_due_months: int = 12
 
     # --- Rows SAP no longer returns: confirm, archive, delete ---------------

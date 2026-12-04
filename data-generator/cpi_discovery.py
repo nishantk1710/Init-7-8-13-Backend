@@ -122,9 +122,14 @@ SERVICES = {
     ADD_SRV: ["GoodsMovementItemSet", "InfoRecordOrgSet", "InfoRecordSet", "MaterialDescriptionSet",
               "MaterialDocumentHeaderSet", "MaterialPlantSet", "MaterialSet", "POHistorySet",
               "POScheduleLineSet", "PurchaseOrderItemSet", "PurchaseOrderSet", "PurchaseRequisitionSet",
-              "StorageLocationStockSet", "VendorSet"],
+              "StorageLocationStockSet", "VendorSet",
+              # Added by SAP: department codes (Oct 2026), release-code names (Dec 2026).
+              "DepartmentCodeSet", "ReleaseCodeDescriptionSet"],
     TAB_SRV: ["BatchStockSet", "ChangeDocHeaderSet", "ChangeDocItemSet", "MaterialValuationSet",
-              "MonthlyMovementStatisticSet", "ReservationItemSet", "StockMovementStatisticSet"],
+              "MonthlyMovementStatisticSet", "ReservationItemSet", "StockMovementStatisticSet",
+              # Added by SAP in the December 2026 transport: reservation requests
+              # (ZMM_RESREQ, ZMM_RESREQ_ITM) and their approval matrix (ZMM_RESAPPR).
+              "ReservationRequestDetailsSet", "ReservationRequestItemSet", "RequestApprovalSet"],
     GP_SRV: ["GatePassHeaderSet", "GatePassItemSet", "GatePassReturnSet"],
 }
 
@@ -824,8 +829,16 @@ def count_of(s, token, api_path, flt):
             COUNT_DUMPS.add(api_path)
     r2, token = cpi_get(s, token, api_path, f"$filter={flt}&$inlinecount=allpages&$top=1&{JSON}", retries=1)
     if r2.status_code == 200:
-        _, _, inline = parse_json_feed(r2.text)
+        rows, _, inline = parse_json_feed(r2.text)
         if inline is not None and str(inline).isdigit():
+            # A page of $top=1 with no row means the filter matched nothing,
+            # whatever the inline count says. Some sets answer the UNFILTERED
+            # total there: ReservationRequestDetailsSet (DEV and QA, 4 Dec
+            # 2026) gave __count 230,080 with an empty page for
+            # `Crdat eq datetime'1900-01-01...'`, and the sweep recorded a
+            # working filter as IGNORED.
+            if int(inline) > 0 and not rows:
+                return 0, 200, token
             return int(inline), 200, token
     return None, (status if status != 200 else r2.status_code), token
 

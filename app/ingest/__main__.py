@@ -5,6 +5,7 @@
     python -m app.ingest --load  --all           storage -> Azure SQL
     python -m app.ingest --fetch --load --all    both, in order
     python -m app.ingest --fetch --set MaterialPlantSet
+    python -m app.ingest --first-load --set ReservationRequestItemSet   whole, merged in blocks
 
 Fetch and load are separate flags rather than one command because they fail for
 unrelated reasons and recover differently. A load that fails can be rerun
@@ -157,6 +158,30 @@ def _parser() -> argparse.ArgumentParser:
             "from SAP by key and compare with raw_<table> field by field. "
             "Read-only unless --repair. With --set NAME, that one set."
         ),
+    )
+    parser.add_argument(
+        "--first-load",
+        action="store_true",
+        help=(
+            "with --set NAME: read the set whole over OData in key order and merge it "
+            "into raw_<table> in blocks (--block rows at a time), then compare the keys "
+            "read with SAP's $count. For the large OData-only tables the hourly delta "
+            "waits for (the reservation requests), and to bring new columns to rows the "
+            "nightly refresh does not reach. Safe to re-run. Holds the delta's lock."
+        ),
+    )
+    parser.add_argument(
+        "--block",
+        metavar="N",
+        type=int,
+        help="with --first-load: rows merged at a time (default 20000)",
+    )
+    parser.add_argument(
+        "--start-at",
+        metavar="ROW",
+        type=int,
+        default=0,
+        help="with --first-load: resume from this row, as a failed run reports it",
     )
     parser.add_argument(
         "--sample",
@@ -550,6 +575,40 @@ def _sap_removed_restore(row_id: int) -> int:
             lock.release()
 
 
+def _first_load(args) -> int:
+    """One set read whole and merged in blocks, under the delta's lock."""
+    from app.core.db import get_engine
+    from app.ingest.first_load import DEFAULT_BLOCK_ROWS, first_load
+    from app.ingest.scheduler import FULL_PULL_DELTA_WAIT_MS, LOCK_NAME, _Lock
+
+    if not args.set:
+        print("Name the set: --first-load --set NAME, e.g. ReservationRequestDetailsSet.")
+        return 2
+    spec = spec_for(args.set)
+    if args.start_at < 0:
+        print("--start-at is a row number, 0 or more.")
+        return 2
+
+    # The hourly cycle merges into the same tables. Held for the whole load:
+    # a cycle that ticks meanwhile finds the lock taken and skips that hour.
+    lock = None
+    if get_engine().dialect.name == "mssql":
+        lock = _Lock(LOCK_NAME, timeout_ms=FULL_PULL_DELTA_WAIT_MS)
+        if not lock.acquire():
+            print("A delta cycle held the ingest lock too long; nothing loaded. Try again.")
+            return 1
+    try:
+        result = first_load(
+            spec, block_rows=args.block or DEFAULT_BLOCK_ROWS, start_at=args.start_at,
+            progress=lambda line: print(line, flush=True),
+        )
+    finally:
+        if lock is not None:
+            lock.release()
+    print(result.describe())
+    return 0 if result.complete or (result.error is None and result.start_at) else 1
+
+
 def _sync_audit(args) -> int:
     """The sync audit, by hand: the configured list, or one set."""
     from app.ingest import sync_audit
@@ -707,14 +766,16 @@ def _csv(args) -> int:
 
 
 def _odata_only_tables() -> int:
-    """The tables no CSV extract fills -- Department Codes (app/ingest/odata_tables.py)
-    -- read whole over OData and merged, so ``--csv-load --all`` leaves no raw
-    table behind. Their SAP table name is not one the CSV job is known to
-    accept, so they cannot ride the CSV request itself. Returns failures."""
+    """The tables no CSV extract fills -- Department Codes and the other small
+    reference sets (app/ingest/odata_tables.py) -- read whole over OData and
+    merged, so ``--csv-load --all`` leaves no raw table behind. Their SAP table
+    name is not one the CSV job is known to accept, so they cannot ride the CSV
+    request itself. The large ones are left to ``--first-load``. Returns
+    failures."""
     from app.ingest.odata_tables import ODATA_TABLES
     from app.ingest.scheduler import run_odata_full_pull_cycle
 
-    names = [t.entity_set for t in ODATA_TABLES]
+    names = [t.entity_set for t in ODATA_TABLES if not t.first_load]
     print(f"\nOData-only tables, read whole and merged: {', '.join(names)}\n")
     summary = run_odata_full_pull_cycle(names)
     if summary["pulled"]:
@@ -943,6 +1004,8 @@ def main(argv: list[str] | None = None) -> int:
         return _sap_removed_restore(args.sap_removed_restore)
     if args.sync_audit:
         return _sync_audit(args)
+    if args.first_load:
+        return _first_load(args)
     if args.csv_pull or args.csv_load or args.csv_verify or args.csv_download:
         return _csv(args)
 

@@ -503,11 +503,15 @@ def run_full_refresh_cycle() -> dict:
             summary["errors"].append(f"{result.sap_table}: load {result.status} -- {result.error or ''}")
 
     # 3. OData sets merged into raw_<table> for the fields CSV lacks, then the
-    #    tables no CSV extract fills at all (odata_tables: Department Codes).
+    #    tables no CSV extract fills at all (odata_tables: Department Codes,
+    #    the approval matrix, the release-code names). Not the ones only
+    #    --first-load may fill whole: their delta and the open-documents
+    #    re-read keep them current, and a whole read here is the very pull
+    #    --first-load exists to avoid.
     from app.ingest.odata_tables import ODATA_TABLES
 
     names = settings.full_refresh_odata_set_list
-    names += [t.entity_set for t in ODATA_TABLES if t.entity_set not in names]
+    names += [t.entity_set for t in ODATA_TABLES if t.entity_set not in names and not t.first_load]
     for name in names:
         try:
             detail = _pull_whole_and_merge(name, settings.ingest_prefix)

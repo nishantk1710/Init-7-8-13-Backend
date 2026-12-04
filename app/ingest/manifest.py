@@ -353,10 +353,34 @@ DELTAS: dict[str, Delta] = {
     "GatePassHeaderSet": Delta(field="ZzdeltaDate", literal=LITERAL_DATS),
     "GatePassItemSet": Delta(field="ZzdeltaDate", literal=LITERAL_DATS),
     "GatePassReturnSet": Delta(field="ZzdeltaDate", literal=LITERAL_DATS),
+    #
+    # --- Reservation requests (SAP's December 2026 transport) ----------------
+    #
+    # ZMM_RESREQ by its creation date (Edm.DateTime; `Crdat ge datetime'...'`
+    # honoured on DEV 1 Dec and on QA 4 Dec 2026, 4 of 4 rows on or after the
+    # day). A creation date catches new requests only; an approval is written
+    # on the ITEMS and moves nothing here (Chdat, the header's change date, is
+    # empty on 91% of QA headers). So the window reaches back 30 days -- about
+    # 300 requests at QA's 2026 rate -- and the items of every request in it
+    # are re-read through it (below). The hand-over memory
+    # (fetch.ParentWindowMemory) skips an unchanged header within one window,
+    # and the window's start moves every day, so that is one re-read of a
+    # month's items a day, not every hour. What keeps approvals current
+    # through the day is the open-documents re-read, three times a day, of
+    # every request still open whatever its age (open_docs).
+    "ReservationRequestDetailsSet": Delta(field="Crdat", lookback_days=30),
+    # ZMM_RESREQ_ITM (with ZMM_RESAPPR's approvals folded in) has no filter
+    # SAP will honour but its keys: Matnr, Werks, Appr1stat and Reqdat answer
+    # HTTP 500 on DEV and QA. Re-read for every request its parent's window
+    # names, by Resreqnr (honoured on DEV and QA).
+    "ReservationRequestItemSet": Delta(via=("ReservationRequestDetailsSet",), via_key="Resreqnr"),
+    #
     # MBEW has no date and is a price table: refreshed whole, weekly, by the
     # scheduler's OData full pull (ODATA_FULL_PULL_SETS). Not a delta.
     # DepartmentCodeSet likewise: a small reference list with no date, read
-    # whole weekly into raw_dept_codes (app/ingest/odata_tables.py).
+    # whole weekly into raw_dept_codes (app/ingest/odata_tables.py). So are
+    # RequestApprovalSet (the approval matrix, 409 rows on QA) and
+    # ReleaseCodeDescriptionSet (release-code names, 495).
 }
 
 
@@ -513,6 +537,26 @@ def delta_support() -> dict[tuple[str, str, str], str]:
             (row["entity_set"], row["property"], row["literal"]): row["verdict"]
             for row in csv.DictReader(handle)
         }
+
+
+def window_measured(spec: IngestSpec) -> bool:
+    """Whether this set's own delta window is measured HONOURED on this system,
+    in the literal shape fetch sends (or carries a ``verified`` citation).
+
+    The question the client's filter guard (``filters.check_filter``) cannot
+    answer for a delta field: it reads filter_support.csv, whose impossible
+    value is a word (``'ZZ~NOPE'``), and a date SAP re-typed to Edm.String can
+    answer that with HTTP 500 while serving every well-formed day -- VendorSet's
+    Erdat and MaterialDescriptionSet's Ersda did exactly that on DEV and QA
+    (4 Dec 2026), both HONOURED in delta_support.csv. Where this says yes, the
+    window is read past that guard.
+    """
+    delta = spec.delta
+    if delta is None or not delta.direct:
+        return False
+    if delta.verified:
+        return True
+    return delta_support().get((spec.name, delta.field or "", delta.literal)) == HONOURED
 
 
 def unverified_deltas() -> dict[str, list[str]]:

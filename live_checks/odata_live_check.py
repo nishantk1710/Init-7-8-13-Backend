@@ -410,15 +410,14 @@ CATALOGUE: tuple[Table, ...] = (
     _t("RESB", "ReservationItemSet", "I07 I08 I13", "RSNUM RSPOS",
        "RSNUM RSPOS XLOEK KZEAR MATNR WERKS LGORT CHARG SOBKZ BDTER BDMNG MEINS SHKZG ENMNG "
        "ENWRT WAERS BANFN BNFPO AUFNR BWART UMWRK UMLGO POSTP SGTXT EBELN EBELP EKGRP WEMPF "
-       "MATKL LIFNR ABLAD ZZXBLNR BEDNR ZZAISESSION",
+       "MATKL LIFNR ABLAD BEDNR ZZAISESSION",
        "RSNUM:I13 RSPOS:I13 MATNR:I13 WERKS:I13 LGORT:I13 BDTER:I13 BDMNG:I13 MEINS:I13 ENMNG:I13 "
        "ENWRT:I13 BANFN:I13 BNFPO:I13 AUFNR:I13 BWART:I13 UMWRK:I13 UMLGO:I13 WEMPF:I13 XLOEK:I13 "
        "KZEAR:I13 ZZAISESSION:I13 BEDNR:I08,I13",
        {"XLOEK": "blank = not deleted (open demand)", "KZEAR": "blank = not final issue",
         "WEMPF": "requester proxy", "AUFNR": "next stitching key (I13 s7.5)",
         "ZZAISESSION": "session identifier - REQUIRED AND ABSENT (I13 s7.2)",
-        "BEDNR": "designated session carrier - asked for in I08 FRS s7",
-        "ZZXBLNR": "session-ID read-back candidate"}),
+        "BEDNR": "designated session carrier - asked for in I08 FRS s7"}),
     _t("EKKO", "PurchaseOrderSet", "I07 I08 I13", "EBELN",
        "EBELN BUKRS BSART LOEKZ AEDAT BEDAT ERNAM LIFNR EKORG EKGRP WAERS",
        "AEDAT:I07 BSART:I08",

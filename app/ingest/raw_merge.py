@@ -87,8 +87,10 @@ A KEY SAP LEAVES BLANK ON PURPOSE is different: MBEW's valuation type is
 empty for every material valued as a whole. Those rows are kept and matched
 blank to blank, never "repaired" (``manifest.BLANK_ALLOWED_KEYS``).
 
-A SET NO CSV EXTRACT CARRIES (``odata_tables``: the department codes) has its
-raw table created by its first full pull, holds only in-scope plants, and is
+A SET NO CSV EXTRACT CARRIES (``odata_tables``: the department codes, the
+reservation requests, the approval matrix, the release-code names) has its
+raw table created by its first merge -- key columns bounded and indexed
+(``owned_table``) -- holds only in-scope plants where it has a plant, and is
 merged into whatever column names a hand load gave it first.
 
 WHAT IT TELLS THE SNAPSHOTS
@@ -387,6 +389,32 @@ def staging_type(raw_type: Any) -> Any:
     return Unicode(length) if isinstance(length, int) and length > 0 else UnicodeText
 
 
+def owned_table(table: str, columns: list[str], key_columns: list[str]) -> Table:
+    """A raw table only an OData set fills, as its first merge creates it.
+
+    Every column unbounded text, as the CSV route builds its tables -- except
+    the key: bounded to what an index may hold (``key_column_chars``) and
+    indexed in key order, as the CSV load indexes its tables (``csv_load``,
+    KEY INDEX). Every later merge matches on that key; unindexed, each one
+    reads the whole table, which is how the MCHB merge on nonprod stalled
+    (25 Nov 2026). Not unique, for the same reason the CSV load's index is
+    not: a key repeated by SAP must not refuse the merge.
+    """
+    from sqlalchemy import Index
+
+    from app.seed.sqlserver import key_column_chars
+
+    width = key_column_chars(len(key_columns))
+    keyed = set(key_columns)
+    created = Table(
+        table, MetaData(),
+        *[Column(c, Unicode(width) if c in keyed else UnicodeText) for c in columns],
+    )
+    if key_columns:
+        Index(f"ix_{table}_key", *[created.c[c] for c in key_columns])
+    return created
+
+
 def _column_type_sql(engine: Engine) -> str:
     return "nvarchar(max)" if engine.dialect.name == "mssql" else "TEXT"
 
@@ -530,7 +558,10 @@ def merge(
 
         with engine.begin() as conn:
             if not exists:
-                Table(table, MetaData(), *[Column(c, UnicodeText) for c in present]).create(conn)
+                created = owned_table(table, present, key_columns)
+                created.create(conn)
+                # Staged at the same widths, so the key match seeks the index.
+                raw_types = {c.name: c.type for c in created.columns}
             for column in added:
                 conn.execute(text(_add_column_sql(engine, table, column)))
 
