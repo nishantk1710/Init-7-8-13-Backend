@@ -176,14 +176,19 @@ class TestWindowAndDay:
         row = sized(SMOOTH, bdter=date(2028, 1, 1))
         assert row["window_months"] == 12
 
-    def test_without_crdat_the_requirement_date_stands_in(self):
-        row = sized(SMOOTH, created=None, bdter=date(2026, 7, 1))
-        assert row["created_on"] == date(2026, 7, 1)
-        assert row["created_on_basis"] == "BDTER"
-        assert row["window_months"] == 1
+    def test_without_crdat_it_is_not_sized(self):
+        # Prod, 3 Dec 2026: undated lines were old open reservations whose
+        # requirement date (31 Dec 2026) merely fell after go-live.
+        assert sized(SMOOTH, created=None, bdter=date(2026, 12, 31)) is None
 
     def test_no_date_at_all_is_not_sized(self):
         assert sized(SMOOTH, created=None, window=1) is None
+
+    def test_newest_reservation_first_by_number_not_text(self):
+        keys = [("990386", "1"), ("4100012345", "2"), ("4100012345", "1"), ("985763", "1")]
+        assert runner.newest_first(keys) == [
+            ("4100012345", "2"), ("4100012345", "1"), ("990386", "1"), ("985763", "1"),
+        ]
 
     def test_history_ends_the_month_before(self):
         assert history_last_month(date(2026, 11, 9), None) == "2026-10"

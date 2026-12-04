@@ -25,6 +25,12 @@ logger = get_logger(__name__)
 
 Key = tuple[str, str]
 
+def newest_first(keys) -> list[Key]:
+    """Highest reservation number first, compared as numbers: as text, "990386"
+    sorts above "4100012345" and an old 6-digit series came first."""
+    return sorted(keys, key=lambda k: (int(k[0]) if k[0].isdigit() else -1, k[0], k[1]), reverse=True)
+
+
 #: Items found unsizable in this process (no live RESB row, or no date at all).
 #: Nothing is stored for them, so without this they would be read again every
 #: run and, past the batch size, keep real ones waiting. A restart re-checks them.
@@ -49,7 +55,8 @@ class RefreshResult:
     def __str__(self) -> str:
         return (
             f"{self.sized} sized of {self.to_size} to size ({self.candidates} Non-AI items); "
-            f"{self.not_in_resb} not in RESB, {self.no_day} undated, {self.remaining} left for the next run"
+            f"{self.not_in_resb} not in RESB, {self.no_day} with no raised date (CRDAT), "
+            f"{self.remaining} left for the next run"
         )
 
 
@@ -76,7 +83,7 @@ def refresh(
     result = RefreshResult(candidates=len(candidates), to_size=len(todo))
     if not (force or only is not None):
         # Newest reservation first, skipping what this process already found unsizable.
-        todo = sorted((k for k in todo if k not in _UNSIZABLE), reverse=True)
+        todo = newest_first(k for k in todo if k not in _UNSIZABLE)
     batch, result.remaining = todo[:limit], max(0, len(todo) - limit)
     if not batch:
         return result

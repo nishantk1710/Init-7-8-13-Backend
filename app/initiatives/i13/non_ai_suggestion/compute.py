@@ -4,8 +4,7 @@ was raised. Pure: every input is handed in, so every rule is a unit test.
 The sizing itself is ``demand_pattern.suggest()`` -- the request screen's rule,
 called, never re-implemented. This module only chooses its inputs:
 
-* the day: RESB-CRDAT, else the requirement date (the Non-AI cutoff's own
-  fallback, recorded as ``created_on_basis = BDTER``);
+* the day: RESB-CRDAT; a line without it is not sized (see ``Line.day``);
 * the history: the 24 full months ending the month before that day (capped at
   ``I13_QTY_PATTERN_LAST_MONTH`` where an extract ends earlier, as on non-prod);
 * the window: from the day to the requirement date; with no requirement date
@@ -80,7 +79,12 @@ class Line:
 
     @property
     def day(self) -> date | None:
-        return self.created_on or self.requirement_date
+        """The day it was raised: RESB-CRDAT only. A line without one is not
+        sized. On prod CRDAT is filled on ~every reservation since 1 Oct 2026,
+        so an undated line is an older open one whose requirement date merely
+        falls after go-live (3 Dec 2026: the first prod preview sized such lines
+        "raised" on 31 Dec 2026, a day still to come)."""
+        return self.created_on
 
 
 @dataclass(frozen=True)

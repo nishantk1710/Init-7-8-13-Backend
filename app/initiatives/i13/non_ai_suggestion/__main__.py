@@ -87,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
             print(result)
             row = store.one(db, key)
             if row is None:
-                print("Nothing stored: not in RESB, deleted, or undated")
+                print("Nothing stored: not in RESB, deleted, or no raised date (CRDAT)")
                 return 1
             print(f"{row.outcome}: reserved {row.reserved_quantity}, suggested {row.suggested}, "
                   f"saving {row.saving_value} {row.currency or ''}")

@@ -88,7 +88,7 @@ def run(db, *, limit: int | None, out: Path) -> int:
     from app.initiatives.i13.non_ai_suggestion import runner, sources
 
     began = time.monotonic()
-    keys = sorted(sources.non_ai_keys(db), reverse=True)
+    keys = runner.newest_first(sources.non_ai_keys(db))
     print(f"Non-AI items (NO_PLAN exceptions): {len(keys)}", flush=True)
     if limit:
         keys = keys[:limit]
@@ -135,13 +135,21 @@ def run(db, *, limit: int | None, out: Path) -> int:
                 v["reason"],
             )])
 
-    print(f"\nSized {len(rows)} (not in RESB / deleted: {len(unsizable) - no_day}, undated: {no_day}) "
-          f"in {time.monotonic() - began:.0f} s")
+    print(f"\nSized {len(rows)} (not in RESB / deleted: {len(unsizable) - no_day}; "
+          f"no raised date (CRDAT), not sized: {no_day}) in {time.monotonic() - began:.0f} s")
     print("Outcomes:          " + ", ".join(f"{k} {n}" for k, n in outcomes.most_common()))
     print("Raised date from:  " + ", ".join(f"{k} {n}" for k, n in raised_basis.most_common()))
     print("Window from:       " + ", ".join(f"{k} {n}" for k, n in window_basis.most_common())
           + "   (DEFAULT = no requirement date after the raised date -> 1 month)")
     print("Window months:     " + ", ".join(f"{k}: {n}" for k, n in sorted(windows.items(), key=lambda x: (x[0] is None, x[0]))))
+    by_material: Counter = Counter()
+    value_by_material: dict = {}
+    for s in rows:
+        m = s.values["material"]
+        by_material[m] += 1
+        value_by_material[m] = value_by_material.get(m, Decimal(0)) + (s.values["saving_value"] or 0)
+    print("Top materials:     " + ", ".join(
+        f"{m} ({n} lines, R {value_by_material[m]:,.0f})" for m, n in by_material.most_common(5)))
     print(f"Possible saving:   {_n(total_qty)} units, R {total_value:,.2f}")
     print(f"  of which issued more than suggested since: {over_issued} lines (the suggestion would have been short)")
     print(f"\nWritten: {out.resolve()}  (nothing was written to the database)")
