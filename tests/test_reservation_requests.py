@@ -7,6 +7,8 @@ that pages a list the way the real one pages a set.
 
 from __future__ import annotations
 
+import re
+from datetime import date, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -271,6 +273,135 @@ class TestFirstLoad:
 
         assert main(["--first-load"]) == 2
         assert "--first-load --set NAME" in capsys.readouterr().out
+
+
+# --- The two sets SAP does not page: one request per day, and by the headers' keys --------
+
+
+def utc(day: str) -> datetime:
+    return datetime.fromisoformat(day + "T00:00:00+00:00")
+
+
+class DayClient:
+    """Answers a single Crdat condition -- eq, lt or ge one day -- as SAP does
+    for the request headers, and refuses $skip (which SAP does not page)."""
+
+    PATTERN = re.compile(r"Crdat (eq|lt|ge) datetime'(\d{4}-\d{2}-\d{2})T00:00:00'")
+
+    def __init__(self, rows) -> None:
+        self.rows = rows
+        self.reads: list[str | None] = []
+
+    def _match(self, flt):
+        if not flt:
+            return self.rows
+        op, day = self.PATTERN.fullmatch(flt).groups()
+        test = {"eq": lambda d: d == day, "lt": lambda d: d < day, "ge": lambda d: d >= day}[op]
+        return [r for r in self.rows if test(r["Crdat"].date().isoformat())]
+
+    def count(self, name, *, filter=None, allow_unsupported_filter=False):
+        return len(self._match(filter))
+
+    def read(self, name, *, filter=None, top=None, skip=None, order_by=None, allow_unsupported_filter=False, **_):
+        assert skip is None, "a by-day read never pages"
+        self.reads.append(filter)
+        return SimpleNamespace(rows=self._match(filter)[:top], unknown_properties=[])
+
+
+def header(number, day, plant="1300"):
+    return {"Resreqnr": number, "Werks": plant, "Crdat": utc(day), "DeptCode": "10100"}
+
+
+class TestByDay:
+    @pytest.fixture
+    def from_28_nov(self, monkeypatch):
+        monkeypatch.setattr(first_load_mod, "READ_BY", {
+            "ReservationRequestDetailsSet": first_load_mod.ByDay("Crdat", date(2026, 11, 28))})
+
+    def test_one_request_per_day_plus_the_rows_either_side(self, engine, from_28_nov) -> None:
+        client = DayClient([
+            header("RR1", "2026-11-28"), header("RR2", "2026-11-28"), header("RR3", "2026-12-01"),
+            header("RR4", "2026-11-30", plant="3000"),     # out of scope
+            header("RR5", "2026-11-01"),                    # before the first day
+            header("RR6", "2026-12-05"),                    # after "today"
+        ])
+
+        result = first_load_mod.first_load(DETAILS, client=client, engine=engine, today=date(2026, 12, 2))
+
+        assert result.mode == first_load_mod.MODE_BY_DAY and result.complete, result.describe()
+        assert (result.read, result.distinct_keys, result.sap_count) == (6, 6, 6)
+        assert (result.inserted, result.out_of_scope) == (5, 1)
+        assert client.reads[0] == "Crdat lt datetime'2026-11-28T00:00:00'"
+        assert client.reads[1:6] == [f"Crdat eq datetime'2026-{d}T00:00:00'" for d in
+                                     ("11-28", "11-29", "11-30", "12-01", "12-02")]
+        assert client.reads[-1] == "Crdat ge datetime'2026-12-03T00:00:00'"
+        assert fetch(engine, "SELECT COUNT(*) FROM raw_zmm_resreq") == [(5,)]
+
+    def test_nothing_either_side_costs_no_extra_read(self, engine, from_28_nov) -> None:
+        client = DayClient([header("RR1", "2026-11-29")])
+        result = first_load_mod.first_load(DETAILS, client=client, engine=engine, today=date(2026, 11, 30))
+        assert result.complete and len(client.reads) == 3   # 28, 29, 30 Nov
+
+    def test_a_full_page_is_refused_not_trusted(self, engine, from_28_nov, monkeypatch) -> None:
+        monkeypatch.setattr(first_load_mod, "SINGLE_READ_TOP", 2)
+        client = DayClient([header("RR1", "2026-11-28"), header("RR2", "2026-11-29"), header("RR3", "2026-11-29")])
+        result = first_load_mod.first_load(DETAILS, client=client, engine=engine, today=date(2026, 11, 30))
+        assert not result.complete and "2026-11-29 returned 2 rows, a full page" in result.error
+        assert result.inserted == 1, "what was read before it is kept"
+
+    def test_start_at_is_refused_for_a_set_read_by_day(self, engine) -> None:
+        result = first_load_mod.first_load(DETAILS, client=DayClient([]), engine=engine, start_at=100)
+        assert "resumes a paged load" in result.error
+
+
+class KeyClient:
+    """Answers `Resreqnr eq 'a' or Resreqnr eq 'b' ...` with those requests' items."""
+
+    def __init__(self, rows) -> None:
+        self.rows = rows
+        self.reads: list[list[str]] = []
+
+    def read(self, name, *, filter=None, top=None, skip=None, allow_unsupported_filter=False, **_):
+        assert skip is None
+        keys = re.findall(r"Resreqnr eq '([^']*)'", filter)
+        self.reads.append(keys)
+        return SimpleNamespace(rows=[r for r in self.rows if r["Resreqnr"] in keys][:top], unknown_properties=[])
+
+
+def item(number, n, plant="1300"):
+    return {"Resreqnr": number, "Resreqitm": f"{n:04d}", "Werks": plant, "Matnr": "5000012345", "Qtyreq": "2.000"}
+
+
+class TestByParentKeys:
+    def headers(self, engine, numbers):
+        with engine.begin() as c:
+            c.execute(text("CREATE TABLE raw_zmm_resreq (RESREQNR TEXT, WERKS TEXT)"))
+            for n in numbers:
+                c.execute(text("INSERT INTO raw_zmm_resreq VALUES (:n, '1300')"), {"n": n})
+
+    def test_every_header_number_is_read_in_batches(self, engine, monkeypatch) -> None:
+        monkeypatch.setattr(first_load_mod, "KEY_BATCH", 2)
+        self.headers(engine, ["RR1", "RR2", "RR3", "", None, "RR2"])
+        client = KeyClient([item("RR1", 1), item("RR1", 2), item("RR2", 1), item("RR3", 1, plant="3000"),
+                            item("RR9", 1)])    # a request we do not hold: not asked for
+
+        result = first_load_mod.first_load(ITEMS, client=client, engine=engine)
+
+        assert result.mode == first_load_mod.MODE_BY_PARENT_KEYS and result.complete, result.describe()
+        assert client.reads == [["RR1", "RR2"], ["RR3"]]
+        assert (result.read, result.inserted, result.out_of_scope) == (4, 3, 1)
+        assert fetch(engine, "SELECT COUNT(*) FROM raw_zmm_resreq_itm") == [(3,)]
+
+    def test_no_headers_yet_says_to_load_them_first(self, engine) -> None:
+        self.headers(engine, [])
+        result = first_load_mod.first_load(ITEMS, client=KeyClient([]), engine=engine)
+        assert not result.complete and "load ReservationRequestDetailsSet first" in result.error
+
+    def test_a_full_page_is_refused(self, engine, monkeypatch) -> None:
+        monkeypatch.setattr(first_load_mod, "SINGLE_READ_TOP", 2)
+        self.headers(engine, ["RR1"])
+        result = first_load_mod.first_load(ITEMS, client=KeyClient([item("RR1", 1), item("RR1", 2)]), engine=engine)
+        assert not result.complete and "full page" in result.error
 
 
 # --- A measured delta window is read past the impossible-word guard -----------------------
