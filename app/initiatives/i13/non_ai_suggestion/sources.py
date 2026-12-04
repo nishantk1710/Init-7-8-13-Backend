@@ -61,6 +61,9 @@ _MSEG = f"""
      AND m.material_doc_year = h.material_doc_year
     WHERE m.material IN :materials AND {sql_predicate("m.plant")} AND h.posting_date <> ''
 """
+#: Added when the caller knows the earliest posting date it needs: the view's
+#: dates are ISO text, so the comparison is a plain string one on both dialects.
+_MSEG_SINCE = " AND h.posting_date >= :since"
 
 _EKPO = f"""
     SELECT p.purchasing_document, p.item, p.material, p.plant, p.order_quantity,
@@ -229,8 +232,12 @@ def _po_lines(db: Session, materials: list[str]) -> tuple[dict[Key, list[PoLine]
     return by_key, loaded
 
 
-def day_inputs(db: Session, keys: set[Key]) -> dict[Key, DayInputs]:
-    """Today's stock, every movement, and the PO lines of these (material, plant)s."""
+def day_inputs(db: Session, keys: set[Key], *, since: date | None = None) -> dict[Key, DayInputs]:
+    """Today's stock, the movements, and the PO lines of these (material, plant)s.
+
+    ``since``: read only movements posted on or after it (MSEG has every
+    movement ever, and a busy material has years of them). PO lines are never
+    limited -- an old order can still be open on the day."""
     materials = sorted({material for material, _ in keys})
     if not materials:
         return {}
@@ -243,7 +250,8 @@ def day_inputs(db: Session, keys: set[Key]) -> dict[Key, DayInputs]:
 
     moves: dict[Key, list[StockMove]] = defaultdict(list)
     issues: dict[Key, list[dict[str, Any]]] = defaultdict(list)
-    for r in _fetch_prefiltered(db, _MSEG, "mseg", "material", "materials", materials, 18):
+    mseg = (_MSEG + _MSEG_SINCE, {"since": since.isoformat()}) if since else (_MSEG, None)
+    for r in _fetch_prefiltered(db, mseg[0], "mseg", "material", "materials", materials, 18, params=mseg[1]):
         key = (clean(r["material"]), clean(r["plant"]))
         if key not in keys:
             continue
@@ -339,9 +347,10 @@ def _mkpf_for_mseg(db: Session, param: str) -> str | None:
 
 
 def _fetch_prefiltered(
-    db: Session, sql: str, table: str, label: str, name: str, values: list[str], width: int
+    db: Session, sql: str, table: str, label: str, name: str, values: list[str], width: int,
+    params: dict[str, Any] | None = None,
 ) -> list[Any]:
-    """``fetch_in_chunks(db, sql, name, values)`` through the raw prefilter."""
+    """``fetch_in_chunks(db, sql, name, values, params)`` through the raw prefilter."""
     if not values:
         return []
     began = time.monotonic()
@@ -363,7 +372,9 @@ def _fetch_prefiltered(
             rows: list[Any] = []
             for i in range(0, len(values), PREFILTER_CHUNK):
                 chunk = values[i : i + PREFILTER_CHUNK]
-                rows += db.execute(statement, {name: chunk, f"raw_{name}": _raw_spellings(chunk, width)}).mappings().all()
+                rows += db.execute(
+                    statement, {**(params or {}), name: chunk, f"raw_{name}": _raw_spellings(chunk, width)}
+                ).mappings().all()
             logger.info("AI on the day: %s %d rows in %.1f s", table.upper(), len(rows), time.monotonic() - began)
             return rows
         except Exception as exc:  # noqa: BLE001
@@ -371,6 +382,6 @@ def _fetch_prefiltered(
             if "1222" in str(exc):  # a lock timeout is not a reason to read the slow way
                 raise
             logger.warning("AI on the day: raw-prefiltered %s read failed (%s); using the view", table, exc)
-    rows = fetch_in_chunks(db, sql, name, values)
+    rows = fetch_in_chunks(db, sql, name, values, params)
     logger.info("AI on the day: %s %d rows in %.1f s (view)", table.upper(), len(rows), time.monotonic() - began)
     return rows

@@ -265,7 +265,7 @@ def wired(monkeypatch):
 
     monkeypatch.setattr(sources, "non_ai_keys", lambda _db: keys)
     monkeypatch.setattr(sources, "reservation_lines", reservation_lines)
-    monkeypatch.setattr(sources, "day_inputs", lambda _db, pairs: {p: DayInputs(current_stock=Decimal(2)) for p in pairs})
+    monkeypatch.setattr(sources, "day_inputs", lambda _db, pairs, **_kw: {p: DayInputs(current_stock=Decimal(2)) for p in pairs})
     monkeypatch.setattr(runner, "unit_price", lambda _db, m, p: PRICE)
     months = {
         ("5000061849", "1300"): SMOOTH,
@@ -388,7 +388,7 @@ def test_preview_builds_history_from_mseg_and_writes_a_csv(db, monkeypatch, tmp_
     monkeypatch.setattr(sources, "reservation_lines", lambda _db, keys: {
         key: Line("2061800", "1", "5000061849", "1300", RAISED, BY_WINDOW[3], Decimal(40), "EA")})
     # Stock movements are given separately (none here), so stock on the day is 2, as in the pinned example.
-    monkeypatch.setattr(sources, "day_inputs", lambda _db, pairs: {
+    monkeypatch.setattr(sources, "day_inputs", lambda _db, pairs, **_kw: {
         p: DayInputs(current_stock=Decimal(2), issue_rows=issue_rows) for p in pairs})
     monkeypatch.setattr(runner, "unit_price", lambda _db, m, p: PRICE)
 
@@ -402,3 +402,37 @@ def test_preview_builds_history_from_mseg_and_writes_a_csv(db, monkeypatch, tmp_
     assert row["issued_so_far"] == "15"
     assert row["issued_more_than_suggested"] == "True"
     assert db.query(NonAiSuggestionRecord).count() == 0  # nothing stored
+
+
+# --- MSEG is read only from the earliest date a line needs --------------------
+
+
+def test_movements_from_is_a_month_before_the_earliest_history():
+    early = Line("1", "1", "M", "1300", date(2026, 6, 15), None, Decimal(1), "EA")
+    late = Line("2", "1", "M", "1300", date(2026, 11, 3), None, Decimal(1), "EA")
+    undated = Line("3", "1", "M", "1300", None, None, Decimal(1), "EA")
+    # Raised 15 Jun 2026: history Jun 2024 .. May 2026, so from 1 May 2024.
+    assert runner.movements_from([late, undated, early], None, 24) == date(2024, 5, 1)
+    # A cap ends the history earlier, and the start moves back with it.
+    # Cap Mar 2026: history Apr 2024 .. Mar 2026, so from 1 Mar 2024.
+    assert runner.movements_from([late], "2026-03", 24) == date(2024, 3, 1)
+    # A one-month history still reaches back to the day itself or before.
+    assert runner.movements_from([late], None, 1) == date(2026, 9, 1)
+    assert runner.movements_from([undated], None, 24) is None
+
+
+def test_mseg_read_is_bounded_and_po_lines_are_not(monkeypatch):
+    seen: dict = {}
+
+    def fetch(_db, sql, table, *_a, params=None):
+        seen[table] = (sql, params)
+        return []
+
+    monkeypatch.setattr(sources, "_fetch_prefiltered", fetch)
+    sources.day_inputs(None, {("M", "1300")}, since=date(2024, 5, 1))
+    sql, params = seen["mseg"]
+    assert "h.posting_date >= :since" in sql and params == {"since": "2024-05-01"}
+    assert seen["ekpo"][1] is None
+
+    sources.day_inputs(None, {("M", "1300")})
+    assert ":since" not in seen["mseg"][0] and seen["mseg"][1] is None

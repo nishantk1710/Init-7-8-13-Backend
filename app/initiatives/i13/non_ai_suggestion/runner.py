@@ -9,6 +9,7 @@ it to the end. Reads first, then writes, then the caller commits.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from collections.abc import Callable
 from typing import Any
 
@@ -122,6 +123,23 @@ def movement_history(material: str, plant: str, last_month: str, months: int, in
     return dp.history_window(pairs, last_month, months), last_month
 
 
+def movements_from(lines: Any, cap: str | None, months: int) -> date | None:
+    """The earliest posting date any of ``lines`` needs from MSEG: one month
+    before the start of its ``months`` of history (a reversal there may pair
+    with an issue just before), and never after its own day (the stock rebuild
+    walks back from today to the day). None when no line has a day."""
+    earliest: date | None = None
+    for line in lines:
+        day = line.day
+        if day is None:
+            continue
+        year, month = map(int, history_last_month(day, cap).split("-"))
+        index = year * 12 + month - 1 - months
+        start = min(date(index // 12, index % 12 + 1, 1), day)
+        earliest = start if earliest is None else min(earliest, start)
+    return earliest
+
+
 def size_keys(
     db: Session, keys: list[Key], *, history_from: HistoryFrom, inputs_out: dict | None = None
 ) -> tuple[list[Sized], set[Key], int]:
@@ -135,7 +153,7 @@ def size_keys(
     lines = sources.reservation_lines(db, keys)
     unsizable = {k for k in keys if k not in lines}
     pairs = {(line.material, line.plant) for line in lines.values()}
-    inputs = sources.day_inputs(db, pairs)
+    inputs = sources.day_inputs(db, pairs, since=movements_from(lines.values(), cap, months))
     if inputs_out is not None:
         inputs_out.update(inputs)
     prices: dict[Key, UnitPrice] = {pair: unit_price(db, *pair) for pair in pairs}

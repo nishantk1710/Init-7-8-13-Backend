@@ -54,8 +54,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "preview":
         from pathlib import Path
 
+        from app.core.config import get_settings
+        from app.core.logging import configure_logging
         from app.initiatives.i13.non_ai_suggestion import preview
 
+        configure_logging(get_settings())  # each SAP table read prints its rows and seconds
         if args.login:
             db = preview.token_session(args.login, args.tenant)
         else:
