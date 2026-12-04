@@ -62,7 +62,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
-from app.ingest.fetch import KEY_BATCH, combine, delta_literal, odata_literal
+from app.ingest.fetch import KEY_BATCH, SINGLE_PAGE_TOP, combine, delta_literal, odata_literal
 from app.ingest.manifest import LITERAL_DATETIME, IngestSpec, spec_for
 from app.ingest.raw_merge import MERGED, merge, raw_table_for, sap_field
 from app.integrations.sap.client import SapClient
@@ -73,9 +73,10 @@ logger = get_logger(__name__)
 # once as the staging insert, so this is what bounds the load's footprint.
 DEFAULT_BLOCK_ROWS = 20_000
 
-# The one page a by-day or by-key request is read in. A page that comes back
+# The one page a by-day or by-key request is read in -- the same bound the
+# delta uses for these sets (fetch.SINGLE_PAGE_TOP). A page that comes back
 # this full may have been clipped, so it is refused, not trusted.
-SINGLE_READ_TOP = 5_000
+SINGLE_READ_TOP = SINGLE_PAGE_TOP
 
 MODE_PAGED = "paged"
 MODE_BY_DAY = "by day"

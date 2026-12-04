@@ -268,8 +268,78 @@ def combine(*clauses: str | None) -> str | None:
     return " and ".join(f"({c})" for c in present)
 
 
+# The most rows one request may return, for a set SAP does not page
+# (manifest.UNPAGEABLE). Such a set is read in single requests, never with
+# $skip, and a request that comes back this full may have been clipped -- it
+# is refused rather than trusted.
+SINGLE_PAGE_TOP = 5_000
+
+
+@dataclass
+class _Page:
+    """One request read in a single page, in the shape ``_Read.absorb`` takes."""
+
+    rows: list[dict]
+    expected: int | None
+    duplicate_keys: int
+    unknown_properties: list[str]
+    truncated: bool = False
+    order_by: tuple[str, ...] = ()
+    order_by_degraded: bool = False
+
+
+def _single_page(client: SapClient, spec: IngestSpec, expression: str | None, label: str) -> _Page:
+    """``expression``'s rows in ONE request. Raises if the page came back full."""
+    page = client.read(spec.name, filter=expression, top=SINGLE_PAGE_TOP, allow_unsupported_filter=True)
+    if len(page.rows) >= SINGLE_PAGE_TOP:
+        raise ValueError(
+            f"{spec.name}: {label} returned {len(page.rows):,} rows, a full page. SAP does not "
+            "page this set, so a larger read cannot be trusted to hold every row."
+        )
+    return _Page(page.rows, len(page.rows), count_duplicate_keys(page.rows, spec.identity_keys),
+                 list(page.unknown_properties or []))
+
+
+def _read_window_unpaged(client: SapClient, spec: IngestSpec, since: str) -> _Read:
+    """The window of a set SAP does not page: one request when it fits a page,
+    one request per day when it does not (plus one for anything dated after
+    today), each in a single page. A date RANGE is no way out: on these sets
+    ``field ge X and field lt Y`` answers the whole set."""
+    delta = spec.delta
+    assert delta is not None and delta.field is not None
+    required = spec.required_filter
+    expression = window_filter(spec, since)
+    read = _Read()
+    counted = client.count(spec.name, filter=expression, allow_unsupported_filter=True)
+    if counted is not None and counted < SINGLE_PAGE_TOP:
+        logger.info("%s: delta $filter=%s (%d row(s), one request)", spec.name, expression, counted)
+        read.absorb(_single_page(client, spec, expression, f"the window from {since}"))
+        return read
+    first = as_day(since)
+    today = datetime.now(timezone.utc).date()
+    if first is None:
+        raise ValueError(f"{spec.name}: window start {since!r} is not a day")
+    logger.info("%s: window from %s holds %s row(s), more than one request takes; reading it day by day",
+                spec.name, first, counted if counted is not None else "an unknown number of")
+    day = first
+    while day <= today:
+        clause = combine(required, f"{delta.field} eq {delta_literal(day, delta.literal)}")
+        read.absorb(_single_page(client, spec, clause, str(day)))
+        day += timedelta(days=1)
+    later = combine(required, f"{delta.field} ge {delta_literal(today + timedelta(days=1), delta.literal)}")
+    if client.count(spec.name, filter=later, allow_unsupported_filter=True):
+        read.absorb(_single_page(client, spec, later, f"after {today}"))
+    read.duplicate_keys = count_duplicate_keys(read.rows, spec.identity_keys)
+    return read
+
+
 def _read_whole(client: SapClient, spec: IngestSpec) -> _Read:
     """Every row a set will give us, honouring any predicate it demands."""
+    if not spec.pageable:
+        raise ValueError(
+            f"SAP does not page {spec.name}, so a full pull would lose and repeat rows. "
+            f"Fill it with: python -m app.ingest --first-load --set {spec.name}"
+        )
     required = spec.required_filter
     read = _Read()
     if required:
@@ -304,6 +374,8 @@ def _read_direct(client: SapClient, spec: IngestSpec, since: str) -> _Read:
     evidence is an impossible WORD, which a re-typed date can answer with
     HTTP 500 while honouring every real day.
     """
+    if not spec.pageable:
+        return _read_window_unpaged(client, spec, since)
     expression = window_filter(spec, since)
     logger.info("%s: delta $filter=%s", spec.name, expression)
     read = _Read()
@@ -335,6 +407,10 @@ def _read_keys(
             spec.required_filter,
             " or ".join(f"{via_key} eq {odata_literal(key, edm)}" for key in chunk),
         )
+        if not spec.pageable:
+            # Fifty documents' rows in one request, never paged (UNPAGEABLE).
+            read.absorb(_single_page(client, spec, clause, f"{via_key} {chunk[0]}..{chunk[-1]}"))
+            continue
         read.absorb(
             client.read_all(
                 spec.name, filter=clause, allow_unsupported_filter=bool(spec.required_filter)

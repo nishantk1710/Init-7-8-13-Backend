@@ -8,7 +8,7 @@ that pages a list the way the real one pages a set.
 from __future__ import annotations
 
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -402,6 +402,73 @@ class TestByParentKeys:
         self.headers(engine, ["RR1"])
         result = first_load_mod.first_load(ITEMS, client=KeyClient([item("RR1", 1), item("RR1", 2)]), engine=engine)
         assert not result.complete and "full page" in result.error
+
+
+# --- The hourly delta never pages these sets either ---------------------------------------
+
+
+class TestUnpagedDelta:
+    """The delta's own reads of the two request sets: single requests only.
+    The fakes have no read_all, so any paged read fails the test."""
+
+    def test_only_the_request_sets_are_unpageable(self) -> None:
+        from app.ingest.manifest import UNPAGEABLE, specs
+
+        assert {s.name for s in specs() if not s.pageable} == {
+            "ReservationRequestDetailsSet", "ReservationRequestItemSet"}
+        assert set(first_load_mod.READ_BY) <= UNPAGEABLE
+
+    def test_a_window_that_fits_one_page_is_one_request(self) -> None:
+        from app.ingest import fetch
+
+        today = datetime.now(timezone.utc).date()
+        since = today - timedelta(days=2)
+        client = DayClient([header("RR1", str(today - timedelta(days=1))), header("RR2", str(today)),
+                            header("RR0", str(today - timedelta(days=40)))])
+
+        read = fetch._read_direct(client, DETAILS, since.isoformat())
+
+        assert sorted(r["Resreqnr"] for r in read.rows) == ["RR1", "RR2"]
+        assert client.reads == [f"Crdat ge datetime'{since}T00:00:00'"]
+        assert read.shortfall() is None
+
+    def test_a_window_too_big_for_one_page_is_read_day_by_day(self, monkeypatch) -> None:
+        from app.ingest import fetch
+
+        monkeypatch.setattr(fetch, "SINGLE_PAGE_TOP", 3)
+        today = datetime.now(timezone.utc).date()
+        d = lambda n: str(today + timedelta(days=n))  # noqa: E731
+        client = DayClient([header("RR1", d(-2)), header("RR2", d(-2)), header("RR3", d(-1)),
+                            header("RR4", d(0)), header("RR5", d(1)), header("RR0", d(-9))])
+
+        read = fetch._read_direct(client, DETAILS, d(-2))
+
+        assert sorted(r["Resreqnr"] for r in read.rows) == ["RR1", "RR2", "RR3", "RR4", "RR5"]
+        assert client.reads == [f"Crdat eq datetime'{d(n)}T00:00:00'" for n in (-2, -1, 0)] + [
+            f"Crdat ge datetime'{d(1)}T00:00:00'"]
+        assert read.shortfall() is None and read.duplicate_keys == 0
+
+    def test_a_single_day_too_big_for_one_page_is_refused(self, monkeypatch) -> None:
+        from app.ingest import fetch
+
+        monkeypatch.setattr(fetch, "SINGLE_PAGE_TOP", 2)
+        today = str(datetime.now(timezone.utc).date())
+        client = DayClient([header("RR1", today), header("RR2", today)])
+        with pytest.raises(ValueError, match="a full page"):
+            fetch._read_direct(client, DETAILS, today)
+
+    def test_items_by_key_are_one_page_per_batch(self) -> None:
+        from app.ingest import fetch
+
+        client = KeyClient([item("RR1", 1), item("RR1", 2), item("RR2", 1)])
+        read = fetch._read_keys(client, ITEMS, ["RR1", "RR2"])
+        assert len(read.rows) == 3 and client.reads == [["RR1", "RR2"]]
+
+    def test_a_whole_read_is_refused_and_points_at_the_first_load(self) -> None:
+        from app.ingest import fetch
+
+        with pytest.raises(ValueError, match="--first-load --set ReservationRequestItemSet"):
+            fetch._read_whole(object(), ITEMS)
 
 
 # --- A measured delta window is read past the impossible-word guard -----------------------
