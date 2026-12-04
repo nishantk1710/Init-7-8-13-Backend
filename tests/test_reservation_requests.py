@@ -404,6 +404,33 @@ class TestByParentKeys:
         assert not result.complete and "full page" in result.error
 
 
+# --- Requisition numbers: OData's '70' is the table's '0000000070' ----------------------
+
+
+class TestRequisitionNumbers:
+    """The nonprod backfill of 4 Dec inserted 6,211 short-keyed twins of QA's
+    low-numbered requisitions; the merge now pads the number as the CSV holds it."""
+
+    def test_padding(self) -> None:
+        assert raw_merge.internal_number("70", 10) == "0000000070"
+        assert raw_merge.internal_number("1000326785", 10) == "1000326785"
+        assert raw_merge.internal_number("0000000070", 10) == "0000000070"
+        assert raw_merge.internal_number("RR10001", 10) == "RR10001"
+        assert raw_merge.internal_number(None, 10) is None
+
+    def test_a_short_number_updates_its_padded_row_instead_of_adding_a_twin(self, engine) -> None:
+        with engine.begin() as c:
+            c.execute(text("CREATE TABLE raw_eban (BANFN TEXT, BNFPO TEXT, BADAT TEXT, FRGGR TEXT, ZZCSVONLY TEXT)"))
+            c.execute(text("INSERT INTO raw_eban VALUES ('0000000070', '00010', '04.03.2019', NULL, 'kept')"))
+
+        result = raw_merge.merge(spec_for("PurchaseRequisitionSet"), [
+            {"Banfn": "70", "Bnfpo": "00010", "Badat": "20190304", "frggr": "01"},
+        ], engine=engine)
+
+        assert (result.matched, result.inserted) == (1, 0)
+        assert fetch(engine, "SELECT BANFN, FRGGR, ZZCSVONLY FROM raw_eban") == [("0000000070", "01", "kept")]
+
+
 # --- The hourly delta never pages these sets either ---------------------------------------
 
 

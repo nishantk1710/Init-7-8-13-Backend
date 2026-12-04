@@ -332,6 +332,25 @@ def external_material_number(value: str | None) -> str | None:
     return value
 
 
+# The opposite case: a purchase requisition number. OData sends it the way
+# SAP's ALPHA conversion displays it -- '70' for requisition 0000000070 --
+# while the CSV extract, and so every raw table, holds the internal
+# zero-padded form. Invisible on the ten-digit numbers PRD issues
+# (1000326785 is the same both ways); on QA's 6,211 requisitions numbered
+# below 10,000 a whole read inserted a short-keyed twin beside every one of
+# them (nonprod, 4 Dec 2026). So an all-digit requisition number is written
+# padded to its ten characters, wherever a set carries it -- as the key of
+# EBAN, and as the reference on RESB, EKPO and EKET -- and matched that way.
+PADDED_NUMBER_PROPERTIES: dict[str, int] = {"Banfn": 10}
+
+
+def internal_number(value: str | None, width: int) -> str | None:
+    """``'70'`` -> ``'0000000070'`` for ``width`` 10; non-numeric values unchanged."""
+    if isinstance(value, str) and value.isdigit() and len(value) < width:
+        return value.zfill(width)
+    return value
+
+
 def shape(value: Any, edm_type: str, vocabulary: str, *, numeric: bool = False) -> str | None:
     """One OData value as the raw table's text, in the table's vocabulary.
 
@@ -535,6 +554,8 @@ def merge(
             for r in resolved:
                 if r.prop in MATERIAL_NUMBER_PROPERTIES:
                     values[r.column] = external_material_number(values[r.column])
+                elif r.prop in PADDED_NUMBER_PROPERTIES:
+                    values[r.column] = internal_number(values[r.column], PADDED_NUMBER_PROPERTIES[r.prop])
             for column in blankable:
                 if _blank(values[column]):
                     values[column] = ""
