@@ -276,7 +276,11 @@ class TestMerge:
         }], engine=engine)
 
         assert result.vocabulary == raw_merge.VOCAB_WORKBOOK
-        assert result.updated == 1 and result.columns_added == ["EKORG"]
+        # EKORG, plus the release-strategy fields SAP added to the set in the
+        # December 2026 transport (none of which the workbook ever carried).
+        release = [raw_merge.sap_field(p.name) for p in EKKO.entity_set.properties if p.name.lower().startswith("frg")]
+        assert result.updated == 1 and result.columns_added[0] == "EKORG"
+        assert set(release) <= set(result.columns_added) and "SPRAS" in result.columns_added
         row = fetch(engine, "SELECT created_on, currency, supplier, EKORG, extra_label FROM raw_ekko")[0]
         assert tuple(row) == ("2026-09-15", "USD", "V2", "1000", "kept")
 
@@ -742,7 +746,8 @@ class TestDepartmentCodes:
         from app.core.config import Settings
 
         default = Settings.model_fields["odata_full_pull_sets"].default
-        assert [s.strip() for s in default.split(",")] == ["MaterialValuationSet", "DepartmentCodeSet"]
+        assert [s.strip() for s in default.split(",")] == [
+            "MaterialValuationSet", "DepartmentCodeSet", "RequestApprovalSet", "ReleaseCodeDescriptionSet"]
 
     def test_the_first_pull_creates_the_table_in_sap_field_names(self, engine) -> None:
         result = raw_merge.merge(DEPT, [dept_row("1300", "10100", "FINANCE"), dept_row("1500", "10701", "MINING"),

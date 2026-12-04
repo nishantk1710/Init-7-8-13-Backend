@@ -576,6 +576,34 @@ delta is not HONOURED in `delta_support.csv` for its literal shape.
 ChangeDocItemSet stays on full pulls: the `Changenr` chain it would need is
 HTTP 400.
 
+### Large OData-only tables: the first load
+
+```bash
+python -m app.ingest --first-load --set ReservationRequestDetailsSet
+python -m app.ingest --first-load --set ReservationRequestItemSet
+python -m app.ingest --first-load --set ReservationRequestItemSet --start-at 340000   # resume
+```
+
+The reservation requests (SAP's December 2026 transport: ZMM_RESREQ,
+ZMM_RESREQ_ITM with ZMM_RESAPPR's approvals) have no CSV table, so OData
+builds `raw_zmm_resreq` and `raw_zmm_resreq_itm` (`app/ingest/odata_tables.py`).
+At 230,080 and 568,018 rows on QA they are too big for the usual "empty table,
+so pull it whole" baseline, which holds the set in memory and merges it in one
+transaction. So the hourly delta leaves them out, and says so every cycle,
+until `--first-load` has filled their tables: it pages the set in key order,
+merges every `--block` rows (20,000 by default), holds the delta's lock while
+it runs, and compares the keys read with SAP's `$count` at the end. It can be
+re-run; a failed run prints the row to resume from. After it, the headers go
+by `Crdat` with a 30-day look-back, the items through their headers'
+`Resreqnr`, and open requests are re-read by key with the open documents
+(`OPEN_DOCS_SETS`). The approval matrix (`RequestApprovalSet`) and the
+release-code names (`ReleaseCodeDescriptionSet`, T16FD) are small: list them
+in `ODATA_FULL_PULL_SETS`.
+
+The same command brings a CSV-route table's new columns to rows the nightly
+refresh does not reach (it re-reads twelve months), e.g.
+`--first-load --set PurchaseRequisitionSet`.
+
 ### Switching SAP system (DEV <-> QA)
 
 `CPI_PATH` is the only switch -- in `.env` locally, in the App Service

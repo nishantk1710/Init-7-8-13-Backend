@@ -52,6 +52,7 @@ from app.ingest.manifest import (
     LITERAL_MONTH,
     IngestSpec,
     spec_for,
+    window_measured,
 )
 from app.ingest.watermarks import as_day, get_watermark, highest, set_watermark
 from app.integrations.sap.client import SapClient
@@ -298,14 +299,18 @@ def _read_direct(client: SapClient, spec: IngestSpec, since: str) -> _Read:
     The client's own guard still runs on the window (it refuses a property
     measured IGNORED or HTTP 500), as a backstop behind check_delta_filters.
     A required predicate is let through it: that predicate exists to satisfy
-    SAP, not to narrow the result.
+    SAP, not to narrow the result. So is a window the delta probe measured
+    HONOURED in this exact literal (``manifest.window_measured``): the guard's
+    evidence is an impossible WORD, which a re-typed date can answer with
+    HTTP 500 while honouring every real day.
     """
     expression = window_filter(spec, since)
     logger.info("%s: delta $filter=%s", spec.name, expression)
     read = _Read()
     read.absorb(
         client.read_all(
-            spec.name, filter=expression, allow_unsupported_filter=bool(spec.required_filter)
+            spec.name, filter=expression,
+            allow_unsupported_filter=bool(spec.required_filter) or window_measured(spec),
         )
     )
     return read

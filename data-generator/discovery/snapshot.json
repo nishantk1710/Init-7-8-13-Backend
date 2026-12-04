@@ -1,7 +1,7 @@
 {
   "cpi_path": "/http/SAPECC/OdataConsumption",
   "label": "DEV",
-  "captured_at": "2026-10-16T06:25:53Z",
+  "captured_at": "2026-12-04T06:29:47Z",
   "services": [
     "ZMM_KPI02_ADD_SRV",
     "ZMM_KPI02_GP_SRV",

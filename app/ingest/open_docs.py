@@ -118,6 +118,36 @@ def _open_purchase_orders_sql() -> str:
     )
 
 
+def _open_reservation_requests_sql() -> str:
+    """Reservation requests created on or after ``:start`` with an item still
+    in flight: not deleted, not rejected at any approval level, and not yet
+    turned into a reservation.
+
+    SAP writes an approval on the ITEM (Appr1..4 status 'A' approved, 'R'
+    rejected, blank pending) and the reservation it became (Rsnum) once the
+    last level approves, so an item with no reservation and no rejection is
+    one somebody may still act on. The header's creation date bounds the list:
+    QA holds requests back to 2013, and one left pending for years is not
+    waiting on anybody.
+    """
+    created = (
+        "COALESCE(TRY_CONVERT(date, h.[CRDAT], 104), TRY_CONVERT(date, h.[CRDAT], 112), "
+        "TRY_CONVERT(date, h.[CRDAT], 23))"
+    )
+    not_rejected = " AND ".join(
+        f"ISNULL(LTRIM(i.[APPR{n}STAT]), '') <> 'R'" for n in range(1, 5)
+    )
+    return (
+        "SELECT DISTINCT i.[RESREQNR] FROM raw_zmm_resreq_itm i "
+        "JOIN raw_zmm_resreq h ON h.[RESREQNR] = i.[RESREQNR] "
+        "WHERE ISNULL(LTRIM(i.[IS_DELETE]), '') = '' "
+        "AND ISNULL(LTRIM(i.[RSNUM]), '') IN ('', '0000000000') "
+        f"AND {not_rejected} "
+        f"AND {created} >= :start "
+        "AND ISNULL(LTRIM(i.[RESREQNR]), '') <> ''"
+    )
+
+
 @dataclass(frozen=True)
 class OpenDocsRule:
     """How to find a set's open documents: the OData property they are read
@@ -138,6 +168,15 @@ OPEN_DOCS: dict[str, OpenDocsRule] = {
     "PurchaseOrderSet": OpenDocsRule("Ebeln", _open_purchase_orders_sql, "purchase_orders", needs_start=True),
     "PurchaseOrderItemSet": OpenDocsRule("Ebeln", _open_purchase_orders_sql, "purchase_orders", needs_start=True),
     "POScheduleLineSet": OpenDocsRule("Ebeln", _open_purchase_orders_sql, "purchase_orders", needs_start=True),
+    # A reservation request is one document too: its header and its items,
+    # re-read together by request number (Resreqnr eq honoured on both sets,
+    # DEV and QA). Bounded by OPEN_DOCS_DUE_MONTHS of creation date.
+    "ReservationRequestDetailsSet": OpenDocsRule(
+        "Resreqnr", _open_reservation_requests_sql, "reservation_requests", needs_start=True
+    ),
+    "ReservationRequestItemSet": OpenDocsRule(
+        "Resreqnr", _open_reservation_requests_sql, "reservation_requests", needs_start=True
+    ),
 }
 
 

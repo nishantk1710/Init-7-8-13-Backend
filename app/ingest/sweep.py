@@ -71,6 +71,7 @@ from app.ingest.fetch import (
 )
 from app.ingest.load import STATUS_SUCCEEDED, LoadResult, load_set, table_has_rows
 from app.ingest.manifest import IngestSpec, spec_for
+from app.ingest.odata_tables import BY_ENTITY_SET as ODATA_TABLES_BY_SET
 from app.ingest.raw_merge import raw_table_for
 from app.ingest.watermarks import as_day, get_watermark, set_watermark
 from app.integrations.sap.client import SapClient
@@ -232,6 +233,8 @@ class SweepReport:
     baselined: list[str] = field(default_factory=list)
     # Sets that had rows but no mark, and the mark seeded from their load day.
     seeded: dict[str, str] = field(default_factory=dict)
+    # Sets left out because their table waits for --first-load, and why.
+    awaiting_first_load: dict[str, str] = field(default_factory=dict)
 
     @property
     def failures(self) -> int:
@@ -273,6 +276,51 @@ def _csv_route_has_rows(spec: IngestSpec) -> bool:
     return target is not None and table_has_rows(target.raw_table)
 
 
+def awaiting_first_load(chosen) -> dict[str, str]:
+    """The chosen sets no cycle may read yet, and why: their table, or the
+    table of a parent they read keys through, is one ``--first-load`` fills
+    (``OdataTable.first_load``) and it holds no rows.
+
+    Without this an empty table is a baseline to build, so the cycle would
+    pull such a set whole -- hundreds of thousands of rows in one read and one
+    merge transaction -- and, failing, try again every hour. A table whose
+    emptiness cannot be checked counts as empty: a cycle that waits is
+    recoverable, a 568,000-row pull on a shared plan may not be.
+    """
+    empty: dict[str, bool] = {}
+
+    def needs_first_load(spec: IngestSpec) -> str | None:
+        target = ODATA_TABLES_BY_SET.get(spec.name)
+        if target is None or not target.first_load:
+            return None
+        if target.raw_table not in empty:
+            try:
+                empty[target.raw_table] = not table_has_rows(target.raw_table)
+            except Exception as exc:  # noqa: BLE001 -- see the docstring
+                logger.warning("%s: could not check %s (%s); treating it as empty",
+                               spec.name, target.raw_table, exc)
+                empty[target.raw_table] = True
+        return target.raw_table if empty[target.raw_table] else None
+
+    waiting: dict[str, str] = {}
+    for spec in chosen:
+        table = needs_first_load(spec)
+        if table is not None:
+            waiting[spec.name] = (
+                f"{table} is empty; fill it first: python -m app.ingest --first-load --set {spec.name}"
+            )
+            continue
+        for parent_name in spec.delta.via if spec.delta else ():
+            table = needs_first_load(spec_for(parent_name))
+            if table is not None:
+                waiting[spec.name] = (
+                    f"reads through {parent_name}, whose table {table} is empty; fill it first: "
+                    f"python -m app.ingest --first-load --set {parent_name}"
+                )
+                break
+    return waiting
+
+
 def run_delta_sweep(
     chosen: tuple[IngestSpec, ...] | list[IngestSpec],
     *,
@@ -302,6 +350,14 @@ def run_delta_sweep(
     storage = storage or get_storage()
     memory = memory if memory is not None else _HANDOVER_MEMORY
     report = SweepReport()
+
+    # 0a. A set whose table only --first-load may fill, still empty, waits.
+    #     Said every cycle, so it is not forgotten.
+    report.awaiting_first_load = awaiting_first_load(chosen)
+    if report.awaiting_first_load:
+        for name, why in report.awaiting_first_load.items():
+            logger.warning("%s: not read this cycle -- %s", name, why)
+        chosen = [s for s in chosen if s.name not in report.awaiting_first_load]
 
     # 0. A set with rows but no mark starts from its load day. Not when the
     #    caller gave --since: that is the window, for every owner.

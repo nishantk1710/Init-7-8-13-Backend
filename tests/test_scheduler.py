@@ -137,10 +137,13 @@ def test_the_cycle_runs_sweep_then_load_then_enrichment(monkeypatch) -> None:
     assert fake.log == [
         "csv pull", "csv load",
         "fetch MaterialPlantSet full advance=False", "load MaterialPlantSet",
-        # The table no CSV extract fills, read whole after the enrichment sets.
+        # The tables no CSV extract fills, read whole after the enrichment sets
+        # -- the small ones only: the reservation requests wait for --first-load.
         "fetch DepartmentCodeSet full advance=False", "load DepartmentCodeSet",
+        "fetch RequestApprovalSet full advance=False", "load RequestApprovalSet",
+        "fetch ReleaseCodeDescriptionSet full advance=False", "load ReleaseCodeDescriptionSet",
     ]
-    assert summary["pulled"] == 1 and summary["loaded"] == 1 and summary["enriched"] == 2
+    assert summary["pulled"] == 1 and summary["loaded"] == 1 and summary["enriched"] == 4
     assert summary["rows"] == 2040
     # EKKO's timeout is reported, not hidden, and does not stop the rest.
     assert summary["failed"] == 1 and any("EKKO" in e for e in summary["errors"])

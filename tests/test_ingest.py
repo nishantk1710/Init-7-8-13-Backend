@@ -148,8 +148,9 @@ def test_table_name_handles_runs_of_capitals() -> None:
 
 def test_every_discovered_set_has_a_spec() -> None:
     """Derived, not written down -- a set added to discovery appears here
-    (DepartmentCodeSet did, on 23 Oct 2026)."""
-    assert len(specs()) == 25
+    (DepartmentCodeSet did, on 23 Oct 2026; the reservation request sets, the
+    approval matrix and the release-code names on 4 Dec 2026)."""
+    assert len(specs()) == 29
     assert {s.service for s in specs()} == {
         "ZMM_KPI02_ADD_SRV",
         "ZMM_KPI02_TAB_SRV",
@@ -981,9 +982,13 @@ def test_the_mark_comes_from_the_own_window_and_never_moves_back(storage, no_wat
 
 def test_reservations_reach_back_fourteen_days_and_nothing_else_does() -> None:
     """RESB's Crdat is a base date an interface can set days in the past
-    (PRD, 18 Nov: 19 reservations dated 8-10 Nov, created later, never read)."""
+    (PRD, 18 Nov: 19 reservations dated 8-10 Nov, created later, never read).
+    Reservation request headers reach back a month, so their items -- where
+    approvals are written -- are re-read for a month after the request."""
     assert spec_for("ReservationItemSet").delta.lookback_days == 14
-    others = [s.name for s in specs() if s.delta is not None and s.delta.lookback_days and s.name != "ReservationItemSet"]
+    assert spec_for("ReservationRequestDetailsSet").delta.lookback_days == 30
+    others = [s.name for s in specs() if s.delta is not None and s.delta.lookback_days
+              and s.name not in ("ReservationItemSet", "ReservationRequestDetailsSet")]
     assert others == []
 
 
@@ -1348,8 +1353,11 @@ def test_only_deltas_that_can_run_are_runnable(monkeypatch, request) -> None:
         "StorageLocationStockSet", "BatchStockSet", "InfoRecordSet", "InfoRecordOrgSet",
         "VendorSet", "ReservationItemSet",
         "GatePassHeaderSet", "GatePassItemSet", "GatePassReturnSet",
+        "ReservationRequestDetailsSet", "ReservationRequestItemSet",
     }
     assert spec_for("MaterialValuationSet").runnable_delta is None
+    assert spec_for("RequestApprovalSet").runnable_delta is None
+    assert spec_for("ReleaseCodeDescriptionSet").runnable_delta is None
 
 
 def test_a_declared_parent_with_no_window_makes_the_child_unrunnable(monkeypatch) -> None:

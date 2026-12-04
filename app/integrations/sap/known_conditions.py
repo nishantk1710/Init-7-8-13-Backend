@@ -25,7 +25,10 @@ from __future__ import annotations
 # 24 until 23-Oct-2026, when ZMM_KPI02_ADD_SRV gained DepartmentCodeSet (VZI's
 # department list, key Werks + DeptCode) on DEV and QA -- the only difference
 # in either system's live $metadata from the 16-Oct captures.
-EXPECTED_ENTITY_SET_COUNT = 25
+# 29 since SAP's December 2026 transport (DEV, then QA on 4-Dec-2026):
+# ReleaseCodeDescriptionSet on ADD; RequestApprovalSet,
+# ReservationRequestDetailsSet and ReservationRequestItemSet on TAB.
+EXPECTED_ENTITY_SET_COUNT = 29
 
 # Renamed by SAP 22-Sep-2026: ZVZI_KPI02_SHARED_SRV -> ZMM_KPI02_ADD_SRV,
 # ZMM_KPI02_SRV -> ZMM_KPI02_TAB_SRV. Verified against live $metadata the same
@@ -127,10 +130,17 @@ DECLARED_FLAGS = ("filterable", "sortable", "creatable", "updatable")
 # new fields are Edm.String and carry none.
 # +3 on 2026-10-23: DepartmentCodeSet's Werks, DeptCode and DeptName, each
 # with a length and a label (323 rows across 25 sets).
-PROPERTIES_WITH_MAX_LENGTH = 295
-PROPERTIES_WITH_PRECISION = 6
-PROPERTIES_WITH_LABEL = 323  # every one, which is what makes labels usable
-TOTAL_PROPERTIES = 323
+# +110 on 2026-12-04 (the December 2026 transport, 433 rows across 29 sets):
+# MARC's ABC indicator and plant status (4), the release strategy on EBAN (18,
+# with Erdat and Frgdt) and EKKO (15), RESB's creator name, e-mail and cost
+# centre (7, less Zzxblnr removed), and the four new sets (5 + 7 + 20 + 35).
+# The 12 new precisions are all on the new sets: Qtyreq and Itemval (decimals)
+# and ten Edm.DateTime dates (Crdat, Chdat, Reqdat, the five approval dates,
+# ValidStart, ValidEnd).
+PROPERTIES_WITH_MAX_LENGTH = 385
+PROPERTIES_WITH_PRECISION = 18
+PROPERTIES_WITH_LABEL = 433  # every one, which is what makes labels usable
+TOTAL_PROPERTIES = 433
 
 # SAP's business labels are the same words the July extract uses as column
 # headers, which is what makes them worth capturing beyond W2.5's requirement.
@@ -215,13 +225,23 @@ FILTER_VERDICTS = frozenset(
 # 2026-10-07. In September roughly a third either lied or failed (62 IGNORED of
 # 208); now ONE property is silently ignored (MaterialValuationSet.Bwtar).
 # That was SAP's F1 defect, and it reads as fixed.
+#
+# Re-measured 2026-12-04 over all 29 sets and 433 properties (the 10-07 sweep
+# covered 21 sets; the gate-pass sets, DepartmentCodeSet and the December
+# transport's are new here). Five IGNORED now: Bwtar, and four SAP has open --
+# ReservationItemSet.usnam, and ReservationRequestDetailsSet's Werks, Kostl and
+# DeptCode (all reported to SAP, 1-3 Dec). Most new REJECTED are the impossible
+# WORD the sweep sends to a date SAP re-typed to text -- HTTP 400 or 500 --
+# which says nothing about a real day: VendorSet.Erdat and
+# MaterialDescriptionSet.Ersda answer 500 here and are HONOURED as deltas
+# (delta_support.csv; fetch reads a measured window past this guard).
 FILTER_VERDICT_COUNTS: dict[str, int] = {
-    "HONOURED": 155,
-    "IGNORED": 1,
-    "REJECTED_HTTP_400": 49,
-    "REJECTED_HTTP_500": 32,
-    "NOT_TESTED": 9,
-    "PARTIAL_OR_ODD": 5,
+    "HONOURED": 208,
+    "IGNORED": 5,
+    "REJECTED_HTTP_400": 97,
+    "REJECTED_HTTP_500": 85,
+    "NOT_TESTED": 22,
+    "PARTIAL_OR_ODD": 16,
 }
 
 FILTER_SUPPORT_ROW_COUNT = sum(FILTER_VERDICT_COUNTS.values())
@@ -236,35 +256,52 @@ FILTER_SUPPORT_ROW_COUNT = sum(FILTER_VERDICT_COUNTS.values())
 #
 # Bwtar is the last silently ignored property: `Bwtar eq 'ZZ~NOPE'` returns
 # all 2,116 MaterialValuationSet rows.
+#
+# The December 2026 transport's four, each reported to SAP and none relied on:
+# the reservation creator (usnam) is filtered client-side if ever needed, and
+# the request headers are scoped to plants when merged, not by a filter.
 KNOWN_IGNORED_FILTERS = {
     ("MaterialValuationSet", "Bwtar"),
+    ("ReservationItemSet", "usnam"),
+    ("ReservationRequestDetailsSet", "Werks"),
+    ("ReservationRequestDetailsSet", "Kostl"),
+    ("ReservationRequestDetailsSet", "DeptCode"),
 }
 
 # Verdict counts PER SET, not just in aggregate -- W2.5 asks for the honoured
 # list per set so a regression confined to one set is caught. An aggregate can
 # stay identical while two sets swap behaviour.
 FILTER_VERDICTS_BY_SET: dict[str, dict[str, int]] = {
-    "BatchStockSet": {'HONOURED': 5},
+    "BatchStockSet": {'HONOURED': 6},
     "ChangeDocHeaderSet": {'HONOURED': 5, 'REJECTED_HTTP_400': 2},
-    "ChangeDocItemSet": {'HONOURED': 9},
-    "GoodsMovementItemSet": {'HONOURED': 9, 'REJECTED_HTTP_400': 17},
-    "InfoRecordOrgSet": {'HONOURED': 4, 'NOT_TESTED': 1, 'REJECTED_HTTP_500': 5},
-    "InfoRecordSet": {'HONOURED': 3, 'NOT_TESTED': 1},
-    "MaterialDescriptionSet": {'HONOURED': 2, 'REJECTED_HTTP_500': 1},
+    "ChangeDocItemSet": {'HONOURED': 9, 'REJECTED_HTTP_400': 2},
+    "DepartmentCodeSet": {'HONOURED': 2, 'REJECTED_HTTP_500': 1},
+    "GatePassHeaderSet": {'HONOURED': 19, 'PARTIAL_OR_ODD': 2},
+    "GatePassItemSet": {'HONOURED': 11, 'NOT_TESTED': 2, 'PARTIAL_OR_ODD': 7, 'REJECTED_HTTP_500': 2},
+    "GatePassReturnSet": {'HONOURED': 4, 'NOT_TESTED': 3, 'PARTIAL_OR_ODD': 2, 'REJECTED_HTTP_500': 3},
+    "GoodsMovementItemSet": {'HONOURED': 7, 'REJECTED_HTTP_400': 19},
+    "InfoRecordOrgSet": {'HONOURED': 5, 'NOT_TESTED': 1, 'REJECTED_HTTP_500': 5},
+    "InfoRecordSet": {'HONOURED': 4, 'NOT_TESTED': 1},
+    "MaterialDescriptionSet": {'HONOURED': 2, 'REJECTED_HTTP_500': 2},
     "MaterialDocumentHeaderSet": {'HONOURED': 4, 'REJECTED_HTTP_400': 1},
-    "MaterialPlantSet": {'HONOURED': 6, 'NOT_TESTED': 1, 'REJECTED_HTTP_400': 6},
-    "MaterialSet": {'HONOURED': 5, 'NOT_TESTED': 1, 'REJECTED_HTTP_400': 2},
+    "MaterialPlantSet": {'HONOURED': 7, 'NOT_TESTED': 1, 'REJECTED_HTTP_400': 10},
+    "MaterialSet": {'HONOURED': 6, 'NOT_TESTED': 1, 'REJECTED_HTTP_400': 2},
     "MaterialValuationSet": {'HONOURED': 6, 'IGNORED': 1, 'REJECTED_HTTP_500': 4},
-    "MonthlyMovementStatisticSet": {'HONOURED': 7, 'REJECTED_HTTP_500': 7},
+    "MonthlyMovementStatisticSet": {'HONOURED': 7, 'REJECTED_HTTP_400': 8},
     "POHistorySet": {'HONOURED': 6, 'PARTIAL_OR_ODD': 1, 'REJECTED_HTTP_400': 9},
-    "POScheduleLineSet": {'HONOURED': 3, 'REJECTED_HTTP_500': 3},
+    "POScheduleLineSet": {'HONOURED': 3, 'REJECTED_HTTP_400': 3},
     "PurchaseOrderItemSet": {'HONOURED': 8, 'NOT_TESTED': 1, 'REJECTED_HTTP_400': 11},
-    "PurchaseOrderSet": {'HONOURED': 8},
-    "PurchaseRequisitionSet": {'HONOURED': 22, 'NOT_TESTED': 1, 'PARTIAL_OR_ODD': 2, 'REJECTED_HTTP_500': 4},
-    "ReservationItemSet": {'HONOURED': 25, 'NOT_TESTED': 2, 'PARTIAL_OR_ODD': 2, 'REJECTED_HTTP_500': 2},
-    "StockMovementStatisticSet": {'HONOURED': 10, 'REJECTED_HTTP_400': 1, 'REJECTED_HTTP_500': 3},
-    "StorageLocationStockSet": {'HONOURED': 4, 'REJECTED_HTTP_500': 3},
-    "VendorSet": {'HONOURED': 4, 'NOT_TESTED': 1},
+    "PurchaseOrderSet": {'HONOURED': 8, 'REJECTED_HTTP_400': 15},
+    "PurchaseRequisitionSet": {'HONOURED': 26, 'NOT_TESTED': 1, 'PARTIAL_OR_ODD': 2, 'REJECTED_HTTP_500': 18},
+    "ReleaseCodeDescriptionSet": {'HONOURED': 3, 'REJECTED_HTTP_500': 2},
+    "RequestApprovalSet": {'HONOURED': 4, 'REJECTED_HTTP_500': 3},
+    "ReservationItemSet": {'HONOURED': 25, 'IGNORED': 1, 'NOT_TESTED': 2, 'PARTIAL_OR_ODD': 2,
+                           'REJECTED_HTTP_400': 8, 'REJECTED_HTTP_500': 2},
+    "ReservationRequestDetailsSet": {'HONOURED': 3, 'IGNORED': 3, 'NOT_TESTED': 2, 'REJECTED_HTTP_500': 12},
+    "ReservationRequestItemSet": {'HONOURED': 2, 'NOT_TESTED': 6, 'REJECTED_HTTP_500': 27},
+    "StockMovementStatisticSet": {'HONOURED': 7, 'REJECTED_HTTP_400': 7},
+    "StorageLocationStockSet": {'HONOURED': 5, 'REJECTED_HTTP_500': 3},
+    "VendorSet": {'HONOURED': 4, 'NOT_TESTED': 1, 'REJECTED_HTTP_500': 1},
 }
 
 

@@ -28,6 +28,24 @@ ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,Ebelp,Edm.String,false,,5,,,false,false
 ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,Bsmng,Edm.String,false,,20,,,false,false,PO Quantity
 ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,Ebakz,Edm.Boolean,false,,,,,false,false,Closed
 ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,Rsnum,Edm.String,false,,10,,,false,false,Reservation
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,erdat,Edm.String,false,,10,,,false,false,Changed on
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,frgst,Edm.String,false,,2,,,false,false,Release Strategy in PR
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,frggr,Edm.String,false,,2,,,false,false,Release group
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,frgdt,Edm.String,false,,10,,,false,false,PR Release date
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,frgsx,Edm.String,false,,2,,,false,false,Release Strategy
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,frgc1,Edm.String,false,,2,,,false,false,Release code 1
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,frgc2,Edm.String,false,,2,,,false,false,Release code 2
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,frgc3,Edm.String,false,,2,,,false,false,Release code 3
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,frgc4,Edm.String,false,,2,,,false,false,Release code 4
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,frgc5,Edm.String,false,,2,,,false,false,Release code 5
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,frgc6,Edm.String,false,,2,,,false,false,Release code 6
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,frgc7,Edm.String,false,,2,,,false,false,Release code 7
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,frgc8,Edm.String,false,,2,,,false,false,Release code 8
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,frgex,Edm.String,false,,1,,,false,false,External Release
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,frgco,Edm.String,false,,2,,,false,false,Release code
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,frgwf,Edm.String,false,,1,,,false,false,Role resolution for workflow
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,spras,Edm.String,false,,1,,,false,false,Language Key
+ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,frgct,Edm.String,false,,20,,,false,false,Description of release code
 ZMM_KPI02_ADD_SRV,GoodsMovementItemSet,Mblnr,Edm.String,false,K,10,,,,false,Material Doc.
 ZMM_KPI02_ADD_SRV,GoodsMovementItemSet,Mjahr,Edm.String,false,K,4,,,,false,Mat. Doc. Year
 ZMM_KPI02_ADD_SRV,GoodsMovementItemSet,Zeile,Edm.String,false,K,4,,,,false,Mat. Doc.Item
@@ -78,6 +96,21 @@ ZMM_KPI02_ADD_SRV,PurchaseOrderSet,Lifnr,Edm.String,false,,10,,,false,false,Supp
 ZMM_KPI02_ADD_SRV,PurchaseOrderSet,Ekorg,Edm.String,false,,4,,,false,false,Purchasing Org.
 ZMM_KPI02_ADD_SRV,PurchaseOrderSet,Ekgrp,Edm.String,false,,3,,,false,false,Purch. Group
 ZMM_KPI02_ADD_SRV,PurchaseOrderSet,Waers,Edm.String,false,,5,,,false,false,Currency
+ZMM_KPI02_ADD_SRV,PurchaseOrderSet,frggr,Edm.String,false,,2,,,false,false,Release group
+ZMM_KPI02_ADD_SRV,PurchaseOrderSet,frgsx,Edm.String,false,,2,,,false,false,Release Strategy
+ZMM_KPI02_ADD_SRV,PurchaseOrderSet,frgc1,Edm.String,false,,2,,,false,false,Release code 1
+ZMM_KPI02_ADD_SRV,PurchaseOrderSet,frgc2,Edm.String,false,,2,,,false,false,Release code 2
+ZMM_KPI02_ADD_SRV,PurchaseOrderSet,frgc3,Edm.String,false,,2,,,false,false,Release code 3
+ZMM_KPI02_ADD_SRV,PurchaseOrderSet,frgc4,Edm.String,false,,2,,,false,false,Release code 4
+ZMM_KPI02_ADD_SRV,PurchaseOrderSet,frgc5,Edm.String,false,,2,,,false,false,Release code 5
+ZMM_KPI02_ADD_SRV,PurchaseOrderSet,frgc6,Edm.String,false,,2,,,false,false,Release code 6
+ZMM_KPI02_ADD_SRV,PurchaseOrderSet,frgc7,Edm.String,false,,2,,,false,false,Release code 7
+ZMM_KPI02_ADD_SRV,PurchaseOrderSet,frgc8,Edm.String,false,,2,,,false,false,Release code 8
+ZMM_KPI02_ADD_SRV,PurchaseOrderSet,frgex,Edm.String,false,,1,,,false,false,External Release
+ZMM_KPI02_ADD_SRV,PurchaseOrderSet,frgco,Edm.String,false,,2,,,false,false,Release code
+ZMM_KPI02_ADD_SRV,PurchaseOrderSet,frgwf,Edm.String,false,,1,,,false,false,Role resolution for workflow
+ZMM_KPI02_ADD_SRV,PurchaseOrderSet,spras,Edm.String,false,,1,,,false,false,Language Key
+ZMM_KPI02_ADD_SRV,PurchaseOrderSet,frgct,Edm.String,false,,20,,,false,false,Description of release code
 ZMM_KPI02_ADD_SRV,PurchaseOrderItemSet,Ebeln,Edm.String,false,K,10,,,false,false,Purchasing Doc.
 ZMM_KPI02_ADD_SRV,PurchaseOrderItemSet,Ebelp,Edm.String,false,K,5,,,false,false,Item
 ZMM_KPI02_ADD_SRV,PurchaseOrderItemSet,Loekz,Edm.String,false,,1,,,false,false,Deletion Ind.
@@ -120,6 +153,8 @@ ZMM_KPI02_ADD_SRV,MaterialSet,Ersda,Edm.String,false,,8,,,false,false,Created On
 ZMM_KPI02_ADD_SRV,MaterialPlantSet,Matnr,Edm.String,false,K,18,,,false,false,Material
 ZMM_KPI02_ADD_SRV,MaterialPlantSet,Werks,Edm.String,false,K,4,,,false,false,Plant
 ZMM_KPI02_ADD_SRV,MaterialPlantSet,Lvorm,Edm.Boolean,false,,,,,false,false,DF plant level
+ZMM_KPI02_ADD_SRV,MaterialPlantSet,mmsta,Edm.String,false,,2,,,false,false,Plant-Specific Material Status
+ZMM_KPI02_ADD_SRV,MaterialPlantSet,mmstd,Edm.String,false,,10,,,false,false,Date of plant-specific material status
 ZMM_KPI02_ADD_SRV,MaterialPlantSet,Dismm,Edm.String,false,,2,,,false,false,MRP Type
 ZMM_KPI02_ADD_SRV,MaterialPlantSet,Dispo,Edm.String,false,,3,,,false,false,MRP Controller
 ZMM_KPI02_ADD_SRV,MaterialPlantSet,Plifz,Edm.String,false,,10,,,false,false,Pl. Deliv. Time
@@ -131,6 +166,8 @@ ZMM_KPI02_ADD_SRV,MaterialPlantSet,Bstmi,Edm.String,false,,20,,,false,false,Min.
 ZMM_KPI02_ADD_SRV,MaterialPlantSet,Bstma,Edm.String,false,,20,,,false,false,Max. Lot Size
 ZMM_KPI02_ADD_SRV,MaterialPlantSet,Mabst,Edm.String,false,,20,,,false,false,Max.stock level
 ZMM_KPI02_ADD_SRV,MaterialPlantSet,Ersda,Edm.String,false,,20,,,false,false,Created On
+ZMM_KPI02_ADD_SRV,MaterialPlantSet,maabc,Edm.String,false,,1,,,false,false,ABC Indicator
+ZMM_KPI02_ADD_SRV,MaterialPlantSet,tmabc,Edm.String,false,,30,,,false,false,ABC Indicator description
 ZMM_KPI02_ADD_SRV,StorageLocationStockSet,Matnr,Edm.String,false,K,18,,,false,false,Material
 ZMM_KPI02_ADD_SRV,StorageLocationStockSet,Werks,Edm.String,false,K,4,,,false,false,Plant
 ZMM_KPI02_ADD_SRV,StorageLocationStockSet,Lgort,Edm.String,false,K,4,,,false,false,Stor. Location
@@ -169,6 +206,73 @@ ZMM_KPI02_ADD_SRV,POHistorySet,Werks,Edm.String,false,,4,,,false,false,Plant
 ZMM_KPI02_ADD_SRV,DepartmentCodeSet,Werks,Edm.String,false,K,4,,,,false,Plant
 ZMM_KPI02_ADD_SRV,DepartmentCodeSet,DeptCode,Edm.String,false,K,5,,,,false,Department code
 ZMM_KPI02_ADD_SRV,DepartmentCodeSet,DeptName,Edm.String,false,,50,,,false,false,Department
+ZMM_KPI02_ADD_SRV,ReleaseCodeDescriptionSet,Mandt,Edm.String,false,K,3,,,false,false,Client
+ZMM_KPI02_ADD_SRV,ReleaseCodeDescriptionSet,Spras,Edm.String,false,K,2,,,false,false,Language
+ZMM_KPI02_ADD_SRV,ReleaseCodeDescriptionSet,Frggr,Edm.String,false,K,2,,,false,false,Release group
+ZMM_KPI02_ADD_SRV,ReleaseCodeDescriptionSet,Frgco,Edm.String,false,K,2,,,false,false,Release code
+ZMM_KPI02_ADD_SRV,ReleaseCodeDescriptionSet,Frgct,Edm.String,false,,20,,,false,false,Description
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Resreqnr,Edm.String,false,K,10,,,false,false,Res. Req. No.
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Bwart,Edm.String,false,,3,,,false,false,Movement Type
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Werks,Edm.String,false,,4,,,false,false,Plant
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Kostl,Edm.String,false,,10,,,false,false,Cost Center
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Lgort,Edm.String,false,,4,,,false,false,Iss. Stor. Loc.
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Wempf,Edm.String,false,,20,,,false,false,Goods Recipient/Ship
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Aufnr,Edm.String,false,,12,,,false,false,Order
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Crdat,Edm.DateTime,true,,,7,,false,false,Created On
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Crtim,Edm.Time,false,,,0,,false,false,Time created
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Crnam,Edm.String,false,,12,,,false,false,Created by
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Chdat,Edm.DateTime,true,,,7,,false,false,Changed on
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Chtim,Edm.Time,false,,,0,,false,false,Time changed
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Chnam,Edm.String,false,,12,,,false,false,Changed by
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,DeptCode,Edm.String,false,,5,,,false,false,Department code
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Umwrk,Edm.String,false,,4,,,false,false,Receiving Plant
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Umlgo,Edm.String,false,,4,,,false,false,Receiving SLoc.
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Sgtxt,Edm.String,false,,50,,,false,false,Text
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,IsFlag,Edm.String,false,,1,,,false,false,Flag
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Manual,Edm.String,false,,1,,,false,false,Manual
+ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,ShareReference,Edm.String,false,,20,,,false,false,Share Point Ref
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Resreqnr,Edm.String,false,K,10,,,false,false,Res. Req. No.
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Resreqitm,Edm.String,false,K,4,,,false,false,Item
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Matnr,Edm.String,false,,18,,,false,false,Material
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Charg,Edm.String,false,,10,,,false,false,Batch
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Qtyreq,Edm.Decimal,false,,,13,3,false,false,Quantity Requested
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Unitreq,Edm.String,false,,3,,,false,false,Base Unit
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Itemval,Edm.Decimal,false,,,14,3,false,false,Value
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Werks,Edm.String,false,,4,,,false,false,Plant
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Lgort,Edm.String,false,,4,,,false,false,Iss. Stor. Loc.
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Xwaok,Edm.Boolean,false,,,,,false,false,Mvt Allowed
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Rsnum,Edm.String,false,,10,,,false,false,Reservation No.
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Apprbstat,Edm.String,false,,1,,,false,false,Appr.Stat.Bulk
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Apprbnam,Edm.String,false,,12,,,false,false,Bulk Approver
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Apprbdat,Edm.DateTime,true,,,7,,false,false,Chg.Date: Bulk Appr.
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Apprbtim,Edm.Time,false,,,0,,false,false,Chg.Time: Bulk Appr.
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Appr1stat,Edm.String,false,,1,,,false,false,Appr.Stat.1
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Appr1nam,Edm.String,false,,12,,,false,false,Approver 1
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Appr1dat,Edm.DateTime,true,,,7,,false,false,Chg. Date: Appr. 1
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Appr1tim,Edm.Time,false,,,0,,false,false,Chg. Time: Appr. 1
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Appr2stat,Edm.String,false,,1,,,false,false,Appr.Stat.2
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Appr2nam,Edm.String,false,,12,,,false,false,Approver 2
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Appr2dat,Edm.DateTime,true,,,7,,false,false,Chg. Date: Appr. 2
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Appr2tim,Edm.Time,false,,,0,,false,false,Chg. Time: Appr. 2
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Appr3stat,Edm.String,false,,1,,,false,false,Appr.Stat.3
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Appr3nam,Edm.String,false,,12,,,false,false,Approver 3
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Appr3dat,Edm.DateTime,true,,,7,,false,false,Chg. Date: Appr. 3
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Appr3tim,Edm.Time,false,,,0,,false,false,Chg. Time: Appr. 3
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Appr4stat,Edm.String,false,,1,,,false,false,Appr.Stat.4
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Appr4nam,Edm.String,false,,12,,,false,false,Approver 4
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Appr4dat,Edm.DateTime,true,,,7,,false,false,Chg. Date: Appr. 4
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Appr4tim,Edm.Time,false,,,0,,false,false,Chg. Time: Appr. 4
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Reqdat,Edm.DateTime,true,,,7,,false,false,Requirement Date
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Sgtxt,Edm.String,false,,50,,,false,false,Text
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,Lifnr,Edm.String,false,,10,,,false,false,Vendor
+ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,IsDelete,Edm.String,false,,1,,,false,false,Deletion Flag
+ZMM_KPI02_TAB_SRV,RequestApprovalSet,Apprnam,Edm.String,false,K,12,,,false,false,User
+ZMM_KPI02_TAB_SRV,RequestApprovalSet,Apprlevel,Edm.String,false,K,1,,,false,false,approval level
+ZMM_KPI02_TAB_SRV,RequestApprovalSet,DeptCode,Edm.String,false,K,5,,,false,false,Department code
+ZMM_KPI02_TAB_SRV,RequestApprovalSet,Bukrs,Edm.String,false,K,4,,,false,false,Company Code
+ZMM_KPI02_TAB_SRV,RequestApprovalSet,Kostl,Edm.String,false,,10,,,false,false,Cost Center
+ZMM_KPI02_TAB_SRV,RequestApprovalSet,ValidStart,Edm.DateTime,true,,,7,,false,false,Valid St.Date
+ZMM_KPI02_TAB_SRV,RequestApprovalSet,ValidEnd,Edm.DateTime,true,,,7,,false,false,Valid End Date
 ZMM_KPI02_TAB_SRV,ReservationItemSet,Rsnum,Edm.String,false,K,10,,,false,false,Reservation
 ZMM_KPI02_TAB_SRV,ReservationItemSet,Rspos,Edm.String,false,K,4,,,false,false,Item
 ZMM_KPI02_TAB_SRV,ReservationItemSet,Xloek,Edm.Boolean,false,,,,,false,false,Deleted
@@ -199,10 +303,16 @@ ZMM_KPI02_TAB_SRV,ReservationItemSet,waers,Edm.String,false,,5,,,false,false,Cur
 ZMM_KPI02_TAB_SRV,ReservationItemSet,Lifnr,Edm.String,false,,10,,,false,false,Account Number of Vendor or Creditor
 ZMM_KPI02_TAB_SRV,ReservationItemSet,Matkl,Edm.String,false,,9,,,false,false,Material Group
 ZMM_KPI02_TAB_SRV,ReservationItemSet,Ablad,Edm.String,false,,25,,,false,false,Unloading Point
-ZMM_KPI02_TAB_SRV,ReservationItemSet,Zzxblnr,Edm.String,false,,10,,,false,false,SharePoint MR ID
 ZMM_KPI02_TAB_SRV,ReservationItemSet,Rsdat,Edm.String,false,,8,,,false,false,Reservation Date
 ZMM_KPI02_TAB_SRV,ReservationItemSet,Erdat,Edm.String,false,,8,,,false,false,Created On
 ZMM_KPI02_TAB_SRV,ReservationItemSet,Crdat,Edm.String,false,,8,,,false,false,Delta Date
+ZMM_KPI02_TAB_SRV,ReservationItemSet,crnam,Edm.String,false,,12,,,false,false,Created by
+ZMM_KPI02_TAB_SRV,ReservationItemSet,name_first,Edm.String,false,,40,,,false,false,First Name
+ZMM_KPI02_TAB_SRV,ReservationItemSet,name_last,Edm.String,false,,40,,,false,false,Last Name
+ZMM_KPI02_TAB_SRV,ReservationItemSet,kostl,Edm.String,false,,10,,,false,false,Cost Center
+ZMM_KPI02_TAB_SRV,ReservationItemSet,usnam,Edm.String,false,,12,,,false,false,User name
+ZMM_KPI02_TAB_SRV,ReservationItemSet,name_text,Edm.String,false,,80,,,false,false,Full Name of Person
+ZMM_KPI02_TAB_SRV,ReservationItemSet,smtp_addr,Edm.String,false,,241,,,false,false,E-Mail Address
 ZMM_KPI02_TAB_SRV,MaterialValuationSet,Matnr,Edm.String,false,K,18,,,false,false,Material
 ZMM_KPI02_TAB_SRV,MaterialValuationSet,Bwkey,Edm.String,false,K,4,,,false,false,Valuation Area
 ZMM_KPI02_TAB_SRV,MaterialValuationSet,Bwtar,Edm.String,false,K,10,,,false,false,Valuation Type

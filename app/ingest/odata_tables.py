@@ -2,10 +2,15 @@
 
 Every other ``raw_<table>`` is built by the CSV full pull and kept current by
 merging OData into it (``csv_tables`` and ``raw_merge``). The sets here have no
-CSV table behind them, so the weekly OData full pull (``ODATA_FULL_PULL_SETS``)
-both creates the raw table, the first time, and keeps it current after that --
-by the same merge: matched on the key, changed rows updated, new rows inserted,
-nothing deleted and nothing replaced wholesale.
+CSV table behind them, so an OData read both creates the raw table, the first
+time, and keeps it current after that -- by the same merge: matched on the key,
+changed rows updated, new rows inserted, nothing deleted and nothing replaced
+wholesale. The small reference sets are read whole weekly (``ODATA_FULL_PULL_SETS``);
+the large ones are filled once by ``--first-load`` and then kept current by their
+delta (``manifest.DELTAS``) and the open-documents re-read (``open_docs``).
+
+A table the merge creates gets bounded key columns and an index over the key
+(``raw_merge``), so every later merge seeks rather than scanning the table.
 
 The table name is the one the normalise layer already reads
 (``app.shared.sap_normalise.TABLES``), so a pull lands where the screens look.
@@ -36,6 +41,16 @@ class OdataTable:
     (``app.shared.plant_scope``). Rows for the others are left out when merged
     rather than stored and filtered by every reader."""
 
+    first_load: bool = False
+    """Too big to read whole inside a scheduled cycle.
+
+    A delta finding an empty table normally pulls the set in full to build
+    its baseline (``sweep``). For a set of hundreds of thousands of rows that
+    is one read held in memory and one merge transaction, retried every hour
+    until it fits -- so these sets wait instead, and say so each cycle, until
+    ``python -m app.ingest --first-load --set NAME`` has filled the table in
+    blocks (``app.ingest.first_load``)."""
+
     note: str = ""
 
     @property
@@ -60,6 +75,43 @@ ODATA_TABLES: tuple[OdataTable, ...] = (
     OdataTable(
         "DepartmentCodeSet", "dept_codes", plant_property="Werks",
         note="plant department codes; replaces the workbook upload",
+    ),
+    # --- SAP's December 2026 transport (QA 4 Dec 2026) ----------------------
+    #
+    # VZI's reservation request flow, the approval matrix behind it, and the
+    # release-code names behind a requisition's approval steps. None has a CSV
+    # table on our side: DEV's CSV extract of ZMM_RESREQ / ZMM_RESAPPR reaches
+    # nonprod's receiver, which is a QA-backed database, and ZMM_RESREQ_ITM
+    # never delivered at all (5 attempts, 30 Nov - 1 Dec). OData reads every
+    # one of them in full (measured on QA 4 Dec: 230,080 headers and 568,018
+    # items read at every depth without an error).
+    #
+    # ZMM_RESREQ: one row per reservation request (RR10xxxxxx). Werks is
+    # honoured as a filter on QA; scope is still applied here, like every set.
+    OdataTable(
+        "ReservationRequestDetailsSet", "zmm_resreq", plant_property="Werks", first_load=True,
+        note="reservation request headers (ZMM_RESREQ)",
+    ),
+    # ZMM_RESREQ_ITM with the approvals of ZMM_RESAPPR folded in (Appr1..4
+    # status, approver, date, time) and the reservation it became (Rsnum).
+    # No plant or date filter works on it (HTTP 500), so it is read by the
+    # header's request number and scoped by its own Werks here.
+    OdataTable(
+        "ReservationRequestItemSet", "zmm_resreq_itm", plant_property="Werks", first_load=True,
+        note="reservation request items with their approvals (ZMM_RESREQ_ITM)",
+    ),
+    # The approval matrix: approver, level 1-4, department, company code.
+    # No plant on it; 409 rows on QA, read whole weekly.
+    OdataTable(
+        "RequestApprovalSet", "zmm_resappr",
+        note="reservation request approval matrix (ZMM_RESAPPR)",
+    ),
+    # Release-code names (T16FD): what step BO, AA, SX ... of a requisition's
+    # release strategy is called. 495 rows on QA, English only; read whole
+    # weekly.
+    OdataTable(
+        "ReleaseCodeDescriptionSet", "t16fd",
+        note="release code descriptions (T16FD)",
     ),
 )
 

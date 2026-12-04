@@ -149,6 +149,17 @@ TABLES: dict[str, tuple[Col, ...]] = {
         _c("safety_stock", "EISBE", kind="num"),
         _c("maximum_stock_level", "MABST", kind="num"),
         _c("df_at_plant_level", "LVORM"),
+        # SAP's December 2026 transport (QA 4 Dec). VZI uses the ABC indicator
+        # as a criticality code, and TMABC carries its text: A Critical,
+        # B Impact, C Normal, I Insurance, K Capital, O Obsolete, D Dormant.
+        # A change to it does not move Ersda; the nightly refresh reads MARC
+        # whole, so a new value reaches the table within a day.
+        _c("abc_indicator", "MAABC"),
+        _c("abc_indicator_text", "TMABC"),
+        # Plant-specific material status ('01' on QA) and the day it took
+        # effect -- '00000000' on every row read so far, so NULL here.
+        _c("plant_material_status", "MMSTA"),
+        _c("plant_status_valid_from", "MMSTD", kind="date"),
     ),
     "mard": (
         _c("material", "MATNR", kind="key"),
@@ -227,6 +238,12 @@ TABLES: dict[str, tuple[Col, ...]] = {
         # in Dec 2026; NULL until the extract carries it (the view resolves a
         # missing column to NULL, and a raw merge that adds it rebuilds the view).
         _c("created_by", "USNAM"),
+        # The same user's name and e-mail, looked up by SAP from USNAM
+        # (December 2026 transport; on 87% of QA rows, 4 Dec). The e-mail is
+        # SAP's, not Entra's: match a person on proxyAddresses or the local
+        # part, not on mail alone (blackmountain.co.za vs vedantaresources.co.za).
+        _c("created_by_name", "NAME_TEXT"),
+        _c("created_by_email", "SMTP_ADDR"),
         _c("requirement_quantity", "BDMNG", kind="num"),
         _c("base_unit_of_measure", "MEINS"),
         _c("debit_credit_ind", "SHKZG"),
@@ -331,6 +348,16 @@ TABLES: dict[str, tuple[Col, ...]] = {
         _c("purchasing_doc_type", "BSART"),
         _c("processing_status", "STATU"),
         _c("base_unit_of_measure", "MEINS"),
+        # Release (approval) state, December 2026 transport. ERDAT is SAP's
+        # "changed on", but a release does not move it (QA 4 Dec: released
+        # 3 Dec, ERDAT still 3 Nov); FRGDT is the release date. The release
+        # steps (FRGC1-8) stay in the raw table only: that work is parked.
+        _c("changed_on", "ERDAT", kind="date"),
+        _c("release_indicator", "FRGKZ"),
+        _c("release_status", "FRGZU"),
+        _c("release_group", "FRGGR"),
+        _c("release_strategy", "FRGST"),
+        _c("release_date", "FRGDT", kind="date"),
     ),
     "mara": (
         _c("material", "MATNR", kind="key"),
@@ -456,6 +483,95 @@ TABLES: dict[str, tuple[Col, ...]] = {
         _c("item_of_requisition", "BNFPO", kind="key"),
         _c("reservation", "RSNUM", kind="key"),
         _c("batch", "CHARG"),
+    ),
+    # --- Reservation requests (December 2026 transport; app/ingest/odata_tables.py)
+    #
+    # Only OData fills these, so the raw columns are SAP's field names as the
+    # merge writes them (``Resreqnr`` -> RESREQNR, ``DeptCode`` -> DEPT_CODE).
+    # ZMM_RESREQ: one row per request.
+    "zmm_resreq": (
+        _c("request", "RESREQNR", kind="key"),
+        _c("plant", "WERKS"),
+        _c("department_code", "DEPT_CODE"),
+        _c("cost_center", "KOSTL", kind="key"),
+        _c("movement_type", "BWART"),
+        _c("storage_location", "LGORT"),
+        _c("goods_recipient", "WEMPF"),
+        _c("order", "AUFNR", kind="key"),
+        _c("receiving_plant", "UMWRK"),
+        _c("receiving_stor_loc", "UMLGO"),
+        _c("text", "SGTXT"),
+        _c("created_on", "CRDAT", kind="date"),
+        _c("created_at", "CRTIM"),
+        _c("created_by", "CRNAM"),
+        _c("changed_on", "CHDAT", kind="date"),
+        _c("changed_at", "CHTIM"),
+        _c("changed_by", "CHNAM"),
+        _c("flag", "IS_FLAG"),
+        _c("manual", "MANUAL"),
+        _c("share_reference", "SHARE_REFERENCE"),
+    ),
+    # ZMM_RESREQ_ITM, with the approvals of ZMM_RESAPPR folded in by SAP: per
+    # level a status ('A' approved, 'R' rejected, blank pending), approver,
+    # date and time; level B is always empty on DEV and QA. ``reservation`` is
+    # the RESB document the request became once approved.
+    "zmm_resreq_itm": (
+        _c("request", "RESREQNR", kind="key"),
+        _c("request_item", "RESREQITM", kind="key"),
+        _c("material", "MATNR", kind="key"),
+        _c("plant", "WERKS"),
+        _c("storage_location", "LGORT"),
+        _c("batch", "CHARG"),
+        _c("quantity_requested", "QTYREQ", kind="num"),
+        _c("unit_requested", "UNITREQ"),
+        _c("item_value", "ITEMVAL", kind="num"),
+        _c("requirement_date", "REQDAT", kind="date"),
+        _c("movement_allowed", "XWAOK"),
+        _c("reservation", "RSNUM", kind="key"),
+        _c("vendor", "LIFNR", kind="key"),
+        _c("text", "SGTXT"),
+        _c("deleted", "IS_DELETE"),
+        _c("approval_b_status", "APPRBSTAT"),
+        _c("approval_b_by", "APPRBNAM"),
+        _c("approval_b_on", "APPRBDAT", kind="date"),
+        _c("approval_b_at", "APPRBTIM"),
+        _c("approval_1_status", "APPR1STAT"),
+        _c("approval_1_by", "APPR1NAM"),
+        _c("approval_1_on", "APPR1DAT", kind="date"),
+        _c("approval_1_at", "APPR1TIM"),
+        _c("approval_2_status", "APPR2STAT"),
+        _c("approval_2_by", "APPR2NAM"),
+        _c("approval_2_on", "APPR2DAT", kind="date"),
+        _c("approval_2_at", "APPR2TIM"),
+        _c("approval_3_status", "APPR3STAT"),
+        _c("approval_3_by", "APPR3NAM"),
+        _c("approval_3_on", "APPR3DAT", kind="date"),
+        _c("approval_3_at", "APPR3TIM"),
+        _c("approval_4_status", "APPR4STAT"),
+        _c("approval_4_by", "APPR4NAM"),
+        _c("approval_4_on", "APPR4DAT", kind="date"),
+        _c("approval_4_at", "APPR4TIM"),
+    ),
+    # ZMM_RESAPPR: who approves which department's requests, at which level.
+    # Cost centre and validity are empty on all 409 QA rows: blank validity
+    # means always valid.
+    "zmm_resappr": (
+        _c("approver", "APPRNAM"),
+        _c("approval_level", "APPRLEVEL"),
+        _c("department_code", "DEPT_CODE"),
+        _c("company_code", "BUKRS"),
+        _c("cost_center", "KOSTL", kind="key"),
+        _c("valid_from", "VALID_START", kind="date"),
+        _c("valid_to", "VALID_END", kind="date"),
+    ),
+    # T16FD: the name of each release code in a release group -- what the
+    # steps of a requisition's release strategy (EBAN FRGC1-8) are called.
+    "t16fd": (
+        _c("client", "MANDT"),
+        _c("language_key", "SPRAS"),
+        _c("release_group", "FRGGR"),
+        _c("release_code", "FRGCO"),
+        _c("description", "FRGCT"),
     ),
 }
 

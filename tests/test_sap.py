@@ -405,8 +405,10 @@ class TestContract:
         sets = contract()
         # 21 across the two renamed services, plus gate pass's three since
         # 16-Oct-2026 (ZMM_KPI02_GP_SRV, re-scoped), plus DepartmentCodeSet on
-        # ZMM_KPI02_ADD_SRV since 23-Oct-2026.
-        assert len(sets) == 25
+        # ZMM_KPI02_ADD_SRV since 23-Oct-2026, plus four from the December
+        # 2026 transport (ReleaseCodeDescriptionSet on ADD; RequestApprovalSet
+        # and the two reservation request sets on TAB).
+        assert len(sets) == 29
         assert {s.service for s in sets.values()} == {
             "ZMM_KPI02_ADD_SRV",
             "ZMM_KPI02_TAB_SRV",
