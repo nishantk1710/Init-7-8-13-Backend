@@ -24,7 +24,7 @@ from datetime import date, datetime, time, timezone
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.i7.deps import get_session, load_latest_recommendation
@@ -480,7 +480,19 @@ def list_adoption(
     is_oar: bool | None = None,
     confidence: str | None = None,
     criticality: str | None = None,
+    recommendation_type: Annotated[
+        Literal["oar", "stock_to_oar", "stock_item"] | None,
+        Query(
+            alias="type",
+            description="The page's toggle. oar: OAR to Stock item (OAR materials converting to Min-Max). "
+            "stock_to_oar: Stock item to OAR (approved conversion requests handed to SAP). stock_item: reorder point / "
+            "max stock changes. Omit for OAR to Stock item and Stock item together.",
+        ),
+    ] = None,
 ) -> AdoptionListResponse:
+    if recommendation_type == "stock_to_oar":
+        return _list_stock_to_oar(session, page=page, page_size=page_size, plant=plant, material=material)
+
     # Adoption tracking is a per-material-plant view, not a per-run history --
     # see _latest_only's docstring for why a material-plant can have more
     # than one Recommendation row and why only the newest is eligible here.
@@ -504,6 +516,13 @@ def list_adoption(
             actionable=True,
         )
     )
+    # The toggle, on the OAR flag alone: an actionable OAR row is one converting to Min-Max (OAR to Stock item), every
+    # other actionable row is a stock item's change. Not the Recommendations page's "stock_item" type, which also
+    # hides stock items flagged for OAR -- an approved change to one of those is still tracked here.
+    if recommendation_type == "oar":
+        base = base.where(Recommendation.is_oar)
+    elif recommendation_type == "stock_item":
+        base = base.where(or_(~Recommendation.is_oar, Recommendation.is_oar.is_(None)))
 
     total = session.execute(select(func.count()).select_from(base.subquery())).scalar_one()
 
@@ -553,6 +572,62 @@ def list_adoption(
         )
 
     return AdoptionListResponse(items=items, total=total, page=page, page_size=page_size)
+
+
+def _list_stock_to_oar(
+    session: Session, *, page: int, page_size: int, plant: str | None, material: str | None
+) -> AdoptionListResponse:
+    """The Stock item to OAR view: every conversion request a final approval handed to SAP, newest handover first,
+    each with today's check of SAP's MRP type -- the same assessment the nightly check records. No Value change: a
+    conversion to OAR has no reorder point / max stock to value."""
+    subjects = [
+        subject
+        for subject in tracker.reverse_subjects(session, include_past=True)
+        if (plant is None or subject.plant == plant) and (material is None or material in subject.material)
+    ]
+    subjects.sort(key=lambda subject: (subject.handed_off_on, subject.key), reverse=True)
+    window = subjects[(page - 1) * page_size : page * page_size]
+
+    policy = PolicyDocument()
+    window_days = policy.adoption.monitoring_window_days
+    today = datetime.now(timezone.utc).date()
+    reader = PlanningValuesReader(session)
+    refresh_at = tracker.latest_marc_refresh(session)
+    display = _display_fields_for(session, {subject.material for subject in window})
+    items = []
+    for subject in window:
+        if window_days is None:
+            break
+        assessment = tracker.assess(
+            session, subject, today, window_days, reader=reader, refresh_at=refresh_at,
+            summary=tracker.summary_for(session, subject.key, subject.handed_off_on),
+        )
+        view = _view_from(assessment, is_conversion=True)
+        description, _ = display.get(subject.material, (None, None))
+        items.append(
+            AdoptionListItem(
+                recommendation_id=subject.key,
+                sap_material_number=subject.material,
+                sap_plant_code=subject.plant,
+                description=description,
+                recommendation_type=ev.STOCK_TO_OAR,
+                status=view.result.status.value,
+                is_conversion_adoption=True,
+                detail=view.detail,
+                check_type=view.check_type,
+                fields=_field_rows(view.reports),
+                approved_on=view.approved_on,
+                window_ends_on=view.window_ends_on,
+                window_open=view.window_open,
+                pending=view.pending,
+                already_satisfied=view.already_satisfied,
+                outcome_note=view.outcome_note,
+                first_partial_on=view.first_partial_on,
+                adopted_on=view.adopted_on,
+                values=None,
+            )
+        )
+    return AdoptionListResponse(items=items, total=len(subjects), page=page, page_size=page_size)
 
 
 @dataclass(frozen=True)

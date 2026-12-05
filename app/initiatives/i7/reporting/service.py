@@ -55,7 +55,7 @@ from sqlalchemy.orm import Session
 from app.core.logging import get_logger
 from app.initiatives.i7.reporting import kpi_definitions
 from app.initiatives.i7.reporting.baseline_comparison import compare_metric
-from app.initiatives.i7.reporting.period import resolve_period
+from app.initiatives.i7.reporting.period import resolve_quarter
 from app.initiatives.i7.reporting.quarter_management import build_quarter_management
 from app.initiatives.i7.reporting.source_activity import build_source_activity
 from app.models.i7_features import MaterialFeature
@@ -97,7 +97,7 @@ REPORT_VERSION = "1.2"
 
 
 def _exclusive_end(period_end):
-    """``period_end`` from :func:`resolve_period` is inclusive (the last
+    """``period_end`` from :func:`resolve_quarter` is inclusive (the last
     calendar day) -- timestamp columns are ``DateTime``, so a bare
     ``<= period_end`` would silently exclude any row timestamped later than
     midnight on that day. One day is added here, once, so every filter below
@@ -153,7 +153,7 @@ def generate_quarterly_report(
     """
     today = today or date.today()
     generated_at = generated_at or datetime.now(timezone.utc)
-    period_start, period_end = resolve_period(quarter)  # a quarter ("Q3 2026") or a single month ("Oct 2026")
+    period_start, period_end = resolve_quarter(quarter)
     exclusive_end = _exclusive_end(period_end)
     logger.info(
         "i7.reporting.quarterly.generate.start",

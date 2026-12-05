@@ -134,6 +134,33 @@ def test_a_malformed_quarter_is_a_400_and_writes_nothing(client, factory):
     assert saved(factory) == []
 
 
+@pytest.mark.parametrize("payload", [{"quarter": "Oct 2026"}, {"period": "month"}])
+def test_there_is_no_monthly_report_any_more(client, factory, clock, payload):
+    clock.set(DEC_1)
+    response = client.post("/api/v1/i7/reports/quarterly/generate", json=payload)
+    if "quarter" in payload:
+        assert response.status_code == 400 and response.json()["error"]["code"] == "INVALID_QUARTER"
+        assert saved(factory) == []
+    else:  # an unknown field is ignored: the empty-body default, the latest closed quarter
+        assert response.status_code == 200 and response.json()["metadata"]["quarter"] == "Q4 2026"
+
+
+def test_a_row_an_earlier_build_saved_for_a_month_is_not_listed(client, factory, clock):
+    clock.set(DEC_1)
+    client.post("/api/v1/i7/reports/quarterly/generate", json={})
+    with factory() as session:
+        [q4] = session.execute(select(QuarterlyReportRecord)).scalars().all()
+        session.add(QuarterlyReportRecord(
+            quarter="Oct 2026", period_start=date(2026, 10, 1), period_end=date(2026, 10, 31),
+            generated_at=q4.generated_at, status="COMPLETED", report_version=q4.report_version,
+            report_json=q4.report_json,
+        ))
+        session.commit()
+
+    listing = client.get("/api/v1/i7/reports/quarterly").json()
+    assert [item["quarter"] for item in listing["items"]] == ["Q4 2026"] and listing["total"] == 1
+
+
 def test_a_failure_while_persisting_is_recorded_as_failed_and_surfaces_as_a_500(client, factory, clock, monkeypatch):
     clock.set(DEC_1)
 

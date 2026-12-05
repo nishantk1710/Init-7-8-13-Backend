@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.initiatives.i7.reporting import kpi_definitions
-from app.initiatives.i7.reporting.period import resolve_period, resolve_quarter
+from app.initiatives.i7.reporting.period import resolve_quarter
 from app.initiatives.i7.reporting.quarter_management import build_quarter_management
 from app.initiatives.i7.reporting.source_activity import build_source_activity
 from app.initiatives.i7.stockout_risk.counts import StockoutRiskCounts
@@ -355,14 +355,13 @@ def test_the_approval_stages_count_the_materials_with_something_to_change_in_sap
         rec("D", at(2026, 11), status="PENDING_APPROVAL", rec_rop=5),              # another month
     ])
     db.commit()
-    def month(label):
-        start, end = resolve_period(label)
+    def month(start, end):
         source = build_source_activity(db, start, end, recommendations_in_period=0)
         return build_quarter_management(db, start, end, today=AFTER_Q4, source_activity=source).adoption.stages
 
-    october = month("Oct 2026")
+    october = month(date(2026, 10, 1), date(2026, 10, 31))
     assert october.total == 1 and october.awaiting_approval == 1  # only A, once, and only October's
-    assert month("Nov 2026").total == 1  # only D
+    assert month(date(2026, 11, 1), date(2026, 11, 30)).total == 1  # only D
 
 
 def test_stages_separate_approval_from_sap_and_add_up_to_the_records_generated(db):

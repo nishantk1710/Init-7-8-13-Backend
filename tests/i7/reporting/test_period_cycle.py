@@ -10,7 +10,6 @@ from app.initiatives.i7.reporting.period import (
     QUARTER_START_MONTH,
     latest_closed_quarter,
     quarter_label,
-    resolve_period,
     resolve_quarter,
 )
 
@@ -27,7 +26,6 @@ from app.initiatives.i7.reporting.period import (
 )
 def test_each_quarter_runs_from_one_run_date_to_the_day_before_the_next(label, start, end) -> None:
     assert resolve_quarter(label) == (start, end)
-    assert resolve_period(label) == (start, end)
 
 
 def test_the_run_of_1_december_2026_starts_q1_2027() -> None:

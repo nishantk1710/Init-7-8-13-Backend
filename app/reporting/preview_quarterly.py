@@ -36,7 +36,7 @@ from app.core.config import get_settings
 from app.core.db import get_sessionmaker
 from app.core.logging import configure_logging, get_logger
 from app.initiatives.i7.reporting.auto_generate import DEFAULT_WINDOW_DAYS, assess
-from app.initiatives.i7.reporting.period import latest_closed_period
+from app.initiatives.i7.reporting.period import latest_closed_quarter
 from app.initiatives.i7.reporting.report_export import build_quarterly_report_workbook
 from app.initiatives.i7.reporting.service import generate_quarterly_report
 
@@ -76,11 +76,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--as-of", type=_as_of, default=None, metavar="YYYY-MM-DD",
                         help="the day to simulate (default: today), e.g. 2027-01-01 to see Q4 2026 as a completed quarter")
-    parser.add_argument("--quarter", default=None, metavar="'Q<1-4> <year>' or '<Mon> <year>'",
-                        help="a quarter ('Q4 2026') or a single month ('Oct 2026'); default: the latest closed period "
-                        "of --period as of --as-of")
-    parser.add_argument("--period", choices=("quarter", "month"), default="quarter",
-                        help="with --quarter omitted: preview the latest closed 'quarter' (default) or 'month'")
+    parser.add_argument("--quarter", default=None, metavar="'Q<1-4> <year>'",
+                        help="a quarter, e.g. 'Q4 2026'; default: the latest closed quarter as of --as-of")
     parser.add_argument("--json", dest="json_path", default=None, metavar="FILE", help="write the report as JSON")
     parser.add_argument("--xlsx", dest="xlsx_path", default=None, metavar="FILE", help="write the Excel export")
     return parser
@@ -106,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     configure_logging(get_settings())
     as_of = args.as_of or datetime.now(timezone.utc).date()
-    quarter = args.quarter or latest_closed_period(args.period, as_of)
+    quarter = args.quarter or latest_closed_quarter(as_of)
     # The simulated moment, UTC midnight of the chosen day -- what ``generated_at`` will say.
     simulated_now = datetime(as_of.year, as_of.month, as_of.day, tzinfo=timezone.utc)
 
@@ -114,8 +111,8 @@ def main(argv: list[str] | None = None) -> int:
     session = fence_read_only(get_sessionmaker()())
     try:
         try:
-            decision = assess(session, simulated_now, DEFAULT_WINDOW_DAYS, args.period)
-            print(f"  the nightly {args.period} step, on {as_of}, would target {decision.quarter}: {decision.state} -- {decision.reason}")
+            decision = assess(session, simulated_now, DEFAULT_WINDOW_DAYS)
+            print(f"  the nightly quarterly step, on {as_of}, would target {decision.quarter}: {decision.state} -- {decision.reason}")
 
             started = time.monotonic()
             report = generate_quarterly_report(session, quarter, today=as_of, generated_at=simulated_now)

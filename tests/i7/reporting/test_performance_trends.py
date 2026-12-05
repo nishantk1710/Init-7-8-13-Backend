@@ -16,7 +16,6 @@ from sqlalchemy.pool import StaticPool
 
 from app.initiatives.i7.reporting import performance_trends as trends
 from app.initiatives.i7.reporting.quarter_management import build_quarter_management
-from app.initiatives.i7.reporting.period import resolve_period
 from app.models.i7_kpi_snapshot import STATUS_FINAL, STATUS_OPEN, KpiSnapshot
 from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation
 
@@ -182,5 +181,4 @@ def test_the_management_report_carries_the_trends(db):
 
     assert "performance" in base.QuarterManagement.model_fields
     assert base.QuarterManagement.model_fields["performance"].default is None  # an older saved report still loads
-    assert resolve_period("Oct 2026")[1] == OCT_END
     assert build_quarter_management is not None
