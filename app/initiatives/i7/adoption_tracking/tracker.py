@@ -139,17 +139,18 @@ def recommendation_subject(row: Recommendation, handed_off_on: date, baseline_mr
     )
 
 
-def reverse_subjects(session: Session) -> list[Subject]:
+def reverse_subjects(session: Session, *, include_past: bool = False) -> list[Subject]:
     """Every Stock item to OAR request a final approval has handed to SAP, with its baseline from the Min-Max to OAR
-    run it was raised from."""
+    run it was raised from. By default only those still waiting on SAP (what the nightly check tracks);
+    ``include_past`` adds every request ever handed over, whatever its status now (what the Adoption Tracking page
+    lists)."""
     from app.initiatives.i7.recommendations.types import LifecycleStatus
     from app.models.i7_reverse import ReverseApprovalLedger, ReverseConversionRequest, ReverseRecommendation
 
-    requests = session.execute(
-        select(ReverseConversionRequest).where(
-            ReverseConversionRequest.status == LifecycleStatus.SAP_EXECUTION_PENDING.value
-        )
-    ).scalars().all()
+    statement = select(ReverseConversionRequest)
+    if not include_past:
+        statement = statement.where(ReverseConversionRequest.status == LifecycleStatus.SAP_EXECUTION_PENDING.value)
+    requests = session.execute(statement).scalars().all()
     if not requests:
         return []
     handovers = dict(

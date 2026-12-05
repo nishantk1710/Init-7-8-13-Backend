@@ -11,11 +11,7 @@ one service, not a parallel implementation.
 
 When is a report due?
 ---------------------
-Everything below holds for a month's report just as for a quarter's (``kind="month"``): the period in question is the
-latest one to have closed, and the same rules, lock and failure handling apply. In the nightly watcher the monthly step
-is switched on by its own flag, ``I7_MONTHLY_REPORT_AUTO_ENABLED``.
-
-The quarter in question is always :func:`latest_closed_period` as of the injected ``now``, so a quarter that is still
+The quarter in question is always :func:`latest_closed_quarter` as of the injected ``now``, so a quarter that is still
 running is never generated automatically. It is due when
 
 * it closed no more than ``window_days`` ago -- so switching this on mid-quarter does not quietly produce a report for
@@ -49,7 +45,7 @@ from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
 from app.initiatives.i7.locking import application_lock
-from app.initiatives.i7.reporting.period import MONTH, QUARTER, latest_closed_period, resolve_period
+from app.initiatives.i7.reporting.period import latest_closed_quarter, resolve_quarter
 from app.initiatives.i7.reporting.repository import get_report, save_report
 from app.initiatives.i7.reporting.service import generate_quarterly_report
 from app.models.i7_pipeline import STATUS_RUNNING, PipelineRun
@@ -57,9 +53,6 @@ from app.models.i7_pipeline import STATUS_RUNNING, PipelineRun
 logger = get_logger(__name__)
 
 LOCK_NAME = "i7_quarterly_report_auto"
-
-#: One lock per kind of report, so a month's and a quarter's generation never wait on each other.
-LOCK_NAMES = {QUARTER: LOCK_NAME, MONTH: "i7_monthly_report_auto"}
 
 #: Days after a quarter closes during which the automatic step will still generate it.
 DEFAULT_WINDOW_DAYS = 7
@@ -104,31 +97,27 @@ def _utc_date(now: datetime) -> date:
     return now.astimezone(timezone.utc).date()
 
 
-def assess(session: Session, now: datetime, window_days: int = DEFAULT_WINDOW_DAYS, kind: str = QUARTER) -> Decision:
-    """Is a report due as of ``now``? Reads one row; writes nothing.
-
-    ``kind`` is the sort of period: ``"quarter"`` (the default) or ``"month"``. The rules are the same for both -- the
-    period in question is the latest one that has closed, and the words below say "quarter" or "month" accordingly.
-    """
+def assess(session: Session, now: datetime, window_days: int = DEFAULT_WINDOW_DAYS) -> Decision:
+    """Is a report due as of ``now``? Reads one row; writes nothing."""
     today = _utc_date(now)
-    quarter = latest_closed_period(kind, today)  # the period's label; the name is the report's own ("quarter")
-    _, period_end = resolve_period(quarter)
+    quarter = latest_closed_quarter(today)
+    _, period_end = resolve_quarter(quarter)
 
     age = (today - period_end).days
     if age > window_days:
         return Decision(
             quarter, OUTSIDE_WINDOW,
-            f"closed {age} days ago; the automatic step covers only the first {window_days} days after a {kind} closes",
+            f"closed {age} days ago; the automatic step covers only the first {window_days} days after a quarter closes",
         )
 
     row = get_report(session, quarter)
     if row is None:
-        return Decision(quarter, DUE, f"no report exists for this {kind}")
+        return Decision(quarter, DUE, "no report exists for this quarter")
     if row.status != "COMPLETED" or row.report_json is None:
         return Decision(quarter, DUE, f"the saved report is {row.status}")
     generated_on = row.generated_at.astimezone(timezone.utc).date() if row.generated_at.tzinfo else row.generated_at.date()
     if generated_on <= period_end:
-        return Decision(quarter, DUE, f"the saved report was generated on {generated_on}, before the {kind} closed")
+        return Decision(quarter, DUE, f"the saved report was generated on {generated_on}, before the quarter closed")
     return Decision(quarter, UP_TO_DATE, f"final report already generated on {generated_on}")
 
 
@@ -148,31 +137,29 @@ def generate_due_quarterly_report(
     lock: Any = None,
     generate: Callable[..., Any] = generate_quarterly_report,
     save: Callable[..., Any] = save_report,
-    kind: str = QUARTER,
 ) -> AutoResult:
-    """Generate and save the latest closed period's report (``kind``: a quarter, or a month) if one is due, else say
+    """Generate and save the latest closed quarter's report if one is due, else say
     why not. Never raises.
 
     ``now`` is the clock (a test passes a fixed one); ``generate``/``save`` default to the real service and repository
-    and are parameters only so a test can make either fail. ``lock`` defaults to the real cross-instance lock, one per
-    kind so a month's report and a quarter's (both due on the first of January, April, ...) can run side by side.
+    and are parameters only so a test can make either fail. ``lock`` defaults to the real cross-instance lock.
     """
     now = now or datetime.now(timezone.utc)
-    quarter = latest_closed_period(kind, _utc_date(now))
+    quarter = latest_closed_quarter(_utc_date(now))
     try:
         with session_factory() as session:
-            decision = assess(session, now, window_days, kind)
+            decision = assess(session, now, window_days)
             if not decision.due:
                 return AutoResult(decision.quarter, decision.state, decision.reason)
             if _pipeline_running(session):
                 return AutoResult(decision.quarter, WAITING, "a pipeline run is in progress")
 
-            lock = lock if lock is not None else application_lock(LOCK_NAMES[kind])
+            lock = lock if lock is not None else application_lock(LOCK_NAME)
             if not lock.acquire():
                 return AutoResult(decision.quarter, BUSY, "another instance is generating it")
             try:
                 session.rollback()  # end the read transaction so the re-check below sees what the other instance saved
-                decision = assess(session, now, window_days, kind)
+                decision = assess(session, now, window_days)
                 if not decision.due:
                     return AutoResult(decision.quarter, decision.state, decision.reason)
 

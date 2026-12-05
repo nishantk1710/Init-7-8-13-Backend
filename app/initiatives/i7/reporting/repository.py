@@ -151,10 +151,12 @@ def get_report(session: Session, quarter: str) -> QuarterlyReportRecord | None:
 
 def list_reports(session: Session, limit: int = 20) -> list[QuarterlyReportSummary]:
     """Most recently generated reports first, summaries only (no
-    ``report_json`` -- see the module docstring)."""
+    ``report_json`` -- see the module docstring). Quarters only: a row saved under a month label (``"Oct 2026"``) by
+    the retired monthly report is left in the table but not listed."""
     rows = (
         session.execute(
             select(QuarterlyReportRecord)
+            .where(QuarterlyReportRecord.quarter.like("Q%"))
             .order_by(QuarterlyReportRecord.generated_at.desc(), QuarterlyReportRecord.id.desc())
             .limit(limit)
         )
