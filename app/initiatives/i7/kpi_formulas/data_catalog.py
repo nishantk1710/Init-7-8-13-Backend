@@ -320,7 +320,15 @@ ADOPTION_ITEMS: tuple[DataItem, ...] = (
     DataItem(
         "pending",
         "pending",
-        "Recommendations SAP has no change evidence for yet.",
+        "Recommendations approved by every role and handed to SAP, with no SAP result yet.",
+        "Adoption counts",
+        "count",
+        "adoption",
+    ),
+    DataItem(
+        "not_reviewed",
+        "not reviewed",
+        "Recommendations nobody has reviewed yet (Pending Review).",
         "Adoption counts",
         "count",
         "adoption",

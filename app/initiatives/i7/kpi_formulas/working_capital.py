@@ -59,6 +59,7 @@ __all__ = [
     "oar_rule",
     "why_not_counted",
     "why_not_counted_as_stock_to_oar",
+    "stock_to_oar_release",
     "working_capital_impact",
 ]
 
@@ -280,4 +281,61 @@ def working_capital_impact(
         included_count=int(included_count),
         excluded_count=int(total) - int(included_count),
         overlap_count=int(overlap_count),
+    )
+
+
+REVERSE_ADOPTION_KEY_PREFIX = "REV-"
+"""How the nightly SAP adoption check keys a Stock item to OAR request's result (``adoption_tracking.tracker``)."""
+
+
+def stock_to_oar_release(
+    session: Session, base: Select, formulas: Formulas, *, adopted_only: bool = False
+) -> WorkingCapitalImpact:
+    """The working capital released by converting stock items to OAR, over ``base`` (a ``select(Recommendation)``), in ZAR.
+
+    A stock item converted to OAR no longer holds its reorder point: its release is the saved Working Capital formula with
+    the recommended reorder point as 0 (``stock_to_oar.oar_release_value``, the Overview's Stock item to OAR figure).
+
+    ``adopted_only=False`` -- if every eligible one were adopted: stock items the newest Min-Max to OAR run marks
+    "Recommended for OAR" whose newest conversion request was not rejected (``stock_to_oar.eligible_for_oar``).
+    ``adopted_only=True`` -- what SAP has adopted: stock items whose conversion request the nightly SAP adoption check
+    found ADOPTED. With none adopted the figure is 0 (measured: nothing has taken effect), not "not available".
+    """
+    from sqlalchemy import String, cast, exists
+
+    from app.initiatives.i7.kpi_formulas.stock_to_oar import eligible_for_oar, oar_release_value, stock_item_row
+    from app.models.i7_reverse import ReverseConversionRequest
+
+    base = base.where(stock_item_row())
+    if adopted_only:
+        base = base.where(
+            exists()
+            .where(
+                ReverseConversionRequest.sap_material_number == Recommendation.sap_material_number,
+                ReverseConversionRequest.sap_plant_code == Recommendation.sap_plant_code,
+                SapAdoptionResult.recommendation_id
+                == literal(REVERSE_ADOPTION_KEY_PREFIX) + cast(ReverseConversionRequest.id, String(20)),
+                SapAdoptionResult.status == "ADOPTED",
+            )
+            .correlate(Recommendation)
+        )
+    else:
+        base = base.where(eligible_for_oar())
+    rate = case(*[(_price_currency() == code, factor) for code, factor in TO_ZAR.items()], else_=None)
+    value = oar_release_value(formulas)
+    included = and_(rate.is_not(None), Recommendation.unit_price > DEFAULT_TOKEN_MAX, value.is_not(None))
+    per_row = base.with_only_columns(
+        case((included, 1), else_=0).label("is_included"),
+        case((included, value * rate), else_=None).label("amount_zar"),
+    ).subquery()
+    total, included_count, amount = session.execute(
+        select(
+            func.count(), func.coalesce(func.sum(per_row.c.is_included), 0), func.sum(per_row.c.amount_zar)
+        ).select_from(per_row)
+    ).one()
+    return WorkingCapitalImpact(
+        amount=Decimal(str(amount)) if amount is not None else (Decimal(0) if adopted_only else None),
+        currency=REPORTING_CURRENCY,
+        included_count=int(included_count),
+        excluded_count=int(total) - int(included_count),
     )

@@ -1009,9 +1009,9 @@ class Settings(BaseSettings):
     #     python -m scripts.run_full_pipeline
     i7_pipeline_watch_enabled: bool = False
 
-    # Seconds between fingerprint checks. The check itself is one grouped query
-    # over ingestion_run; the PIPELINE it may start is the expensive part, and
-    # that is bounded by the fingerprint changing, not by this interval.
+    # Seconds between the watcher's checks. A check is a few small queries over
+    # i7_pipeline_run; the PIPELINE it may start is the expensive part, and that
+    # starts at most once per quarterly due date, not on every check.
     i7_pipeline_check_interval_seconds: int = 300
 
     # Seconds to wait after start-up before the first check, so a deploy does
@@ -1025,12 +1025,42 @@ class Settings(BaseSettings):
     # app/initiatives/i7/pipeline_scheduler.py.
     i7_pipeline_nightly_hour_utc: int = 20
 
-    # Extra attempts after a nightly run for the same source data did not
-    # succeed (failed, or interrupted by a restart), each in its own slot two
-    # hours after the previous one. Counted from i7_pipeline_run, so a restart
-    # does not reset it; once used up, that data version is not retried again
-    # until new data arrives or someone runs the pipeline by hand.
+    # Extra attempts after a quarterly run did not succeed (failed, or
+    # interrupted by a restart), each in its own slot two hours after the
+    # previous one. Counted from i7_pipeline_run, so a restart does not reset
+    # it; once used up, that due date is not retried again until the next one
+    # or someone runs the pipeline by hand.
     i7_pipeline_retries: int = 2
+
+    # The I07 pipeline runs once a QUARTER and its recommendations stay FROZEN in between: a run starts in the nightly
+    # slot of each due date (I7_PIPELINE_QUARTERLY_MONTHS / _DAY: 1 Mar, 1 Jun, 1 Sep and 1 Dec by default), whether or
+    # not SAP data changed, and SAP data changing between due dates does not start one. E.g. the run of 1 December is
+    # what every page shows until 1 March. The watcher still ticks every night for the snapshot, adoption and report
+    # steps below. See app/initiatives/i7/pipeline_scheduler.py and docs/i07_quarterly_pipeline.md.
+    #
+    # The months (1-12, comma separated) whose I7_PIPELINE_QUARTERLY_DAY is a due date for the quarterly run.
+    i7_pipeline_quarterly_months: str = "3,6,9,12"
+
+    # Day of the month of each quarterly due date, 1-28 (so it exists in every month).
+    i7_pipeline_quarterly_day: int = 1
+
+    # Days after a due date during which a quarterly run that did not happen (the app was down, or the watcher was
+    # switched on a few days late) is still started. After that the quarter is left to a manual run, so switching the
+    # watcher on mid-quarter never regenerates recommendations the business has already frozen. 1-31.
+    i7_pipeline_quarterly_catchup_days: int = 7
+
+    # "Generate new recommendations" (POST /api/v1/i7/pipeline-runs): an Inventory Controller's mid-quarter run of the
+    # same pipeline. It never moves the quarterly due dates. See app/initiatives/i7/manual_run.py.
+    # Attempts in all for one request: the first plus automatic retries (4 = 1 + 3 retries).
+    i7_manual_run_max_attempts: int = 4
+    # Seconds between a failed attempt and its retry.
+    i7_manual_run_retry_delay_seconds: int = 600
+    # The nightly window, UTC (20-2 = 22:00-04:00 SAST), in which the quarterly run, the SAP adoption check and the
+    # reports run. A manual run in it is ALLOWED; the confirmation dialog only warns. Wraps midnight when start > end.
+    i7_manual_run_blackout_start_hour_utc: int = 20
+    i7_manual_run_blackout_end_hour_utc: int = 2
+    # The confirmation dialog warns when the next quarterly run is this many days away or fewer.
+    i7_manual_run_quarterly_warning_days: int = 7
 
     # Whether the nightly watcher also saves the I07 monthly KPI snapshots (i7_kpi_snapshot) the Quarterly Report's
     # trends and quarter-end position read: after the night's run it refreshes the current month's rolling reading and
@@ -1143,8 +1173,9 @@ class Settings(BaseSettings):
     # Months a material is left alone after it changes between Min-Max and OAR: it is not recommended
     # for conversion back during that time. The change is seen by the pipeline's reverse_conversion
     # stage (the material's MRP type group differs from the last run's), so a change is dated from
-    # the run that saw it, not from SAP. 0 turns the cooldown off.
-    i7_conversion_cooldown_months: int = 12
+    # the run that saw it, not from SAP. 0 turns the cooldown off -- the default since 2026-12-03 (it
+    # was 12): a material may be recommended for conversion back on any run. Set it to bring a cooldown back.
+    i7_conversion_cooldown_months: int = 0
 
     # --- I07 OAR donor similarity: retrieval -------------------------------
     #
@@ -1191,6 +1222,11 @@ class Settings(BaseSettings):
     # Descriptions sent to the embedding model per call.
     i7_oar_embedding_batch_size: int = 64
 
+    # Every pipeline run (quarterly or manual) loads the BGE text model before the OAR stage, retrying a failed
+    # load this many times, this many seconds apart, so it never has to be loaded by hand.
+    i7_oar_model_load_attempts: int = 3
+    i7_oar_model_load_retry_seconds: float = 30.0
+
     # The credibility-weighted ROP / SS / Max for an eligible OAR material (oar.blend): its own consumption blended
     # with the similar materials' policies, expressed as months of cover and scaled to its own demand. OFF by
     # default: the recommendation is then the similarity estimate, exactly as before. Switching it changes what a
@@ -1234,6 +1270,7 @@ class Settings(BaseSettings):
         "i7_oar_target_batch_size",
         "i7_oar_embedding_batch_size",
         "i7_oar_write_batch_size",
+        "i7_oar_model_load_attempts",
     )
     @classmethod
     def _oar_positive(cls, value: int) -> int:

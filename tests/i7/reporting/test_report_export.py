@@ -30,8 +30,10 @@ from app.models.i7_staging import StagedConsumption
 ORIGINAL_SHEETS = ["Metadata", "Baseline Comparison", "Scope & Data Quality", "Limitations"]
 TECHNICAL_SHEETS = ["Demand Classification", "Forecast Accuracy", "OAR", "Recommendations", "Approval Activity"]
 MANAGEMENT_SHEETS = [
-    "Period", "KPI Cards", "Monthly Activity", "Position", "Status Distribution", "Forecast vs Actual",
-    "SAP Adoption", "Trends", "Performance Trends", "Data Coverage", "Definitions",
+    # A quarterly report is one figure for the quarter (one pipeline run a quarter): "Quarter Activity", not "Monthly Activity",
+    # and the quarter-end position without the month-by-month trend.
+    "Period", "KPI Cards", "Quarter Activity", "Position", "Status Distribution", "Forecast vs Actual",
+    "SAP Adoption", "Performance Trends", "Data Coverage", "Definitions",
 ]
 
 
@@ -82,14 +84,14 @@ def seed(db):
             generated_at=at(2026, month), unit_price=Decimal("10"), current_rop=2, recommended_rop=12, current_max_stock=100,
             recommended_max_stock=60, current_safety_stock=1, recommended_safety_stock=3,
         )
-        for m, month, status in (("A", 10, "READY_FOR_REVIEW"), ("B", 10, "PENDING_APPROVAL"), ("C", 11, "APPROVED"))
+        for m, month, status in (("A", 9, "READY_FOR_REVIEW"), ("B", 9, "PENDING_APPROVAL"), ("C", 10, "APPROVED"))
     ])
     db.add_all([
         ApprovalLedgerEntry(recommendation_id="REC-C-1300-1", recommendation_version=1, actor_id="u", actor_role="End User", action=action,
                             previous_status="READY_FOR_REVIEW", new_status="PENDING_APPROVAL", timestamp=when)
-        for action, when in (("SUBMIT", at(2026, 11, 12)), ("APPROVE", at(2026, 11, 20)))
+        for action, when in (("SUBMIT", at(2026, 10, 12)), ("APPROVE", at(2026, 10, 20)))
     ])
-    db.add(StagedConsumption(sap_material_number="A", sap_plant_code="1300", period=date(2026, 10, 1), quantity=Decimal("5"),
+    db.add(StagedConsumption(sap_material_number="A", sap_plant_code="1300", period=date(2026, 9, 1), quantity=Decimal("5"),
                              unit_of_measure="EA", movement_count=3, issue_count=3, reversal_count=0, staging_run_id=1, source_table="n_mseg"))
     db.commit()
 
@@ -97,7 +99,7 @@ def seed(db):
 def generated(db, *, capture=False):
     seed(db)
     if capture:
-        snapshots.capture_month(db, date(2026, 10, 1), today=date(2026, 11, 3))
+        snapshots.capture_month(db, date(2026, 9, 1), today=date(2026, 10, 3))
     return generate_quarterly_report(db, "Q4 2026")
 
 
@@ -162,7 +164,7 @@ def test_the_existing_sheets_still_hold_what_they_held(db):
     meta = facts_of(wb["Metadata"])
     assert meta["Quarter"] == "Q4 2026" and meta["Report Version"] == "1.2"
     baseline = table_after(wb["Baseline Comparison"], "Metric")[1]
-    assert [r[0] for r in baseline] == ["Safety Stock", "ROP", "Max Stock", "Lead Time"]
+    assert [r[0] for r in baseline] == ["ROP", "Max Stock", "Lead Time"]  # no Safety Stock row: the report leaves it out
     assert [r[0] for r in rows(wb["Limitations"])[1:]] == report.limitations.items
 
 
@@ -200,25 +202,23 @@ def test_a_kpi_that_has_no_value_says_why_in_the_export(db):
     assert stockout[col["Measured on"]] == NOT_AVAILABLE or stockout[col["Why not available"]] != ""
 
 
-def test_monthly_activity_has_the_three_months_the_totals_and_whether_they_add_up(db):
+def test_the_quarter_activity_is_one_total_with_no_month_columns(db):
     report = generated(db)
-    header, body = table_after(workbook(report)["Monthly Activity"], "Metric")
-    assert header[3:6] == ["Oct 2026", "Nov 2026", "Dec 2026"]
+    wb = workbook(report)
+    assert "Monthly Activity" not in wb.sheetnames
+    header, body = table_after(wb["Quarter Activity"], "Metric")
+    assert header[:4] == ["Metric", "Unit", "Kind", "Quarter total"]
+    assert not any(month in header for month in ("Sep 2026", "Oct 2026", "Nov 2026"))
     by_label = {r[0]: r for r in body}
-    recs = by_label["Recommendations generated"]
-    assert recs[3:7] == [2, 1, 0, 3]  # Oct, Nov, Dec, Quarter total
-    assert recs[header.index("Months add up to the total")] == "Yes"
-    # A month that has not started or is not covered is the words, not a blank or a zero.
-    consumption = by_label["SAP consumption"]
-    assert consumption[3] == 3 and consumption[4] == NOT_AVAILABLE
-    assert by_label["Confirmed SAP adoptions"][3:7] == [0, 0, 0, 0]  # SAP's change history shows no matching change in any month
+    assert by_label["Recommendations generated"][3] == 3
+    assert by_label["Confirmed SAP adoptions"][3] == 0
 
 
 def test_decisions_come_from_dated_events(db):
-    header, body = table_after(workbook(generated(db))["Monthly Activity"], "Metric")
+    header, body = table_after(workbook(generated(db))["Quarter Activity"], "Metric")
     by_label = {r[0]: r for r in body}
-    assert by_label["Sent for approval"][3:7] == [0, 1, 0, 1]
-    assert by_label["Approval decisions"][3:7] == [0, 1, 0, 1]
+    assert by_label["Sent for approval"][3] == 1
+    assert by_label["Approval decisions"][3] == 1
 
 
 def test_the_position_sheet_has_every_plant_and_says_when_the_stockout_was_not_measured(db):
@@ -259,27 +259,15 @@ def test_data_coverage_lists_the_dates_and_every_warning(db):
 # --- snapshots in the export -------------------------------------------------------------------
 
 
-def test_the_trends_sheet_shows_a_captured_month_and_a_missing_one_and_the_unavailable_quarter_end(db):
-    report = generated(db, capture=True)
-    wb = workbook(report)
-    header, body = table_after(wb["Trends"], "Month")
-    col = {name: i for i, name in enumerate(header)}
-    october, november, december = body
-    assert october[col["Snapshot"]] == "FINAL" and october[col["Measured on"]] == "2026-11-03"
-    assert october[col["Stockout reading usable"]] == "No"  # the usage was never built
-    assert october[col["At stockout risk"]] == NOT_AVAILABLE
-    assert october[col["Excess candidates"]] == 2  # A and B were in force on 31 Oct; C was generated in November
-    assert november[col["Snapshot"]] == "MISSING" and november[col["Excess candidates"]] == NOT_AVAILABLE
-    all_rows = rows(wb["Trends"])
-    at_index = next(i for i, r in enumerate(all_rows) if r[0] == "Quarter-end position")
-    quarter_end = facts_of(wb["Trends"], start=at_index + 2)
-    assert quarter_end["Status"] == "NOT_AVAILABLE"
-    assert "Dec 2026" in quarter_end["Why not available"]
+def test_the_quarterly_workbook_has_no_trend_or_quarter_end_position_sheet(db):
+    wb = workbook(generated(db, capture=True))
+    assert "Trends" not in wb.sheetnames and "Quarter-End Position" not in wb.sheetnames
 
 
-def test_the_export_says_counts_are_never_added_across_months(db):
-    texts = [v for r in rows(workbook(generated(db, capture=True))["Trends"]) for v in r if isinstance(v, str)]
-    assert any("never added into a quarter total" in t for t in texts)
+def test_the_forecast_sheet_of_a_quarterly_report_has_the_quarter_totals_only(db):
+    sheet = workbook(generated(db))["Forecast vs Actual"]
+    assert not any(r and r[0] == "Month" for r in rows(sheet))  # no month-by-month table
+    assert any(r and r[0] == "Forecast total" for r in rows(sheet))
 
 
 # --- the whole workbook ------------------------------------------------------------------------
@@ -288,8 +276,8 @@ def test_the_export_says_counts_are_never_added_across_months(db):
 def test_no_cell_in_the_management_sheets_is_an_unexplained_none_in_a_value_column(db):
     """Nothing is silently blank where a figure belongs: it is a number or the words 'Not available'."""
     wb = workbook(generated(db, capture=True))
-    for name in ("KPI Cards", "Position", "Trends"):
-        header, body = table_after(wb[name], "Card" if name == "KPI Cards" else "Plant" if name == "Position" else "Month")
+    for name in ("KPI Cards", "Position"):
+        header, body = table_after(wb[name], "Card" if name == "KPI Cards" else "Plant")
         for row in body:
             for title, value in zip(header, row):
                 if title in ("Value", "At stockout risk", "Excess opportunity", "Working capital impact (estimate)", "Material-plants"):
@@ -348,7 +336,7 @@ def test_the_two_material_tables_of_the_page_are_sheets_of_the_workbook(db):
     header, body = table_after(wb["Current vs Recommended"], "Material")
     assert [r[0] for r in body] == ["O"]  # only the eligible OAR material, with what SAP holds and what is suggested
     row = dict(zip(header, body[0]))
-    assert (row["Safety stock: SAP now"], row["Safety stock: suggested"]) == (0, 1)
+    assert not any("Safety stock" in str(h) for h in header)  # the report never shows a recommended safety stock
     assert (row["Reorder point: SAP now"], row["Reorder point: suggested"]) == (0, 4)
     assert (row["Maximum stock: SAP now"], row["Maximum stock: suggested"]) == (0, 5)
 
@@ -368,7 +356,7 @@ def test_the_position_sheet_has_the_stock_figures_and_does_not_make_them_zero_wh
     assert all_plants[col["Safety stock value (ZAR)"]] == NOT_AVAILABLE
     assert all_plants[col["Below reorder point"]] == NOT_AVAILABLE
     assert "No stock-on-hand load" in all_plants[col["Why stock figures are not available"]]
-    assert all_plants[col["Newest recommendation in the figures"]] == "2026-11-10"
+    assert all_plants[col["Newest recommendation in the figures"]] == "2026-10-10"  # C, generated in October
 
 
 def test_there_is_no_month_end_position_sheet_and_the_stock_figures_stay_on_the_position_and_trends_sheets(db):
@@ -376,8 +364,7 @@ def test_there_is_no_month_end_position_sheet_and_the_stock_figures_stay_on_the_
     assert "Month-end Position" not in wb.sheetnames  # the page has no such card either
     header, _ = table_after(wb["Position"], "Plant")
     assert "Inventory value (ZAR)" in header and "Below reorder point" in header
-    header, _ = table_after(wb["Trends"], "Month")
-    assert "Inventory value (ZAR)" in header and "Safety stock value (ZAR)" in header
+    assert "Trends" not in wb.sheetnames  # a quarterly report has no month-by-month trend
 
 
 def test_the_performance_sheet_has_a_row_a_month_with_gaps_that_are_not_zero(db):
@@ -385,15 +372,16 @@ def test_the_performance_sheet_has_a_row_a_month_with_gaps_that_are_not_zero(db)
     header, body = table_after(wb["Performance Trends"], "Month")
     col = {name: i for i, name in enumerate(header)}
     by_month = {row[0]: row for row in body}
-    assert list(by_month) == ["Jul 2026", "Aug 2026", "Sep 2026", "Oct 2026", "Nov 2026", "Dec 2026"]
-    assert by_month["Sep 2026"][col["Recommendation records"]] == NOT_AVAILABLE  # before any recommendation
-    assert (by_month["Oct 2026"][col["Recommendation records"]], by_month["Oct 2026"][col["Distinct material-plants"]]) == (2, 2)
-    assert by_month["Nov 2026"][col["Recommendation records"]] == 1
-    assert by_month["Oct 2026"][col["Sent for approval"]] == NOT_AVAILABLE  # before the first approval event (Nov)
-    assert (by_month["Nov 2026"][col["Sent for approval"]], by_month["Nov 2026"][col["Approval decisions"]]) == (1, 1)
-    assert by_month["Dec 2026"][col["Approval decisions"]] == 0  # after the history began, a month with none is a real 0
-    assert by_month["Oct 2026"][col["Excess snapshot"]] == "MONTH_END" and by_month["Oct 2026"][col["Excess material-plants"]] == 2
-    assert by_month["Nov 2026"][col["Excess snapshot"]] == "MISSING" and by_month["Nov 2026"][col["Excess opportunity (estimate)"]] == NOT_AVAILABLE
+    # The six months to the end of Q4 2026, which on the pipeline cycle is 30 Nov 2026.
+    assert list(by_month) == ["Jun 2026", "Jul 2026", "Aug 2026", "Sep 2026", "Oct 2026", "Nov 2026"]
+    assert by_month["Aug 2026"][col["Recommendation records"]] == NOT_AVAILABLE  # before any recommendation
+    assert (by_month["Sep 2026"][col["Recommendation records"]], by_month["Sep 2026"][col["Distinct material-plants"]]) == (2, 2)
+    assert by_month["Oct 2026"][col["Recommendation records"]] == 1
+    assert by_month["Sep 2026"][col["Sent for approval"]] == NOT_AVAILABLE  # before the first approval event (Oct)
+    assert (by_month["Oct 2026"][col["Sent for approval"]], by_month["Oct 2026"][col["Approval decisions"]]) == (1, 1)
+    assert by_month["Nov 2026"][col["Approval decisions"]] == 0  # after the history began, a month with none is a real 0
+    assert by_month["Sep 2026"][col["Excess snapshot"]] == "MONTH_END" and by_month["Sep 2026"][col["Excess material-plants"]] == 2
+    assert by_month["Oct 2026"][col["Excess snapshot"]] == "MISSING" and by_month["Oct 2026"][col["Excess opportunity (estimate)"]] == NOT_AVAILABLE
     texts = [v for r in rows(wb["Performance Trends"]) for v in r if isinstance(v, str)]
     assert any("no monthly series" in t for t in texts)  # SAP implementation is said to have none
 

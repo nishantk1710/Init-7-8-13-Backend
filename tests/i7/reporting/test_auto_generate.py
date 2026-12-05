@@ -24,7 +24,7 @@ from tests.i7.reporting.quarterly_fixtures import (
     UTC, NoLock, RefusedLock, at, make_factory, seed_q4_2026, stub_stockout,
 )
 
-JAN_1_NIGHT = datetime(2027, 1, 1, 20, 5, tzinfo=UTC)  # the first nightly slot after Q4 2026 closes
+DEC_1_NIGHT = datetime(2026, 12, 1, 20, 5, tzinfo=UTC)  # the first nightly slot after Q4 2026 (Sep-Nov) closes
 OCT_27 = datetime(2026, 10, 27, 20, 5, tzinfo=UTC)
 
 
@@ -73,11 +73,11 @@ class Calls:
 @pytest.mark.parametrize(
     "now,quarter,state",
     [
-        (OCT_27, "Q3 2026", OUTSIDE_WINDOW),  # today: Q3 closed 27 days ago -- switching the step on now generates nothing
-        (datetime(2026, 12, 31, 20, 5, tzinfo=UTC), "Q3 2026", OUTSIDE_WINDOW),  # Q4 has not closed yet
-        (JAN_1_NIGHT, "Q4 2026", DUE),
-        (datetime(2027, 1, 7, 20, 5, tzinfo=UTC), "Q4 2026", DUE),  # last day of the 7-day window
-        (datetime(2027, 1, 8, 20, 5, tzinfo=UTC), "Q4 2026", OUTSIDE_WINDOW),  # one day past it
+        (OCT_27, "Q3 2026", OUTSIDE_WINDOW),  # Q3 (Jun-Aug) closed on 1 Sep, 56 days ago -- switching the step on now generates nothing
+        (datetime(2026, 11, 30, 20, 5, tzinfo=UTC), "Q3 2026", OUTSIDE_WINDOW),  # Q4 has not closed yet
+        (DEC_1_NIGHT, "Q4 2026", DUE),
+        (datetime(2026, 12, 7, 20, 5, tzinfo=UTC), "Q4 2026", DUE),  # last day of the 7-day window
+        (datetime(2026, 12, 8, 20, 5, tzinfo=UTC), "Q4 2026", OUTSIDE_WINDOW),  # one day past it
     ],
 )
 def test_which_quarter_is_targeted_and_whether_it_is_in_the_window(factory, now, quarter, state):
@@ -88,23 +88,23 @@ def test_which_quarter_is_targeted_and_whether_it_is_in_the_window(factory, now,
 
 def test_a_naive_time_is_refused_rather_than_guessed_at(factory):
     with pytest.raises(ValueError, match="timezone-aware"):
-        generate_due_quarterly_report(factory, datetime(2027, 1, 1, 20, 5), lock=NoLock())
+        generate_due_quarterly_report(factory, datetime(2026, 12, 1, 20, 5), lock=NoLock())
 
 
 def test_the_window_is_a_parameter(factory):
     with factory() as session:
-        assert assess(session, datetime(2027, 1, 20, 20, 5, tzinfo=UTC), window_days=31).state == DUE
+        assert assess(session, datetime(2026, 12, 20, 20, 5, tzinfo=UTC), window_days=31).state == DUE
 
 
 def test_a_report_still_missing_is_due_and_a_failed_one_is_due_again(factory):
     with factory() as session:
-        assert assess(session, JAN_1_NIGHT).due
+        assert assess(session, DEC_1_NIGHT).due
         session.add(QuarterlyReportRecord(
-            quarter="Q4 2026", period_start=date(2026, 10, 1), period_end=date(2026, 12, 31), generated_at=at(2027, 1, 1),
+            quarter="Q4 2026", period_start=date(2026, 9, 1), period_end=date(2026, 11, 30), generated_at=at(2026, 12, 1),
             status="FAILED", report_version="1.2", report_json=None, error="boom",
         ))
         session.commit()
-        decision = assess(session, JAN_1_NIGHT)
+        decision = assess(session, DEC_1_NIGHT)
     assert decision.due and "FAILED" in decision.reason
 
 
@@ -113,7 +113,7 @@ def test_a_report_still_missing_is_due_and_a_failed_one_is_due_again(factory):
 
 def test_the_first_night_after_quarter_end_generates_and_saves_the_completed_report(factory):
     lock = NoLock()
-    result = generate_due_quarterly_report(factory, JAN_1_NIGHT, lock=lock)
+    result = generate_due_quarterly_report(factory, DEC_1_NIGHT, lock=lock)
 
     assert (result.quarter, result.action) == ("Q4 2026", GENERATED)
     [row] = rows(factory)
@@ -122,18 +122,18 @@ def test_the_first_night_after_quarter_end_generates_and_saves_the_completed_rep
     report = QuarterlyReport.from_report_json(row.report_json)
     assert report.metadata.quarter == "Q4 2026"
     assert report.management.period.status is PeriodStatus.COMPLETE  # written as a finished quarter, not a running one
-    assert report.metadata.generated_at == JAN_1_NIGHT  # the injected clock, not the real one
-    assert report.recommendations.total == 7  # the synthetic Oct + Nov + Dec rows
+    assert report.metadata.generated_at == DEC_1_NIGHT  # the injected clock, not the real one
+    assert report.recommendations.total == 5  # the synthetic Oct + Nov rows; December's are the next quarter's
     assert lock.acquired == lock.released == 1
 
 
 def test_running_it_again_changes_nothing_and_does_not_regenerate(factory):
     calls = Calls()
-    first = generate_due_quarterly_report(factory, JAN_1_NIGHT, lock=NoLock(), generate=calls)
+    first = generate_due_quarterly_report(factory, DEC_1_NIGHT, lock=NoLock(), generate=calls)
     before = rows(factory)[0]
     snapshot = (before.id, before.generated_at, before.report_json)
 
-    for later in (datetime(2027, 1, 1, 22, 5, tzinfo=UTC), datetime(2027, 1, 2, 20, 5, tzinfo=UTC)):
+    for later in (datetime(2026, 12, 1, 22, 5, tzinfo=UTC), datetime(2026, 12, 2, 20, 5, tzinfo=UTC)):
         again = generate_due_quarterly_report(factory, later, lock=NoLock(), generate=calls)
         assert (again.action, again.report_id) == (UP_TO_DATE, None)
 
@@ -144,11 +144,11 @@ def test_running_it_again_changes_nothing_and_does_not_regenerate(factory):
 
 
 def test_a_partial_report_made_by_hand_during_the_quarter_is_replaced_at_quarter_end(factory):
-    save_partial(factory, on=date(2026, 12, 1))
+    save_partial(factory, on=date(2026, 11, 15))
     [partial] = rows(factory)
     assert QuarterlyReport.from_report_json(partial.report_json).management.period.status is PeriodStatus.IN_PROGRESS
 
-    result = generate_due_quarterly_report(factory, JAN_1_NIGHT, lock=NoLock())
+    result = generate_due_quarterly_report(factory, DEC_1_NIGHT, lock=NoLock())
 
     assert result.action == GENERATED
     [final] = rows(factory)
@@ -158,11 +158,11 @@ def test_a_partial_report_made_by_hand_during_the_quarter_is_replaced_at_quarter
 
 def test_a_final_report_generated_after_quarter_end_by_any_route_is_left_alone(factory):
     with factory() as session:
-        report = generate_quarterly_report(session, "Q4 2026", today=date(2027, 1, 2), generated_at=at(2027, 1, 2))
+        report = generate_quarterly_report(session, "Q4 2026", today=date(2026, 12, 2), generated_at=at(2026, 12, 2))
         save_report(session, "Q4 2026", report, status="COMPLETED")
         session.commit()
     calls = Calls()
-    result = generate_due_quarterly_report(factory, datetime(2027, 1, 3, 20, 5, tzinfo=UTC), lock=NoLock(), generate=calls)
+    result = generate_due_quarterly_report(factory, datetime(2026, 12, 3, 20, 5, tzinfo=UTC), lock=NoLock(), generate=calls)
     assert result.action == UP_TO_DATE and calls.count == 0
 
 
@@ -182,20 +182,20 @@ def test_a_failed_generation_is_reported_not_raised_and_writes_nothing(factory):
     def boom(*args, **kwargs):
         raise RuntimeError("database blip")
 
-    result = generate_due_quarterly_report(factory, JAN_1_NIGHT, lock=lock, generate=boom)
+    result = generate_due_quarterly_report(factory, DEC_1_NIGHT, lock=lock, generate=boom)
     assert result.action == FAILED and "RuntimeError: database blip" in result.detail
     assert rows(factory) == []
     assert lock.released == 1  # released even though generation raised
 
 
 def test_a_failed_attempt_never_overwrites_a_report_that_already_exists(factory):
-    save_partial(factory, on=date(2026, 12, 1))
+    save_partial(factory, on=date(2026, 11, 15))
     before = rows(factory)[0].report_json
 
     def boom(*args, **kwargs):
         raise RuntimeError("database blip")
 
-    assert generate_due_quarterly_report(factory, JAN_1_NIGHT, lock=NoLock(), generate=boom).action == FAILED
+    assert generate_due_quarterly_report(factory, DEC_1_NIGHT, lock=NoLock(), generate=boom).action == FAILED
     assert rows(factory)[0].report_json == before and rows(factory)[0].status == "COMPLETED"
 
 
@@ -204,11 +204,11 @@ def test_a_failure_while_saving_is_rolled_back_and_leaves_no_partial_row(factory
         save_report(session, quarter, report, **kwargs)  # the row is added and flushed...
         raise RuntimeError("commit failed")  # ...and then the save fails before the commit
 
-    result = generate_due_quarterly_report(factory, JAN_1_NIGHT, lock=NoLock(), save=failing_save)
+    result = generate_due_quarterly_report(factory, DEC_1_NIGHT, lock=NoLock(), save=failing_save)
     assert result.action == FAILED
     assert rows(factory) == []
     # and the next attempt succeeds: nothing was left half-done
-    assert generate_due_quarterly_report(factory, JAN_1_NIGHT, lock=NoLock()).action == GENERATED
+    assert generate_due_quarterly_report(factory, DEC_1_NIGHT, lock=NoLock()).action == GENERATED
 
 
 # --- locking and the pipeline ------------------------------------------------------------------
@@ -216,7 +216,7 @@ def test_a_failure_while_saving_is_rolled_back_and_leaves_no_partial_row(factory
 
 def test_another_instance_holding_the_lock_means_this_one_does_nothing(factory):
     calls, lock = Calls(), RefusedLock()
-    result = generate_due_quarterly_report(factory, JAN_1_NIGHT, lock=lock, generate=calls)
+    result = generate_due_quarterly_report(factory, DEC_1_NIGHT, lock=lock, generate=calls)
     assert result.action == BUSY and calls.count == 0 and rows(factory) == []
 
 
@@ -227,22 +227,22 @@ def test_an_instance_that_lost_the_race_finds_the_finished_report_and_stands_dow
     class LockThatWaitsForTheOtherInstance(NoLock):
         def acquire(self) -> bool:
             with factory() as other:
-                report = generate_quarterly_report(other, "Q4 2026", today=date(2027, 1, 1), generated_at=JAN_1_NIGHT)
+                report = generate_quarterly_report(other, "Q4 2026", today=date(2026, 12, 1), generated_at=DEC_1_NIGHT)
                 save_report(other, "Q4 2026", report, status="COMPLETED")
                 other.commit()
             return super().acquire()
 
-    result = generate_due_quarterly_report(factory, JAN_1_NIGHT, lock=LockThatWaitsForTheOtherInstance(), generate=calls)
+    result = generate_due_quarterly_report(factory, DEC_1_NIGHT, lock=LockThatWaitsForTheOtherInstance(), generate=calls)
     assert result.action == UP_TO_DATE and calls.count == 0
     assert len(rows(factory)) == 1
 
 
 def test_it_waits_while_a_pipeline_run_is_in_progress(factory):
     with factory() as session:
-        session.add(PipelineRun(status=STATUS_RUNNING, trigger_reason="nightly", started_at=JAN_1_NIGHT, source_fingerprint="f"))
+        session.add(PipelineRun(status=STATUS_RUNNING, trigger_reason="nightly", started_at=DEC_1_NIGHT, source_fingerprint="f"))
         session.commit()
     calls, lock = Calls(), NoLock()
-    result = generate_due_quarterly_report(factory, JAN_1_NIGHT, lock=lock, generate=calls)
+    result = generate_due_quarterly_report(factory, DEC_1_NIGHT, lock=lock, generate=calls)
     assert result.action == WAITING
     assert calls.count == 0 and lock.acquired == 0 and rows(factory) == []  # it did not even take the lock
 

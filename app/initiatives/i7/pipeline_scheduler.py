@@ -1,14 +1,22 @@
-"""Nightly trigger for the I07 pipeline: asks the existing change check, once a night.
+"""Nightly timer for the I07 pipeline: a full run once a QUARTER, frozen in between.
 
-I07 already knows *whether* its data changed (``watch.should_run``) and how to
-run itself safely (``pipeline.run_pipeline``: cross-instance lock, run record,
-stop at the first failure). What nothing did was *ask*. This is the asker, and
-it is deliberately thin -- it decides **when** to ask, never **whether** to run
-(that stays ``watch.check_and_run``) and never **how** (the orchestrator).
+The business works from one frozen set of recommendations per quarter. The
+pipeline starts in the nightly slot of each due date -- the
+``I7_PIPELINE_QUARTERLY_DAY`` of every month in
+``I7_PIPELINE_QUARTERLY_MONTHS``, 1 Mar / 1 Jun / 1 Sep / 1 Dec by default --
+**whether or not the SAP data changed** (the rolling windows have moved on in
+three months even if nothing else has), and once it has succeeded nothing
+reruns it until the next due date: the run of 1 December is what every page
+shows until 1 March. SAP data changing between due dates does NOT start a run;
+the earlier "rebuild when the data changes" trigger has been removed.
+
+The timer still ticks every night, because the snapshot, SAP-adoption and
+report steps below are daily jobs -- only the pipeline is quarterly. It decides
+**when** to run, never **how** (``pipeline.run_pipeline``: cross-instance lock,
+run record, stop at the first failure).
 
 Off by default (``I7_PIPELINE_WATCH_ENABLED``). Enabling it does not start a
-run at start-up: a run starts only inside an open slot, and only if the data
-changed and no run has started in that slot already.
+run at start-up: a run starts only inside an open slot.
 
 Slots
 -----
@@ -19,33 +27,30 @@ validated to be short enough that every slot sees several ticks. A slot only
 controls when a run may **start**; a run already going is never stopped by a
 slot closing.
 
+Retries and catch-up
+--------------------
+A quarterly attempt that did not succeed -- ``failed``, ``abandoned`` (killed by a
+restart), or still ``running`` (a killed run is only marked ``abandoned`` by
+the next lock-holder) -- counts against the due date. After ``1 + retries``
+such attempts the timer stops trying until the next due date (or a manual
+run): a permanent fault must not run all night. A failed MANUAL run
+("Generate new recommendations", ``app.initiatives.i7.manual_run``) never uses
+up these attempts; a SUCCESSFUL one inside the catch-up window satisfies the
+due date, and one before the due date does not. A due date that was missed
+(the app was down, the watcher was switched on a few days late) is still run
+within ``I7_PIPELINE_QUARTERLY_CATCHUP_DAYS``; after that the quarter is left
+to a manual run, so switching the watcher on mid-quarter never replaces
+recommendations already frozen.
+
 Why the state is in the database, not in memory
 -----------------------------------------------
 Two App Service instances can both be ticking, and a restart (or a deploy)
-loses a process's memory. So nothing here is held in a variable: "has a run
-started in this slot", and "how many times has this data already been tried"
-are both read from ``i7_pipeline_run``. Whoever loses the race finds the row
-and stands down; if both slip through, the orchestrator's ``sp_getapplock``
-lock admits exactly one and the other gets ``PipelineBusy``.
-
-Retries
--------
-An attempt that did not succeed -- ``failed``, ``abandoned`` (killed by a
-restart), or still ``running`` (a killed run is only marked ``abandoned`` by
-the next lock-holder) -- counts against the data version it ran on (the source
-fingerprint). After ``1 + retries`` such attempts that data is not tried again
-by the timer: a permanent fault must not run all night. New data is a new
-version and starts fresh. A manual run for the same data counts too, which
-errs on the side of fewer automatic runs.
-
-First night
------------
-Pipeline runs started by hand through the SSH helper scripts bypass the
-orchestrator and leave no ``i7_pipeline_run`` row. With no succeeded run on
-record, ``should_run`` answers "no successful pipeline run has processed this
-data yet", so the first enabled night runs the whole pipeline once. That is
-the intended, tested behaviour: it is recorded properly and proves the
-automation end to end.
+loses a process's memory. So nothing here is held in a variable: "has the
+quarter's run succeeded", "has a run started in this slot" and "how many
+attempts has this due date had" are all read from ``i7_pipeline_run``.
+Whoever loses the race finds the row and stands down; if both slip through,
+the orchestrator's ``sp_getapplock`` lock admits exactly one and the other
+gets ``PipelineBusy``.
 """
 
 from __future__ import annotations
@@ -53,7 +58,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -79,7 +84,11 @@ MIN_INTERVAL_SECONDS = 5
 #: the same night.
 MAX_RETRIES = 4
 
-TRIGGER_REASON = "nightly"
+#: What a run started on a quarterly due date records as its trigger.
+QUARTERLY_TRIGGER_REASON = "quarterly"
+
+#: ``i7_pipeline_quarterly_day`` upper bound: a day that exists in every month.
+MAX_QUARTERLY_DAY = 28
 
 
 class InvalidScheduleError(ValueError):
@@ -104,6 +113,12 @@ class SchedulePolicy:
     """Days after a month ends in which that generation still runs (``I7_MONTHLY_REPORT_AUTO_WINDOW_DAYS``)."""
     adoption_check_enabled: bool = True
     """Also check SAP change history for recommendations handed over to SAP, once a day (``I7_ADOPTION_DAILY_CHECK_ENABLED``)."""
+    quarterly_months: tuple[int, ...] = (3, 6, 9, 12)
+    """The months whose ``quarterly_day`` is a due date (``I7_PIPELINE_QUARTERLY_MONTHS``)."""
+    quarterly_day: int = 1
+    """Day of the month of each due date (``I7_PIPELINE_QUARTERLY_DAY``)."""
+    quarterly_catchup_days: int = 7
+    """Days after a due date in which a missed quarterly run is still started (``I7_PIPELINE_QUARTERLY_CATCHUP_DAYS``)."""
 
     @classmethod
     def from_settings(cls, settings) -> "SchedulePolicy":
@@ -134,12 +149,28 @@ class SchedulePolicy:
         monthly_window = getattr(settings, "i7_monthly_report_auto_window_days", 7)
         if monthly and not 1 <= monthly_window <= 31:
             problems.append(f"I7_MONTHLY_REPORT_AUTO_WINDOW_DAYS must be 1-31, got {monthly_window}")
+        raw_months = getattr(settings, "i7_pipeline_quarterly_months", "3,6,9,12")
+        try:
+            months = tuple(sorted({int(part) for part in str(raw_months).split(",") if part.strip()}))
+        except ValueError:
+            months = ()
+        if not months or not all(1 <= m <= 12 for m in months):
+            problems.append(f"I7_PIPELINE_QUARTERLY_MONTHS must be comma-separated months 1-12, got {raw_months!r}")
+        day = getattr(settings, "i7_pipeline_quarterly_day", 1)
+        if not 1 <= day <= MAX_QUARTERLY_DAY:
+            problems.append(f"I7_PIPELINE_QUARTERLY_DAY must be 1-{MAX_QUARTERLY_DAY}, got {day}")
+        catchup = getattr(settings, "i7_pipeline_quarterly_catchup_days", 7)
+        if not 1 <= catchup <= 31:
+            problems.append(f"I7_PIPELINE_QUARTERLY_CATCHUP_DAYS must be 1-31, got {catchup}")
         if problems:
             raise InvalidScheduleError("; ".join(problems))
         return cls(
             hour, retries, interval, delay, bool(getattr(settings, "i7_kpi_snapshot_enabled", False)), report, window,
             monthly, monthly_window,
             adoption_check_enabled=bool(getattr(settings, "i7_adoption_daily_check_enabled", True)),
+            quarterly_months=months,
+            quarterly_day=day,
+            quarterly_catchup_days=catchup,
         )
 
 
@@ -168,14 +199,59 @@ def runs_started_since(session: Session, since: datetime) -> int:
     ).scalar_one()
 
 
-def attempts_used(session: Session, fingerprint: str) -> int:
-    """Runs for this exact data version that did not succeed."""
+def latest_due_date(on: date, policy: SchedulePolicy) -> date:
+    """The newest quarterly due date on or before ``on``."""
+    candidates = (
+        date(year, month, policy.quarterly_day)
+        for year in (on.year, on.year - 1)
+        for month in policy.quarterly_months
+    )
+    return max(due for due in candidates if due <= on)
+
+
+def next_due_date(on: date, policy: SchedulePolicy) -> date:
+    """The first quarterly due date strictly after ``on``."""
+    candidates = (
+        date(year, month, policy.quarterly_day)
+        for year in (on.year, on.year + 1)
+        for month in policy.quarterly_months
+    )
+    return min(due for due in candidates if due > on)
+
+
+def _midnight(day: date) -> datetime:
+    return datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+
+
+def succeeded_since(session: Session, since: datetime) -> bool:
+    """Whether any pipeline run that started at or after ``since`` succeeded -- quarterly OR manual.
+
+    Deliberately any trigger: a manual run ("Generate new recommendations") that succeeded inside a due date's
+    catch-up window has already produced that quarter's recommendations, so the timer does not run them again. A
+    manual run BEFORE the due date started before ``since`` and does not count.
+    """
+    return bool(
+        session.execute(
+            select(func.count())
+            .select_from(PipelineRun)
+            .where(PipelineRun.started_at >= since, PipelineRun.status == STATUS_SUCCEEDED)
+        ).scalar_one()
+    )
+
+
+def unsuccessful_since(session: Session, since: datetime) -> int:
+    """QUARTERLY runs started at or after ``since`` that did not succeed (failed, abandoned, or still running).
+
+    Only the quarterly timer's own attempts use up its retries: a failed manual run has its own retries
+    (``app.initiatives.i7.manual_run``) and must not leave the quarter with fewer attempts.
+    """
     return session.execute(
         select(func.count())
         .select_from(PipelineRun)
         .where(
-            PipelineRun.source_fingerprint == fingerprint,
+            PipelineRun.started_at >= since,
             PipelineRun.status != STATUS_SUCCEEDED,
+            PipelineRun.trigger_reason == QUARTERLY_TRIGGER_REASON,
         )
     ).scalar_one()
 
@@ -290,7 +366,7 @@ def tick(
     """One look. Returns a one-line description of what it did, for the log.
 
     Never raises: a database blip in one tick must not end the loop. ``runner``
-    is ``watch.check_and_run`` in production; tests pass a fake, so nothing
+    is ``watch.run_now`` in production; tests pass a fake, so nothing
     here can start a real pipeline by accident.
 
     When the policy asks for snapshots (and a ``capture`` step is given), they are saved after the pipeline check in
@@ -338,37 +414,69 @@ def _tick_pipeline(
     runner: Callable[[str], str],
     now: datetime | None = None,
 ) -> str:
-    """The pipeline half of :func:`tick`: ask the change check, and run if it says so."""
-    from app.initiatives.i7.watch import should_run
-
+    """The pipeline half of :func:`tick`: start the quarter's run if one is due."""
     now = now or datetime.now(timezone.utc)
     slot = open_slot(now, policy)
     if slot is None:
         return "no slot open"
+    return _tick_quarterly(policy, slot, session_factory=session_factory, runner=runner)
+
+
+def _tick_quarterly(
+    policy: SchedulePolicy,
+    slot: datetime,
+    *,
+    session_factory: Callable[[], Session],
+    runner: Callable[[str], str],
+) -> str:
+    """The quarterly cadence: run once per due date, then leave the results frozen until the next one.
+
+    Whether SAP data changed is deliberately not asked: a quarterly run happens whether or not it moved, and data that
+    moves between due dates does not start one. ``runner`` runs unconditionally (``watch.run_now`` in production).
+    """
+    from app.initiatives.i7.watch import source_fingerprint
+
+    due_day = latest_due_date(slot.date(), policy)
+    due = _midnight(due_day)
+    following = next_due_date(due_day, policy)
+    if slot >= due + timedelta(days=policy.quarterly_catchup_days):
+        return f"no run: results frozen until the next quarterly run on {following:%d %b %Y}"
 
     try:
         with session_factory() as session:
+            if succeeded_since(session, due):
+                return (
+                    f"no run: the quarterly run due {due_day:%d %b %Y} has succeeded; "
+                    f"results frozen until {following:%d %b %Y}"
+                )
             if runs_started_since(session, slot):
                 return f"a run already started in the {slot:%H:%M} slot"
-            decision = should_run(session)
-            if not decision.run:
-                return f"no run: {decision.reason}"
-            used = attempts_used(session, decision.fingerprint)
-    except Exception as exc:  # noqa: BLE001 -- see the docstring
-        logger.exception("I07 nightly check could not read its state")
+            if not source_fingerprint(session):
+                return "no run: no successful load of any I07 source table yet"
+            used = unsuccessful_since(session, due)
+    except Exception as exc:  # noqa: BLE001 -- see tick's docstring
+        logger.exception("I07 quarterly check could not read its state")
         return f"check failed: {type(exc).__name__}: {exc}"
 
     limit = policy.retries + 1
     if used >= limit:
         logger.error(
-            "I07 nightly: %d unsuccessful attempt(s) for this data -- retries exhausted; "
-            "not trying again until the data changes or the pipeline is run by hand",
+            "I07 quarterly: %d unsuccessful attempt(s) for the run due %s -- retries exhausted; "
+            "run the pipeline by hand, or it waits for %s",
             used,
+            due_day,
+            following,
         )
-        return f"retries exhausted ({used}/{limit} attempts for this data)"
+        return f"retries exhausted ({used}/{limit} attempts for the quarterly run due {due_day:%d %b %Y})"
 
-    logger.info("I07 nightly: starting a run (%s; attempt %d of %d)", decision.reason, used + 1, limit)
-    return runner(TRIGGER_REASON)
+    logger.info(
+        "I07 quarterly: starting the run due %s (attempt %d of %d); the next is due %s",
+        due_day,
+        used + 1,
+        limit,
+        following,
+    )
+    return runner(QUARTERLY_TRIGGER_REASON)
 
 
 def run_loop(
@@ -427,14 +535,14 @@ def start(stop: threading.Event, settings) -> threading.Thread | None:
         return None
 
     from app.core.db import get_sessionmaker
-    from app.initiatives.i7.watch import check_and_run
+    from app.initiatives.i7.watch import run_now
 
     thread = threading.Thread(
         target=run_loop,
         args=(stop, policy),
         kwargs={
             "session_factory": get_sessionmaker(),
-            "runner": check_and_run,
+            "runner": run_now,
             "capture": capture_snapshots,
             "report": quarterly_report_step(policy) if policy.quarterly_report_enabled else None,
             "monthly": monthly_report_step(policy) if policy.monthly_report_enabled else None,
@@ -451,6 +559,14 @@ def start(stop: threading.Event, settings) -> threading.Thread | None:
         policy.retries,
         "y" if policy.retries == 1 else "ies",
         policy.interval_seconds,
+    )
+    logger.info(
+        "I07 pipeline: quarterly -- day %d of months %s (next due %s), results frozen in between; "
+        "a missed due date is caught up within %d days",
+        policy.quarterly_day,
+        ",".join(str(m) for m in policy.quarterly_months),
+        next_due_date(datetime.now(timezone.utc).date(), policy),
+        policy.quarterly_catchup_days,
     )
     if policy.adoption_check_enabled:
         logger.info("I07 SAP adoption: change history checked once a day for recommendations handed over to SAP")

@@ -31,7 +31,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import extract, func, select
+from sqlalchemy import extract, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.initiatives.i7.reporting import kpi_definitions
@@ -94,12 +94,22 @@ def _events_by_month(session: Session, action: str | tuple[str, ...], period_sta
     return {(int(y), int(m)): int(n) for y, m, n in rows}
 
 
+def _counted_adoption():
+    """An ADOPTED result that is a recommendation SAP was changed for: not a Stock item to OAR conversion request
+    (tracked in the same table, reported apart), and not one SAP already satisfied (no change was made)."""
+    return (
+        SapAdoptionResult.status == "ADOPTED",
+        or_(SapAdoptionResult.subject_type.is_(None), SapAdoptionResult.subject_type != "STOCK_TO_OAR"),
+        or_(SapAdoptionResult.outcome_note.is_(None), SapAdoptionResult.outcome_note != "ALREADY_SATISFIED"),
+    )
+
+
 def _adoptions_by_month(session: Session, period_start: date, exclusive_end: date) -> dict[tuple[int, int], int]:
-    """ADOPTED results by the month of the SAP change (``adopted_on``)."""
+    """ADOPTED results by the month adoption was detected (``adopted_on``)."""
     rows = session.execute(
         select(extract("year", SapAdoptionResult.adopted_on), extract("month", SapAdoptionResult.adopted_on), func.count())
         .where(
-            SapAdoptionResult.status == "ADOPTED",
+            *_counted_adoption(),
             SapAdoptionResult.adopted_on >= period_start,
             SapAdoptionResult.adopted_on < exclusive_end,
         )
@@ -113,7 +123,7 @@ def _adoptions_without_a_date(session: Session) -> int:
     return int(
         session.execute(
             select(func.count()).select_from(SapAdoptionResult).where(
-                SapAdoptionResult.status == "ADOPTED", SapAdoptionResult.adopted_on.is_(None)
+                *_counted_adoption(), SapAdoptionResult.adopted_on.is_(None)
             )
         ).scalar_one()
     )

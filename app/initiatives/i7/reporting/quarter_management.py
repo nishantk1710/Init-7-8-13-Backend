@@ -386,6 +386,54 @@ def _cards(
         )
     )
 
+    # --- Stock items converted to OAR: what SAP has adopted, and what it would be if every eligible one were adopted.
+    sto_live = (not from_snapshot) or position.working_capital_stock_to_oar_is_current
+    sto_note = (
+        "Worked out now over the current recommendations: the saved month-end snapshot for this period was made before this figure existed."
+        if from_snapshot and position.working_capital_stock_to_oar_is_current
+        else position_note
+    )
+    for key, title, amount, count, explanation, denominator_label, missing in (
+        (
+            "working_capital_stock_to_oar", "Working capital impact: Stock item to OAR",
+            position.working_capital_stock_to_oar, position.working_capital_stock_to_oar_count,
+            "The working capital released by the stock items whose conversion to OAR SAP has adopted (the nightly SAP adoption "
+            "check found the change). Converted to OAR, a stock item no longer holds its reorder point: the release is the "
+            "Working Capital formula with the recommended reorder point as 0. An estimate, not a realised saving.",
+            "stock items converted to OAR included",
+            "No adopted Stock item to OAR conversion has a ZAR or NAD unit price and a current reorder point.",
+        ),
+        (
+            "working_capital_stock_to_oar_potential", "Working capital if all eligible Stock item to OAR adopted",
+            position.working_capital_stock_to_oar_potential, position.working_capital_stock_to_oar_potential_count,
+            "What the working capital released would be if every stock item eligible to convert to OAR were converted in SAP: "
+            "the newest Min-Max to OAR run marks it Recommended for OAR and its newest conversion request was not rejected. "
+            "The same calculation as the Overview's Stock item to OAR view. A projection, not a realised saving; what SAP has "
+            "actually adopted is in the card before it.",
+            "eligible stock items included",
+            "No eligible Stock item to OAR material has a ZAR or NAD unit price and a current reorder point "
+            "(or this report was saved before this figure existed).",
+        ),
+    ):
+        cards.append(
+            KpiCard(
+                key=key,
+                title=title,
+                unit=_unit(position.working_capital_currency or position.currency),
+                value=amount,
+                status=AvailabilityStatus.AVAILABLE if amount is not None else AvailabilityStatus.NOT_AVAILABLE,
+                explanation=f"{explanation} {count} material-plants included.",
+                kind=MetricKind.MEASUREMENT,
+                measured_on=cutoff if sto_live else position_measured_on,
+                period_label=period_label if sto_live else f"{quarter_end_label} month-end",
+                denominator=count,
+                denominator_label=denominator_label,
+                basis="current_calculation" if sto_live else basis,
+                unavailable_reason=None if amount is not None else missing,
+                note=" ".join(n for n in (sto_note, reference_note, MONEY_CAVEAT) if n),
+            )
+        )
+
     # --- Approved: where the period's recommendations stand in the approval chain on the date the report was generated. It says
     # nothing about SAP: whether SAP was updated is the adoption section, a separate process. What is still waiting for a decision is
     # in the Approval status section (``adoption.stages.awaiting_approval``), not a card of its own.
@@ -539,6 +587,12 @@ def build_quarter_management(
                 "working_capital_oar_count", "working_capital_potential", "working_capital_potential_count",
                 "working_capital_oar_potential", "working_capital_oar_potential_count")}
             position = position.model_copy(update={**update, "working_capital_split_is_current": True})
+        if not position.working_capital_stock_to_oar_known:
+            # The same for the Stock item to OAR figures, which came later still: worked out now, and the cards say so.
+            update = {name: getattr(live_position, name) for name in (
+                "working_capital_stock_to_oar_known", "working_capital_stock_to_oar", "working_capital_stock_to_oar_count",
+                "working_capital_stock_to_oar_potential", "working_capital_stock_to_oar_potential_count")}
+            position = position.model_copy(update={**update, "working_capital_stock_to_oar_is_current": True})
     forecast = build_forecast_actual(session, period_start, period_end)
 
     months = period_months(period_start, period_end, today, source_activity)

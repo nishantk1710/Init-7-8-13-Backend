@@ -1,4 +1,4 @@
-"""Calendar-quarter resolution -- pure function, no DB needed."""
+"""Report-quarter resolution on the pipeline cycle (Q1 = 1 Dec - end Feb, ...) -- pure function, no DB needed."""
 
 from datetime import date
 
@@ -10,10 +10,10 @@ from app.initiatives.i7.reporting.period import resolve_quarter
 @pytest.mark.parametrize(
     "quarter,expected_start,expected_end",
     [
-        ("Q1 2026", date(2026, 1, 1), date(2026, 3, 31)),
-        ("Q2 2026", date(2026, 4, 1), date(2026, 6, 30)),
-        ("Q3 2026", date(2026, 7, 1), date(2026, 9, 30)),
-        ("Q4 2026", date(2026, 10, 1), date(2026, 12, 31)),
+        ("Q1 2026", date(2025, 12, 1), date(2026, 2, 28)),
+        ("Q2 2026", date(2026, 3, 1), date(2026, 5, 31)),
+        ("Q3 2026", date(2026, 6, 1), date(2026, 8, 31)),
+        ("Q4 2026", date(2026, 9, 1), date(2026, 11, 30)),
     ],
 )
 def test_resolve_quarter_returns_correct_start_and_end(quarter, expected_start, expected_end):
@@ -33,8 +33,8 @@ def test_resolve_quarter_rejects_malformed_strings(bad_quarter):
 
 def test_resolve_quarter_period_end_is_inclusive_last_day():
     _, end = resolve_quarter("Q1 2026")
-    assert end == date(2026, 3, 31)
-    # A bare "< period_end" filter would silently exclude March 31 -- callers
+    assert end == date(2026, 2, 28)
+    # A bare "< period_end" filter would silently exclude 28 February -- callers
     # must add one day themselves (see service.py's _exclusive_end).
 
 
@@ -59,9 +59,9 @@ def test_the_exclusive_end_is_the_first_day_of_the_next_quarter_including_across
 @pytest.mark.parametrize(
     "quarter,expected",
     [
-        ("Q1 2026", [date(2026, 1, 1), date(2026, 2, 1), date(2026, 3, 1)]),
-        ("Q4 2026", [date(2026, 10, 1), date(2026, 11, 1), date(2026, 12, 1)]),
-        ("Q1 2027", [date(2027, 1, 1), date(2027, 2, 1), date(2027, 3, 1)]),
+        ("Q1 2026", [date(2025, 12, 1), date(2026, 1, 1), date(2026, 2, 1)]),
+        ("Q4 2026", [date(2026, 9, 1), date(2026, 10, 1), date(2026, 11, 1)]),
+        ("Q1 2027", [date(2026, 12, 1), date(2027, 1, 1), date(2027, 2, 1)]),  # across the year
     ],
 )
 def test_a_quarter_has_exactly_its_three_months(quarter, expected):

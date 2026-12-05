@@ -200,6 +200,8 @@ class _Fake:
 
         self.log: list[str] = []
         self.fetch_kwargs: list[dict] = []
+        self.completions: list[str] = []
+        monkeypatch.setattr(refresh, "_record_completion", lambda outcome: self.completions.append(outcome.name))
 
         def fetch_set(spec, **kw):
             self.fetch_kwargs.append(kw)
@@ -385,3 +387,51 @@ class TestTheDailyTick:
         assert scheduler.ODATA_REFRESH_LOCK_NAME not in (
             scheduler.LOCK_NAME, scheduler.FULL_REFRESH_LOCK_NAME, scheduler.ODATA_FULL_PULL_LOCK_NAME,
         )
+
+
+# --- refresh completions (read by I07's SAP adoption check) ---------------------------------------------------------
+
+
+class TestRefreshCompletion:
+    def test_a_successful_set_is_recorded_even_when_nothing_changed(self, monkeypatch) -> None:
+        fake = _Fake(monkeypatch)
+
+        refresh.run_odata_refresh_cycle([parse_entry("MaterialSet")], today=TODAY)
+
+        assert fake.completions == ["MaterialSet"]
+
+    def test_a_failed_set_is_not_recorded(self, monkeypatch) -> None:
+        fake = _Fake(monkeypatch, merge_ok=False)
+
+        refresh.run_odata_refresh_cycle([parse_entry("MaterialSet")], today=TODAY)
+
+        assert fake.completions == []
+
+    def test_the_record_goes_to_its_own_table_never_to_ingestion_run(self, monkeypatch) -> None:
+        """ingestion_run rows make I08 and I13 rebuild; a completion row every night must not."""
+        from sqlalchemy import create_engine, func, select
+        from sqlalchemy.orm import sessionmaker
+        from sqlalchemy.pool import StaticPool
+
+        from app.models.base import Base
+        from app.models.ingestion import IngestionRun, ODataRefreshCompletion
+
+        engine = create_engine("sqlite://", poolclass=StaticPool)
+        Base.metadata.create_all(engine, tables=[IngestionRun.__table__, ODataRefreshCompletion.__table__])
+        factory = sessionmaker(engine)
+        monkeypatch.setattr("app.core.db.get_sessionmaker", lambda: factory)
+
+        refresh._record_completion(refresh.RefreshOutcome(name="MaterialPlantSet", window="whole", rows=113860, raw="0 changed"))
+
+        with factory() as session:
+            [row] = session.scalars(select(ODataRefreshCompletion)).all()
+            assert (row.entity_set, row.scope, row.rows) == ("MaterialPlantSet", "whole", 113860)
+            assert session.scalar(select(func.count()).select_from(IngestionRun)) == 0
+
+    def test_a_failure_to_record_never_fails_the_refresh(self, monkeypatch) -> None:
+        def broken():
+            raise RuntimeError("database unreachable")
+
+        monkeypatch.setattr("app.core.db.get_sessionmaker", broken)
+
+        refresh._record_completion(refresh.RefreshOutcome(name="MaterialPlantSet", window="whole"))  # does not raise

@@ -49,8 +49,8 @@ from sqlalchemy.orm import Session
 from app.api.i7.deps import get_session
 from app.core.logging import get_logger
 from app.initiatives.i7.reporting.report_export import build_quarterly_report_workbook
-from app.initiatives.i7.reporting.period import latest_closed_month, latest_closed_quarter, period_kind
-from app.initiatives.i7.reporting.repository import get_report, list_reports, save_report
+from app.initiatives.i7.reporting.period import QUARTER, latest_closed_month, latest_closed_quarter, period_kind
+from app.initiatives.i7.reporting.repository import get_report, is_final, list_reports, save_report
 from app.initiatives.i7.reporting.service import generate_quarterly_report
 from app.schemas.i7.errors import bad_request, not_found
 from app.schemas.i7.reports import (
@@ -101,7 +101,9 @@ def list_quarterly_reports(
     "call so it never has to compute a quarter itself (see "
     "``period.latest_closed_quarter``); send ``{\"period\": \"month\"}`` for the latest closed "
     "calendar *month* instead, or ``{\"quarter\": \"Oct 2026\"}`` for a named month. The response's "
-    "``metadata.quarter`` always says which period actually ran.",
+    "``metadata.quarter`` always says which period actually ran. A quarter that has closed and already has its "
+    "final report (generated after the quarter ended) is frozen: the saved report is returned unchanged, never "
+    "recomputed, so a later manual pipeline run cannot change a closed quarter's figures.",
 )
 def generate_quarterly_report_endpoint(
     request: GenerateReportRequest, session: Annotated[Session, Depends(get_session)]
@@ -117,6 +119,20 @@ def generate_quarterly_report_endpoint(
         "i7.api.reports.generate.start",
         extra={"quarter": quarter, "quarter_source": quarter_source},
     )
+    try:
+        kind = period_kind(quarter)
+    except ValueError as exc:
+        raise bad_request("INVALID_QUARTER", str(exc), quarter=quarter) from exc
+    if kind == QUARTER:
+        existing = get_report(session, quarter)
+        if is_final(existing):
+            # Frozen: a closed quarter's final report is never recomputed or overwritten.
+            logger.info(
+                "i7.api.reports.generate.frozen",
+                extra={"quarter": quarter, "quarter_source": quarter_source},
+            )
+            return QuarterlyReport.from_report_json(existing.report_json)
+
     try:
         report = generate_quarterly_report(session, quarter)
     except ValueError as exc:

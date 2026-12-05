@@ -1,41 +1,26 @@
 """SAP adoption reconciliation, read-only.
 
-Calls the existing Phase 7 evaluators directly -- no SAP client is imported
-here, and none exists to import. ``RawChangeDocumentProvider`` reads the raw
-``raw_cdhdr``/``raw_cdpos`` extract tables (real data, no SAP call), scoped to
-FR-9's configurable monitoring window (``PolicyDocument().adoption.
-monitoring_window_days``, 7 days by default -- the one place the length is set).
+Adoption is decided from what SAP holds NOW -- our nightly copy of MARC (MINBE, MABST, DISMM), matched on MATNR +
+WERKS -- against the approved values. No SAP change history (CDHDR/CDPOS) is read, no SAP call is made, and safety
+stock is not part of it. The rules and the window live in ``app.initiatives.i7.adoption_tracking`` (``evaluate`` for
+one reading, ``tracker`` for the window, best status, refresh check and history); this module serves them.
 
-**The window starts at the SAP handover**, not when the recommendation was
-generated and not while it waits for approval: the day its final approval put it
-at ``SAP_EXECUTION_PENDING`` (``_handoff_dates``). A recommendation that has not
-been handed over has no window yet, is Pending, and reads no change history at
-all -- so a slow approval never uses up the time SAP has to act.
+**The window starts at the SAP handover**: the day the final approval put the recommendation at
+``SAP_EXECUTION_PENDING`` (``_handoff_dates``), and runs the policy's monitoring window (7 days). A recommendation not
+handed over yet has no window, is Pending, and reads no SAP values.
 
-**Checked every day, not once at the end** (``run_daily_adoption_check``, called
-by the nightly timer): a matching SAP change is picked up the day it appears.
-While the window is open a recommendation stays Pending until a change matches
-the approved value; changes that do not match yet are shown but do not make it
-Not adopted until the window has closed. When it has closed, Not adopted is
-said only if SAP's change history reaches the window's last day and holds no
-matching change; if the history is incomplete the answer stays Unknown. On the current extract every
-result is still UNKNOWN, because that extract's CDPOS table contains no
-MATERIAL/MARC change rows at all -- see ``sap_change_documents.py`` for the
-verification.
-
-Every evaluated result is also persisted to ``i7_sap_adoption``
-(``SapAdoptionResult``) -- FR-9's "recommendation ledger" -- as a side effect
-of being viewed through either endpoint below -- and by the daily check --
-upserted by ``recommendation_id`` so repeated views or runs of the same
-recommendation update the one row rather than accumulating history (the ledger
-records the latest known reconciliation, not an append-only log of every
-request)."""
+**Checked every night** (``run_daily_adoption_check``, called by the nightly timer) for recommendations (Stock item,
+OAR to Stock item) and for Stock item to OAR conversion requests. Each night writes one history row per item
+(``i7_sap_adoption_check``) and updates its summary (``i7_sap_adoption``), which keeps the best status seen in the
+window. The page endpoints below read the same assessment but write nothing: the nightly check is the only writer, so
+viewing a page can never add history or change a result.
+"""
 
 import logging
 
 from dataclasses import dataclass
 from decimal import Decimal
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timezone
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -43,22 +28,15 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.i7.deps import get_session, load_latest_recommendation
-from app.api.i7.recommendations import ValueChange, _apply_filters, _latest_only
+from app.api.i7.recommendations import ValueChange, _apply_filters, _display_fields_for, _latest_only
+from app.initiatives.i7.kpi_formulas.currency import zar_currency_for
 from app.initiatives.i7.kpi_formulas.expression import evaluate
 from app.initiatives.i7.kpi_formulas.resolved import load_active
 from app.initiatives.i7.policy import PolicyDocument
-from app.initiatives.i7.recommendations.adoption import (
-    NoSapStateAvailable,
-    evaluate_conversion_adoption,
-    evaluate_parameter_adoption,
-)
-from app.initiatives.i7.recommendations.adoption_report import (
-    build_field_reports,
-    check_type_label,
-    is_pending,
-    plain_detail,
-)
-from app.initiatives.i7.recommendations.sap_change_documents import RawChangeDocumentProvider
+from app.initiatives.i7.adapters.planning_values import PlanningValuesReader
+from app.initiatives.i7.adoption_tracking import evaluate as ev
+from app.initiatives.i7.adoption_tracking import tracker
+from app.initiatives.i7.adoption_tracking import value_change as vc
 from app.initiatives.i7.recommendations.types import (
     AdoptionFieldReport,
     AdoptionResult,
@@ -74,6 +52,8 @@ from app.schemas.i7.adoption import (
     AdoptionResponse,
     AdoptionStatusCount,
     AdoptionSummary,
+    AdoptionValues,
+    AdoptionValueSet,
 )
 
 router = APIRouter(tags=["i7-adoption"])
@@ -94,21 +74,13 @@ HANDED_OFF_STATUSES: tuple[str, ...] = (
 )
 """Every state a recommendation can be in once its final approval has handed it to SAP."""
 
+NOT_REVIEWED_STATUSES: tuple[str, ...] = (LifecycleStatus.READY_FOR_REVIEW.value, LifecycleStatus.NOT_EVALUABLE.value)
+"""Nobody has reviewed it yet -- the Recommendations page's Pending Review group (``STATUS_GROUPS``)."""
+
+KNOWN_STATUSES: tuple[str, ...] = ("ADOPTED", "PARTIALLY_ADOPTED", "NOT_ADOPTED")
+"""Adoption results SAP evidence has decided."""
+
 _ID_CHUNK = 500
-
-
-def _provider_for(
-    session: Session, anchor: date | None, policy: PolicyDocument
-) -> RawChangeDocumentProvider:
-    """One provider per recommendation, windowed to FR-9's monitoring period
-    starting on that recommendation's own SAP handover date -- never a single
-    session-wide provider, since each recommendation's window starts on a
-    different date."""
-    return RawChangeDocumentProvider(
-        session,
-        recommendation_date=anchor,
-        monitoring_window_days=policy.adoption.monitoring_window_days,
-    )
 
 
 def _handoff_dates(session: Session, recommendation_ids: list[str]) -> dict[str, date]:
@@ -151,6 +123,13 @@ class _AdoptionView:
     window_ends_on: date | None
     window_open: bool
     pending: bool
+    already_satisfied: bool = False
+    outcome_note: str | None = None
+    first_partial_on: date | None = None
+    adopted_on: date | None = None
+    final: bool = False
+    sap_now: ev.SapValues | None = None
+    """SAP's current MARC values, as read for this check; ``None`` when SAP was not read."""
 
 
 def _not_started_detail(row: Recommendation, window_days: int | None) -> str:
@@ -160,166 +139,143 @@ def _not_started_detail(row: Recommendation, window_days: int | None) -> str:
     return f"Waiting for final approval and handover to SAP. The {days}SAP check has not started."
 
 
+def _is_conversion(row: Recommendation) -> bool:
+    return bool(row.is_oar and row.conversion_eligibility == "ELIGIBLE")
+
+
+def _view_from(assessment: "tracker.Assessment", is_conversion: bool) -> _AdoptionView:
+    """The page's view of one assessment."""
+    observation = assessment.observation
+    reports = tuple(
+        AdoptionFieldReport(
+            key=f.key, label=f.label, expected=f.approved, before=f.baseline, now=f.current,
+            changed_on=None, changed_time=None, days_after=None, matched=f.exact,
+            toward=f.toward if f.key != "mrp_type" else None, direction=f.direction,
+        )
+        for f in observation.fields
+    )
+    result = AdoptionResult(
+        status=AdoptionStatus(assessment.status),
+        expected=tuple((f.key, f.approved) for f in observation.fields),
+        observed=tuple((f.key, f.current or "") for f in observation.fields),
+        matched_fields=observation.matched,
+        mismatched_fields=observation.mismatched,
+        detail=assessment.detail,
+    )
+    labels = [report.label for report in reports]
+    return _AdoptionView(
+        result=result,
+        is_conversion=is_conversion,
+        reports=reports,
+        detail=assessment.detail,
+        check_type=" · ".join(labels) if labels else ("Min-Max conversion" if is_conversion else "Planning parameters"),
+        approved_on=assessment.window_start,
+        window_ends_on=assessment.window_end,
+        window_open=assessment.window_open,
+        pending=assessment.pending,
+        already_satisfied=assessment.already_satisfied,
+        outcome_note=assessment.note,
+        first_partial_on=assessment.first_partial_on,
+        adopted_on=assessment.adopted_on,
+        final=assessment.final,
+        sap_now=assessment.current,
+    )
+
+
 def _build_view(
     session: Session,
     row: Recommendation,
     policy: PolicyDocument,
     handed_off_on: date | None,
     today: date | None = None,
+    *,
+    reader: PlanningValuesReader | None = None,
+    refresh_at: datetime | None = None,
+    baseline_mrp_type: str | None = None,
 ) -> _AdoptionView:
-    """One recommendation's adoption, as of ``today``.
+    """One recommendation's adoption, as of ``today``. Reads SAP's current values and the stored summary; writes nothing.
 
-    ``handed_off_on`` is the day the final approval handed it to SAP (``_handoff_dates``).
-    ``None`` means it has not been: no window has started, SAP's change history is not read
-    (an unbounded read would pick up changes from before the recommendation existed), and the
-    row is Pending.
+    ``handed_off_on`` is the day the final approval handed it to SAP (``_handoff_dates``). ``None`` means it has not
+    been: no window has started, SAP's values are not read, and the row is Pending.
     """
     today = today or datetime.now(timezone.utc).date()
     window_days = policy.adoption.monitoring_window_days
+    is_conversion = _is_conversion(row)
 
-    if handed_off_on is None:
-        result, is_conversion = _evaluate_row(row, NoSapStateAvailable())
+    if handed_off_on is None or window_days is None:
+        expected = tuple(
+            (key, format(value.normalize(), "f"))
+            for key, value in (("reorder_point", row.recommended_rop), ("maximum_stock", row.recommended_max_stock))
+            if value is not None
+        )
         return _AdoptionView(
-            result=result,
+            result=AdoptionResult(
+                status=AdoptionStatus.UNKNOWN, expected=expected, observed=(), matched_fields=(),
+                mismatched_fields=(), detail=_not_started_detail(row, window_days),
+            ),
             is_conversion=is_conversion,
             reports=(),
             detail=_not_started_detail(row, window_days),
-            check_type=check_type_label((), is_conversion),
+            check_type="Min-Max conversion" if is_conversion else "Planning parameters",
             approved_on=None,
             window_ends_on=None,
             window_open=True,
             pending=True,
         )
 
-    provider = _provider_for(session, handed_off_on, policy)
-    result, is_conversion = _evaluate_row(row, provider)
-    changes = provider.field_changes(row.sap_material_number, row.sap_plant_code)
-    reports = build_field_reports(result, changes, handed_off_on)
-
-    window_ends_on = handed_off_on + timedelta(days=window_days) if window_days is not None else None
-    window_open = window_ends_on is None or today <= window_ends_on
-
-    note: str | None = None
-    if not window_open and result.expected and result.status in (AdoptionStatus.UNKNOWN, AdoptionStatus.NOT_ADOPTED):
-        # The window is over and nothing matches. That is "not adopted" only if SAP's history was
-        # complete for the whole window; a history that stops early could simply not have the change.
-        if provider.history_covers(window_ends_on):
-            if result.status is AdoptionStatus.UNKNOWN:
-                result = result._replace(status=AdoptionStatus.NOT_ADOPTED)
-            note = "SAP change history covers the whole window, and no matching change was found."
-        else:
-            result = result._replace(status=AdoptionStatus.UNKNOWN)
-            note = (
-                f"SAP change history is not complete through {window_ends_on.isoformat()}, "
-                "so adoption cannot be confirmed."
-            )
-
-    if window_open and result.status is AdoptionStatus.NOT_ADOPTED:
-        # SAP changed something, but nothing that matches the approved values *yet*. While the
-        # window is open the change may still be corrected or completed, so it stays Pending;
-        # the changes found are still listed in the detail. Only a closed window calls it.
-        result = result._replace(status=AdoptionStatus.UNKNOWN)
-        note = "SAP changed, but no change matches the approved values yet; the check window is still open."
-
-    detail = plain_detail(
-        result, reports, anchor_name="SAP handover", window_days=window_days, window_open=window_open
+    if baseline_mrp_type is None:
+        baseline_mrp_type = tracker.staged_mrp_types(session, [(row.sap_material_number, row.sap_plant_code)]).get(
+            (row.sap_material_number, row.sap_plant_code)
+        )
+    subject = tracker.recommendation_subject(row, handed_off_on, baseline_mrp_type)
+    assessment = tracker.assess(
+        session,
+        subject,
+        today,
+        window_days,
+        reader=reader or PlanningValuesReader(session),
+        refresh_at=(
+            refresh_at if refresh_at is not None
+            else tracker.latest_marc_refresh(session, at=datetime.combine(today, time.max, tzinfo=timezone.utc))
+        ),
+        summary=tracker.summary_for(session, subject.key, subject.handed_off_on),
     )
-    if note:
-        detail = f"{detail}\n{note}"
+    return _view_from(assessment, is_conversion)
 
-    return _AdoptionView(
-        result=result,
-        is_conversion=is_conversion,
-        reports=reports,
-        detail=detail,
-        check_type=check_type_label(reports, is_conversion),
-        approved_on=handed_off_on,
-        window_ends_on=window_ends_on,
-        window_open=window_open,
-        pending=is_pending(result.status, window_open),
+
+def _value_set(values: vc.Values) -> AdoptionValueSet:
+    return AdoptionValueSet(
+        rop=values.rop,
+        max_stock=values.max_stock,
+        rop_value_change=values.rop_value_change,
+        max_stock_value_change=values.max_stock_value_change,
+    )
+
+
+def _values_for(
+    row: Recommendation,
+    view: _AdoptionView,
+    system: tuple[Decimal | None, Decimal | None],
+    price_currency: str | None,
+) -> AdoptionValues:
+    """The recommended and SAP-adopted values of one row, each with its Value change against SAP at generation."""
+    price = row.unit_price
+    before = (row.current_rop, row.current_max_stock)
+    approved = (row.recommended_rop, row.recommended_max_stock)
+    sap_now = view.sap_now
+    return AdoptionValues(
+        unit_price=price,
+        currency=zar_currency_for(price_currency) if price is not None else None,
+        before=AdoptionValueSet(rop=before[0], max_stock=before[1]),
+        system_recommended=_value_set(vc.priced(price, before, *system)),
+        approved=_value_set(vc.priced(price, before, *approved)),
+        adjusted=system != approved,
+        sap_now=None if sap_now is None else _value_set(vc.priced(price, before, sap_now.rop, sap_now.max_stock)),
     )
 
 
 def _field_rows(reports: tuple[AdoptionFieldReport, ...]) -> list[AdoptionFieldRow]:
     return [AdoptionFieldRow(**report._asdict()) for report in reports]
-
-
-def _evaluate_row(row: Recommendation, provider: RawChangeDocumentProvider) -> tuple[AdoptionResult, bool]:
-    """The same reconciliation the single-record endpoint runs, factored out
-    so the list endpoint computes it identically per row -- one evaluator
-    call per recommendation, still read-only, still no SAP call."""
-    is_conversion_adoption = bool(row.is_oar and row.conversion_eligibility == "ELIGIBLE")
-    if is_conversion_adoption:
-        result = evaluate_conversion_adoption(
-            row.sap_material_number, row.sap_plant_code, expected_mrp_type="VB",
-            provider=provider,
-        )
-    else:
-        result = evaluate_parameter_adoption(
-            row.sap_material_number,
-            row.sap_plant_code,
-            # `is not None`, never bare truthiness -- a real recommended
-            # value of 0 (a legitimate "hold none of this" recommendation)
-            # is falsy in Python and would otherwise be silently dropped as
-            # if it were never calculated, which is a different claim.
-            approved_safety_stock=(
-                int(row.recommended_safety_stock) if row.recommended_safety_stock is not None else None
-            ),
-            approved_rop=int(row.recommended_rop) if row.recommended_rop is not None else None,
-            approved_max_stock=(
-                int(row.recommended_max_stock) if row.recommended_max_stock is not None else None
-            ),
-            provider=provider,
-        )
-    return result, is_conversion_adoption
-
-
-def _adopted_on(view: "_AdoptionView") -> date | None:
-    """When SAP made the change that confirmed this adoption: the latest change date among the fields that matched, from CDHDR/CDPOS.
-    ``None`` unless the result is ADOPTED, or when the extract's date could not be read."""
-    if view.result.status is not AdoptionStatus.ADOPTED:
-        return None
-    dates = [report.changed_on for report in view.reports if report.matched and report.changed_on is not None]
-    return max(dates) if dates else None
-
-
-def _persist_result(
-    session: Session,
-    recommendation_id: str,
-    result: AdoptionResult,
-    detail: str,
-    evaluated_at: datetime | None = None,
-    adopted_on: date | None = None,
-) -> None:
-    """Upsert FR-9's ledger entry for one recommendation -- get-then-update-
-    or-insert, the same pattern ``save_report`` uses for the quarterly report
-    (see ``reporting/repository.py``), never a database-specific ``ON
-    CONFLICT`` (the portability rule rules that out here too)."""
-    # ``.first()`` of the newest, not ``scalar_one_or_none``: the table has no unique key on
-    # ``recommendation_id``, so a race between two writers could once have left two rows, and
-    # that must not make every later check of this recommendation fail.
-    existing = session.execute(
-        select(SapAdoptionResult)
-        .where(SapAdoptionResult.recommendation_id == recommendation_id)
-        .order_by(SapAdoptionResult.id.desc())
-    ).scalars().first()
-
-    fields = dict(
-        status=result.status.value,
-        expected_fields=", ".join(f"{k}={v}" for k, v in result.expected),
-        observed_fields=", ".join(f"{k}={v}" for k, v in result.observed),
-        matched_fields=", ".join(result.matched_fields),
-        mismatched_fields=", ".join(result.mismatched_fields),
-        detail=detail[:500],
-        evaluated_at=evaluated_at or datetime.now(timezone.utc),
-        adopted_on=adopted_on,
-    )
-    if existing is None:
-        session.add(SapAdoptionResult(recommendation_id=recommendation_id, **fields))
-    else:
-        for key, value in fields.items():
-            setattr(existing, key, value)
-    session.commit()
 
 
 @dataclass(frozen=True)
@@ -331,7 +287,7 @@ class AdoptionRunSummary:
     partially_adopted: int = 0
     not_adopted: int = 0
     pending: int = 0
-    """Checked, and still waiting: no matching SAP change yet (including no change history at all)."""
+    """Checked, and still waiting: SAP does not hold the approved values yet, or no MARC refresh after the window yet."""
     skipped: int = 0
     """Left alone: already checked today, already final, or no handover date on record."""
     failed: int = 0
@@ -343,116 +299,101 @@ class AdoptionRunSummary:
         )
 
 
-def _already_final(existing: SapAdoptionResult, window_ends_on: date | None, today: date) -> str | None:
-    """Why this recommendation needs no more checking today, or ``None`` when it does.
-
-    This is what makes a run safe to repeat -- the next tick, a second instance, a restart: a result
-    written today is as current as a new one, an ADOPTED result cannot get better, and once the
-    window has closed a verdict written after it is the last word -- unless that verdict is
-    UNKNOWN, which means SAP's change history did not yet reach the window's end. That one is
-    checked again each day until a newer extract lets it be decided.
-    """
-    if existing.status == AdoptionStatus.ADOPTED.value:
-        return "already adopted"
-    if existing.evaluated_at is not None:
-        checked_on = existing.evaluated_at.date()
-        if checked_on >= today:
-            return "already checked today"
-        if (
-            window_ends_on is not None
-            and window_ends_on < today
-            and checked_on > window_ends_on
-            and existing.status != AdoptionStatus.UNKNOWN.value
-        ):
-            return "final result recorded after the window closed"
-    return None
+def _handed_off_recommendations(session: Session) -> list[Recommendation]:
+    """The newest recommendation per material-plant that has something to adopt and has been handed to SAP."""
+    statement = _latest_only(
+        _apply_filters(
+            select(Recommendation),
+            status=None,
+            plant=None,
+            material=None,
+            demand_class=None,
+            is_oar=None,
+            confidence=None,
+            criticality=None,
+            generated_from=None,
+            generated_to=None,
+            actionable=True,
+        )
+    ).where(Recommendation.status.in_(HANDED_OFF_STATUSES))
+    return session.execute(statement).scalars().all()
 
 
 def run_daily_adoption_check(
     session_factory, today: date | None = None
 ) -> AdoptionRunSummary:
-    """Check SAP's change history for every recommendation that has been handed over to SAP.
+    """Compare SAP's current values with the approved ones for everything handed over to SAP, once a day.
 
-    Run once a day by the nightly timer, so a matching change is found the day it is made instead
-    of when someone next opens the page or the window ends. Read-only towards SAP; the only write
-    is the one ``i7_sap_adoption`` row per recommendation.
+    Run by the nightly timer. Covers recommendations (Stock item, OAR to Stock item) and Stock item to OAR conversion
+    requests. Read-only towards SAP; the only writes are one ``i7_sap_adoption_check`` row per item and day and its
+    ``i7_sap_adoption`` summary.
 
-    * Only recommendations a final approval has handed over (status ``SAP_EXECUTION_PENDING`` or
-      later, with that approval on the ledger) have a window, so only they are looked at. Ones
-      still in approval stay Pending and cost nothing.
-    * Each is judged by exactly the rule the Adoption page uses (``_build_view``), so a daily result
-      and a page view never disagree.
-    * Repeating the run changes nothing: see ``_already_final``. One recommendation failing is logged
-      and counted, and does not stop the rest.
+    * Only items a final approval has handed over have a window, so only they are looked at.
+    * A final result (adopted, already satisfied, or decided after the window) is not checked again.
+    * Repeating the run on the same day writes nothing: the history is unique per item and day.
+    * One item failing is logged and counted, and does not stop the rest.
     """
     today = today or datetime.now(timezone.utc).date()
     policy = PolicyDocument()
     window_days = policy.adoption.monitoring_window_days
-    # The time of day is now; the date is the run's own (the same thing outside tests), so "checked today" means the day being run.
-    stamped_at = datetime.combine(today, datetime.now(timezone.utc).timetz())
+    # The time of day is now; the date is the run's own (the same thing outside tests).
+    now = datetime.combine(today, datetime.now(timezone.utc).timetz())
     counts = {"checked": 0, "adopted": 0, "partially_adopted": 0, "not_adopted": 0, "pending": 0, "skipped": 0, "failed": 0}
+    if window_days is None:
+        return AdoptionRunSummary(**counts)
 
     with session_factory() as session:
-        statement = _latest_only(
-            _apply_filters(
-                select(Recommendation),
-                status=None,
-                plant=None,
-                material=None,
-                demand_class=None,
-                is_oar=None,
-                confidence=None,
-                criticality=None,
-                generated_from=None,
-                generated_to=None,
-                actionable=True,
-            )
-        ).where(Recommendation.status.in_(HANDED_OFF_STATUSES))
-        rows = session.execute(statement).scalars().all()
-        ids = [row.recommendation_id for row in rows]
-        # In chunks: SQL Server allows about 2,100 parameters in one statement.
-        handed_off: dict[str, date] = {}
-        latest: dict[str, SapAdoptionResult] = {}
-        for start in range(0, len(ids), _ID_CHUNK):
-            chunk = ids[start : start + _ID_CHUNK]
-            handed_off.update(_handoff_dates(session, chunk))
-            for result in session.execute(
-                select(SapAdoptionResult)
-                .where(SapAdoptionResult.recommendation_id.in_(chunk))
-                .order_by(SapAdoptionResult.id)
-            ).scalars():
-                latest[result.recommendation_id] = result  # the newest id wins
+        reader = PlanningValuesReader(session)
+        refresh_at = tracker.latest_marc_refresh(session, at=now)
 
+        subjects: list[tracker.Subject] = []
+        rows = _handed_off_recommendations(session)
+        handed_off: dict[str, date] = {}
+        ids = [row.recommendation_id for row in rows]
+        for start in range(0, len(ids), _ID_CHUNK):
+            handed_off.update(_handoff_dates(session, ids[start : start + _ID_CHUNK]))
+        mrp_types = tracker.staged_mrp_types(session, [(row.sap_material_number, row.sap_plant_code) for row in rows])
         for row in rows:
-            recommendation_id = row.recommendation_id
-            handed_off_on = handed_off.get(recommendation_id)
+            handed_off_on = handed_off.get(row.recommendation_id)
             if handed_off_on is None:
                 logger.warning(
                     "adoption check: %s is at %s but no final approval is on the ledger; no window to check",
-                    recommendation_id, row.status,
+                    row.recommendation_id, row.status,
                 )
                 counts["skipped"] += 1
                 continue
-            window_ends_on = handed_off_on + timedelta(days=window_days) if window_days is not None else None
-            existing = latest.get(recommendation_id)
-            if existing is not None and _already_final(existing, window_ends_on, today):
-                counts["skipped"] += 1
-                continue
+            subjects.append(
+                tracker.recommendation_subject(
+                    row, handed_off_on, mrp_types.get((row.sap_material_number, row.sap_plant_code))
+                )
+            )
+        subjects.extend(tracker.reverse_subjects(session))
+
+        for subject in subjects:
             try:
-                view = _build_view(session, row, policy, handed_off_on, today)
-                _persist_result(session, recommendation_id, view.result, view.detail, stamped_at, _adopted_on(view))
-            except Exception:  # noqa: BLE001 -- one bad recommendation must not stop the others
+                summary = tracker.summary_for(session, subject.key, subject.handed_off_on)
+                if summary is not None and summary.subject_type is not None and summary.finalised_on is not None:
+                    counts["skipped"] += 1
+                    continue
+                if tracker.checked_on(session, subject.key, today):
+                    counts["skipped"] += 1
+                    continue
+                assessment = tracker.assess(
+                    session, subject, today, window_days, reader=reader, refresh_at=refresh_at, summary=summary,
+                )
+                tracker.record(session, assessment, today, now)
+            except Exception:  # noqa: BLE001 -- one item must not stop the others
                 session.rollback()
-                logger.exception("adoption check failed for %s", recommendation_id)
+                logger.exception("adoption check failed for %s", subject.key)
                 counts["failed"] += 1
                 continue
             counts["checked"] += 1
-            status = view.result.status
-            if status is AdoptionStatus.ADOPTED:
+            status = assessment.status
+            if status == ev.ADOPTED:
                 counts["adopted"] += 1
-            elif status is AdoptionStatus.PARTIALLY_ADOPTED:
+            elif status == ev.PARTIALLY_ADOPTED:
                 counts["partially_adopted"] += 1
-            elif status is AdoptionStatus.NOT_ADOPTED:
+            elif status == ev.NOT_ADOPTED:
                 counts["not_adopted"] += 1
             else:
                 counts["pending"] += 1
@@ -466,14 +407,13 @@ def run_daily_adoption_check(
     "/recommendations/{recommendation_id}/adoption",
     response_model=AdoptionResponse,
     summary="Get SAP adoption reconciliation status",
-    description="ADOPTED / PARTIALLY_ADOPTED / NOT_ADOPTED / UNKNOWN, "
-    "computed read-only through the existing Phase 7 adoption evaluators, "
-    "scoped to FR-9's configurable monitoring window, which starts when the "
-    "final approval hands the recommendation to SAP, and persisted to the recommendation ledger "
-    "(i7_sap_adoption) as a side effect. UNKNOWN means no SAP evidence is "
-    "available -- it is never reported as NOT_ADOPTED. No SAP call is made; "
-    "the current extract has no staged CDHDR/CDPOS, so every result on this "
-    "data is UNKNOWN today.",
+    description="ADOPTED / PARTIALLY_ADOPTED / NOT_ADOPTED / UNKNOWN: the approved reorder point and max stock "
+    "(and, for an OAR to Stock item conversion, a Min-Max MRP type) compared with what SAP holds now, from the "
+    "nightly copy of MARC, within the monitoring window that starts when the final approval hands the "
+    "recommendation to SAP. The best status seen in the window is kept. UNKNOWN means still pending (window open, "
+    "or no MARC refresh after it yet) or no MARC row -- never NOT_ADOPTED. already_satisfied says SAP already held "
+    "the approved values when the recommendation was made. Read-only: no SAP call, and nothing is written (the "
+    "nightly check records results).",
     responses={404: {"description": "Recommendation not found"}},
 )
 def get_adoption(
@@ -485,17 +425,9 @@ def get_adoption(
         session, row, policy, _handoff_dates(session, [recommendation_id]).get(recommendation_id)
     )
     result, is_conversion_adoption = view.result, view.is_conversion
-
     detail = view.detail
-    if is_conversion_adoption and result.status.value == "UNKNOWN":
-        # The literal, business-facing phrase for this specific case: no
-        # ND/PD -> VB transition has been observed for this material-plant.
-        # Never claimed as ADOPTED/NOT_ADOPTED from planning-field evidence
-        # alone -- conversion adoption is a distinct check (ND/PD -> VB +
-        # MINBE + MABST), not inferred from any other field changing.
-        detail = "Awaiting SAP test change: " + detail
-
-    _persist_result(session, recommendation_id, result, detail, adopted_on=_adopted_on(view))
+    currency = _display_fields_for(session, {row.sap_material_number}).get(row.sap_material_number, (None, None))[1]
+    values = _values_for(row, view, vc.system_recommended(session, [row])[row.id], currency)
 
     return AdoptionResponse(
         recommendation_id=recommendation_id,
@@ -512,6 +444,11 @@ def get_adoption(
         window_open=view.window_open,
         pending=view.pending,
         is_conversion_adoption=is_conversion_adoption,
+        already_satisfied=view.already_satisfied,
+        outcome_note=view.outcome_note,
+        first_partial_on=view.first_partial_on,
+        adopted_on=view.adopted_on,
+        values=values,
     )
 
 
@@ -524,7 +461,7 @@ def get_adoption(
     "a filtered, paginated page of recommendations -- for a dedicated "
     "adoption-tracking table rather than one recommendation at a time. Only "
     "material-plants with an actual calculated recommendation (a non-null "
-    "recommended reorder point, safety stock or max stock) are listed -- "
+    "recommended reorder point or max stock) are listed -- "
     "there is nothing to reconcile adoption of for the far larger set that "
     "never reached a calculated value (see docs on the upstream data gaps). "
     "Supports the same filters as GET /recommendations. Registered before "
@@ -558,8 +495,8 @@ def list_adoption(
             generated_from=None,
             generated_to=None,
             # Only material-plants with something to adopt: an OAR one eligible for the Min-Max
-            # conversion, or a stock item with a changed reorder point, safety stock or maximum
-            # stock. The vast majority of the catalogue never reaches a calculated value (see the
+            # conversion, or a stock item with a changed reorder point or maximum stock (a
+            # safety-stock-only change is not tracked). The vast majority of the catalogue never reaches a calculated value (see the
             # upstream criticality/history/lead-time data gaps), and a not-eligible OAR or an
             # unchanged stock item has nothing for an adoption check to reconcile against.
             actionable=True,
@@ -577,15 +514,25 @@ def list_adoption(
 
     policy = PolicyDocument()
     handed_off = _handoff_dates(session, [row.recommendation_id for row in rows])
+    reader = PlanningValuesReader(session)
+    refresh_at = tracker.latest_marc_refresh(session)
+    mrp_types = tracker.staged_mrp_types(session, [(row.sap_material_number, row.sap_plant_code) for row in rows])
+    display = _display_fields_for(session, {row.sap_material_number for row in rows})
+    system = vc.system_recommended(session, rows)
     items = []
     for row in rows:
-        view = _build_view(session, row, policy, handed_off.get(row.recommendation_id))
-        _persist_result(session, row.recommendation_id, view.result, view.detail, adopted_on=_adopted_on(view))
+        description, currency = display.get(row.sap_material_number, (None, None))
+        view = _build_view(
+            session, row, policy, handed_off.get(row.recommendation_id), reader=reader, refresh_at=refresh_at,
+            baseline_mrp_type=mrp_types.get((row.sap_material_number, row.sap_plant_code)),
+        )
         items.append(
             AdoptionListItem(
                 recommendation_id=row.recommendation_id,
                 sap_material_number=row.sap_material_number,
                 sap_plant_code=row.sap_plant_code,
+                description=description,
+                recommendation_type=ev.OAR_TO_STOCK if view.is_conversion else ev.STOCK_ITEM,
                 status=view.result.status.value,
                 is_conversion_adoption=view.is_conversion,
                 detail=view.detail,
@@ -595,6 +542,11 @@ def list_adoption(
                 window_ends_on=view.window_ends_on,
                 window_open=view.window_open,
                 pending=view.pending,
+                already_satisfied=view.already_satisfied,
+                outcome_note=view.outcome_note,
+                first_partial_on=view.first_partial_on,
+                adopted_on=view.adopted_on,
+                values=_values_for(row, view, system[row.id], currency),
             )
         )
 
@@ -609,16 +561,16 @@ class AdoptionCounts:
     adopted: int
     partially_adopted: int
     not_adopted: int
+    pending: int = 0
+    """Approved by every role and handed to SAP (``SAP_EXECUTION_PENDING`` or later), with no adoption result yet:
+    waiting on the SAP side. A recommendation still in review or in the approval chain is NOT pending here."""
+    not_reviewed: int = 0
+    """Nobody has reviewed it yet: the statuses the Recommendations page shows as Pending Review
+    (``READY_FOR_REVIEW``, ``NOT_EVALUABLE``)."""
 
     @property
     def known(self) -> int:
         return self.adopted + self.partially_adopted + self.not_adopted
-
-    @property
-    def pending(self) -> int:
-        """Everything SAP has no evidence about is pending, whether or not anyone has opened it: an UNKNOWN
-        ledger row says the same thing as no row at all."""
-        return max(self.tracked - self.known, 0)
 
 
 def adoption_counts(
@@ -662,11 +614,29 @@ def adoption_counts(
             .group_by(SapAdoptionResult.status)
         ).all()
     )
+    known_ids = select(SapAdoptionResult.recommendation_id).where(SapAdoptionResult.status.in_(KNOWN_STATUSES))
+    waiting_for_sap = session.execute(
+        select(func.count()).select_from(
+            tracked(Recommendation.id)
+            .where(
+                Recommendation.status.in_(HANDED_OFF_STATUSES),
+                Recommendation.recommendation_id.not_in(known_ids),
+            )
+            .subquery()
+        )
+    ).scalar_one()
+    not_reviewed = session.execute(
+        select(func.count()).select_from(
+            tracked(Recommendation.id).where(Recommendation.status.in_(NOT_REVIEWED_STATUSES)).subquery()
+        )
+    ).scalar_one()
     return AdoptionCounts(
         tracked=total_tracked,
         adopted=by_status.get("ADOPTED", 0),
         partially_adopted=by_status.get("PARTIALLY_ADOPTED", 0),
         not_adopted=by_status.get("NOT_ADOPTED", 0),
+        pending=waiting_for_sap,
+        not_reviewed=not_reviewed,
     )
 
 
@@ -677,10 +647,10 @@ def adoption_counts(
     description="Counts every material-plant with a recommended value (the newest "
     "recommendation for each, optionally for one plant) -- the same set the "
     "Adoption Tracking list shows. ADOPTED / PARTIALLY_ADOPTED / NOT_ADOPTED come "
-    "from the reconciliation ledger (i7_sap_adoption); everything with no SAP "
-    "change evidence is counted as unknown_count, shown to people as Pending. "
+    "from the reconciliation ledger (i7_sap_adoption); everything still waiting "
+    "for SAP is counted as unknown_count, shown to people as Pending. "
     "ADOPTED / PARTIALLY_ADOPTED / NOT_ADOPTED are the results already in the "
-    "ledger; this endpoint reads no SAP change history itself, so it stays fast. "
+    "ledger; this endpoint reads no SAP values itself, so it stays fast. "
     "Feeds the Inventory Planning overview's adoption card and the quarterly "
     "report's SAP Adoption section.",
 )
@@ -724,6 +694,7 @@ def get_adoption_summary(
         "partially_adopted": Decimal(partially_adopted),
         "not_adopted": Decimal(not_adopted),
         "pending": Decimal(pending),
+        "not_reviewed": Decimal(counts.not_reviewed),
         "tracked": Decimal(counts.tracked),
     }
     rate = evaluate(formulas.parsed["adoption_rate"], figures)
@@ -743,6 +714,7 @@ def get_adoption_summary(
         partially_adopted_count=partially_adopted,
         not_adopted_count=not_adopted,
         unknown_count=pending,
+        not_reviewed_count=counts.not_reviewed,
         adoption_rate_percentage=adoption_rate,
         counted_as_adopted=counted_as_adopted,
     )

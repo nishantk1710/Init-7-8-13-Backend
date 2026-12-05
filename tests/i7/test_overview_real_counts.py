@@ -1,8 +1,8 @@
 """Overview numbers that must be the portfolio's, not a page's or a viewer's.
 
 * The SAP adoption summary counts every recommendation with a value -- not only
-  the ones someone opened -- and everything without SAP change evidence is
-  pending.
+  the ones someone opened. Pending is only what every role approved and handed to
+  SAP that has no result yet; Not reviewed is what nobody has reviewed.
 * The Forecast vs Actual chart is summed from the champion backtests, per month,
   optionally for one plant.
 
@@ -44,7 +44,10 @@ def db():
 # --- SAP adoption: real counts -----------------------------------------------------------
 
 
-def rec(material, plant="1300", *, run=1, rop=10, generated=datetime(2026, 10, 14, tzinfo=timezone.utc)):
+def rec(
+    material, plant="1300", *, run=1, rop=10, generated=datetime(2026, 10, 14, tzinfo=timezone.utc),
+    status="READY_FOR_REVIEW",
+):
     return Recommendation(
         recommendation_id=f"REC-STD-{material}-{plant}",
         sap_material_number=material,
@@ -56,7 +59,7 @@ def rec(material, plant="1300", *, run=1, rop=10, generated=datetime(2026, 10, 1
         policy_id="p",
         policy_version=1,
         formula_version="f",
-        status="READY_FOR_REVIEW",
+        status=status,
         impact_status="X",
         recommended_rop=rop,
         generated_at=generated,
@@ -75,8 +78,11 @@ def summary(db, plant=None):
     return adoption_api.get_adoption_summary(session=db, plant=plant)
 
 
-def test_with_no_sap_evidence_every_recommendation_with_values_is_pending(db):
-    db.add_all([rec("M1"), rec("M2"), rec("M3", "1500")])
+def test_with_no_sap_evidence_only_handed_over_recommendations_are_pending(db):
+    db.add_all([
+        rec("M1", status="SAP_EXECUTION_PENDING"), rec("M2", status="SAP_EXECUTION_PENDING"),
+        rec("M3", "1500", status="SAP_EXECUTION_PENDING"),
+    ])
     db.commit()
     result = summary(db)
     assert result.total_evaluated == 3
@@ -120,7 +126,7 @@ def test_the_plant_filter_really_filters(db):
 
 
 def test_known_results_come_from_the_ledger_and_the_rest_are_pending(db):
-    db.add_all([rec("M1"), rec("M2"), rec("M3"), rec("M4")])
+    db.add_all([rec(f"M{i}", status="SAP_EXECUTION_PENDING") for i in range(1, 5)])
     db.add_all([ledger("M1", "ADOPTED"), ledger("M2", "PARTIALLY_ADOPTED"), ledger("M3", "NOT_ADOPTED")])
     db.commit()
     result = summary(db)
@@ -130,7 +136,7 @@ def test_known_results_come_from_the_ledger_and_the_rest_are_pending(db):
 
 
 def test_an_unknown_ledger_row_is_the_same_as_no_row(db):
-    db.add_all([rec("M1"), rec("M2")])
+    db.add_all([rec("M1", status="SAP_EXECUTION_PENDING"), rec("M2", status="SAP_EXECUTION_PENDING")])
     db.add(ledger("M1", "UNKNOWN"))
     db.commit()
     result = summary(db)
@@ -145,12 +151,33 @@ def test_ledger_rows_for_recommendations_outside_the_scope_are_ignored(db):
     assert summary(db).adopted_count == 2  # the row for a recommendation that no longer exists is not counted
 
 
-def test_the_four_counts_always_add_up_to_the_total(db):
-    db.add_all([rec(f"M{i}") for i in range(6)])
-    db.add_all([ledger("M0", "ADOPTED"), ledger("M1", "NOT_ADOPTED")])
+def test_pending_is_only_what_every_role_approved_and_sap_has_not_answered(db):
+    """In review, in the approval chain, returned or rejected: none of it is waiting on SAP."""
+    db.add_all([
+        rec("NEW", status="READY_FOR_REVIEW"),
+        rec("BLOCKED", status="NOT_EVALUABLE"),
+        rec("CHAIN", status="PENDING_APPROVAL"),
+        rec("HELD", status="HELD"),
+        rec("BACK", status="SENT_BACK"),
+        rec("NO", status="REJECTED"),
+        rec("SAP", status="SAP_EXECUTION_PENDING"),
+        rec("DONE", status="ADOPTED"),
+    ])
+    db.add(ledger("DONE", "ADOPTED"))
     db.commit()
     result = summary(db)
-    assert sum(s.count for s in result.by_status) == result.total_evaluated == 6
+    assert result.unknown_count == 1  # SAP only
+    assert result.not_reviewed_count == 2  # NEW and BLOCKED
+    assert result.adopted_count == 1
+    assert result.total_evaluated == 8
+
+
+def test_a_handed_over_recommendation_with_a_result_is_not_pending(db):
+    db.add_all([rec("M1", status="NOT_ADOPTED"), rec("M2", status="SAP_EXECUTED")])
+    db.add(ledger("M1", "NOT_ADOPTED"))
+    db.commit()
+    result = summary(db)
+    assert (result.not_adopted_count, result.unknown_count, result.not_reviewed_count) == (1, 1, 0)
 
 
 def test_the_summary_reads_no_sap_change_history(db, monkeypatch):
@@ -190,14 +217,15 @@ def test_a_stock_item_whose_three_values_are_unchanged_is_not_tracked(db):
     assert summary(db).total_evaluated == 0
 
 
-def test_a_stock_item_is_tracked_when_any_one_of_the_three_changes(db):
+def test_a_stock_item_is_tracked_when_its_rop_or_max_changes_but_not_for_safety_stock_alone(db):
+    """Safety stock is not part of SAP adoption, so a safety-stock-only change has nothing to track."""
     db.add_all([
         stock("ROP", rop=12, safety=5, maximum=40, current=(10, 5, 40)),
         stock("SS", rop=10, safety=6, maximum=40, current=(10, 5, 40)),
         stock("MAX", rop=10, safety=5, maximum=50, current=(10, 5, 40)),
     ])
     db.commit()
-    assert summary(db).total_evaluated == 3
+    assert summary(db).total_evaluated == 2
 
 
 def test_a_recommended_value_against_a_blank_current_one_is_a_change(db):

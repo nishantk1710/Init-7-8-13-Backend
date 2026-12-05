@@ -60,22 +60,22 @@ def fingerprint(factory) -> dict:
 # --- what it does -----------------------------------------------------------------------------
 
 
-def test_a_preview_as_of_new_year_exports_json_and_excel_and_saves_nothing(factory, tmp_path, capsys):
+def test_a_preview_as_of_the_1_december_run_date_exports_json_and_excel_and_saves_nothing(factory, tmp_path, capsys):
     before = fingerprint(factory)
     json_path, xlsx_path = tmp_path / "q4.json", tmp_path / "q4.xlsx"
 
-    assert main(["--as-of", "2027-01-01", "--json", str(json_path), "--xlsx", str(xlsx_path)]) == 0
+    assert main(["--as-of", "2026-12-01", "--json", str(json_path), "--xlsx", str(xlsx_path)]) == 0
 
     out = capsys.readouterr().out
-    assert out.startswith("PREVIEW -- nothing will be saved. Simulated date: 2027-01-01")
+    assert out.startswith("PREVIEW -- nothing will be saved. Simulated date: 2026-12-01")
     assert "would target Q4 2026: DUE" in out
     assert out.rstrip().endswith("Done. Nothing was saved.")
 
     report = json.loads(json_path.read_text(encoding="utf-8"))
     assert report["metadata"]["quarter"] == "Q4 2026"
-    assert report["metadata"]["generated_at"].startswith("2027-01-01")  # the simulated day, not the real one
+    assert report["metadata"]["generated_at"].startswith("2026-12-01")  # the simulated day, not the real one
     assert report["management"]["period"]["status"] == "COMPLETE"
-    assert report["recommendations"]["total"] == 7
+    assert report["recommendations"]["total"] == 5  # Oct + Nov; the December rows belong to Q1 2027
 
     workbook = load_workbook(BytesIO(xlsx_path.read_bytes()))
     assert "Metadata" in workbook.sheetnames and len(workbook.sheetnames) > 5
@@ -88,7 +88,7 @@ def test_the_quarter_defaults_to_the_latest_closed_one_as_of_the_simulated_day(f
     assert main(["--as-of", "2026-10-27"]) == 0
     out = capsys.readouterr().out
     assert "quarter ............ Q3 2026" in out and "OUTSIDE_WINDOW" in out  # today: Q3, and the nightly step would skip it
-    assert main(["--as-of", "2027-01-01"]) == 0
+    assert main(["--as-of", "2026-12-01"]) == 0
     assert "quarter ............ Q4 2026" in capsys.readouterr().out
 
 
@@ -98,7 +98,8 @@ def test_a_running_quarter_previews_as_in_progress_not_complete(factory, tmp_pat
     period = json.loads(path.read_text(encoding="utf-8"))["management"]["period"]
     assert period["status"] == "IN_PROGRESS"
     assert period["cutoff"] == "2026-10-27"
-    assert [m["state"] for m in period["months"]] == ["in_progress", "not_started", "not_started"]
+    # Q4 2026 is Sep-Nov: on 27 Oct, September has ended, October is running and November has not started.
+    assert [m["state"] for m in period["months"]] == ["ended", "in_progress", "not_started"]
 
 
 def test_with_no_output_flags_it_still_runs_and_prints_the_summary_only(factory, capsys):
@@ -121,7 +122,7 @@ def test_a_generation_failure_exits_1_and_still_saves_nothing(factory, monkeypat
         raise RuntimeError("database blip")
 
     monkeypatch.setattr(preview_quarterly, "generate_quarterly_report", boom)
-    assert main(["--as-of", "2027-01-01"]) == 1
+    assert main(["--as-of", "2026-12-01"]) == 1
     assert "Preview failed while generating: RuntimeError: database blip" in capsys.readouterr().err
     assert fingerprint(factory) == before
 
@@ -160,13 +161,13 @@ def test_even_a_generation_that_tried_to_write_would_fail_loudly_and_change_noth
 
     def writes_a_row(session, quarter, **kwargs):
         session.add(QuarterlyReportRecord(
-            quarter=quarter, period_start=date(2026, 10, 1), period_end=date(2026, 12, 31),
-            generated_at=dt.datetime(2027, 1, 1, tzinfo=UTC), status="COMPLETED", report_version="1.2",
+            quarter=quarter, period_start=date(2026, 9, 1), period_end=date(2026, 11, 30),
+            generated_at=dt.datetime(2026, 12, 1, tzinfo=UTC), status="COMPLETED", report_version="1.2",
         ))
         session.flush()
 
     monkeypatch.setattr(preview_quarterly, "generate_quarterly_report", writes_a_row)
-    assert main(["--as-of", "2027-01-01"]) == 1
+    assert main(["--as-of", "2026-12-01"]) == 1
     assert "read-only" in capsys.readouterr().err
     assert fingerprint(factory) == before
 
@@ -217,7 +218,7 @@ def test_the_guard_itself_works(monkeypatch):
         latest_closed_quarter()  # no date given: falls back to date.today()
 
 
-@pytest.mark.parametrize("as_of,quarter", [(date(2027, 1, 1), "Q4 2026"), (date(2026, 10, 27), "Q4 2026"), (date(2026, 10, 27), "Q3 2026")])
+@pytest.mark.parametrize("as_of,quarter", [(date(2026, 12, 1), "Q4 2026"), (date(2026, 10, 27), "Q4 2026"), (date(2026, 10, 27), "Q3 2026")])
 def test_no_part_of_generation_reads_the_real_clock_when_a_date_is_given(factory, monkeypatch, as_of, quarter):
     guarded = _guard_the_wall_clock(monkeypatch)
     assert len(guarded) >= 8  # service, period, quarter_management, monthly_activity, data_coverage, ... all watched
@@ -228,4 +229,4 @@ def test_no_part_of_generation_reads_the_real_clock_when_a_date_is_given(factory
 
     assert report.metadata.generated_at == now
     assert report.management.status_distribution.measured_on == as_of
-    assert report.management.period.cutoff == min(date(2026, 12, 31) if quarter == "Q4 2026" else date(2026, 9, 30), as_of)
+    assert report.management.period.cutoff == min(date(2026, 11, 30) if quarter == "Q4 2026" else date(2026, 8, 31), as_of)

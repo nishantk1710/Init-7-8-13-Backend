@@ -314,13 +314,21 @@ exists today** — Phase 2's staging layer never materialised CDHDR/CDPOS, so
 this package would silently reintroduce the SAP-table coupling the adapter
 architecture exists to prevent.
 
-```
-Conversion adoption:  MRP Type = VB AND MINBE populated AND MABST populated
-Parameter adoption:   observed EISBE/MINBE/MABST == approved values
-```
+*Superseded:* adoption is now decided from SAP's current MARC values, not from change documents. The rules are in
+`app/initiatives/i7/adoption_tracking/evaluate.py`. In short, for reorder point and max stock (safety stock is not
+part of it):
 
-`ADOPTED` (all match) / `PARTIALLY_ADOPTED` (some match) / `NOT_ADOPTED`
-(none match, evidence was actually read) / `UNKNOWN` (no evidence exists at
+* **Adopted**: SAP holds the approved value.
+* **Partially adopted** (directional, with no tolerance band): SAP's value moved from what it held at generation in
+  the direction recommended, but is not the approved value. For example:
+  * an increase from 5 to 10 that SAP sets to 6;
+  * a decrease from 10 to 5 that SAP sets to 8;
+  * an increase past the target, such as to 12.
+* **Not adopted**: SAP did not move, or moved the other way.
+
+OAR to Stock item also needs a Min-Max MRP type. Stock item to OAR is decided on the MRP type alone.
+
+`ADOPTED` / `PARTIALLY_ADOPTED` / `NOT_ADOPTED` / `UNKNOWN` (no evidence exists at
 all). **Unchanged is never conflated with proven unchanged** — with no
 baseline, the question cannot be answered either way, so `UNKNOWN` is
 returned rather than asserting `NOT_ADOPTED`.

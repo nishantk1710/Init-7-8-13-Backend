@@ -26,7 +26,7 @@ raw dict or a validated model is wanted.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -123,6 +123,17 @@ def save_report(
         extra={"quarter": quarter, "status": status, "report_id": row.id},
     )
     return row
+
+
+def is_final(row: QuarterlyReportRecord | None) -> bool:
+    """A COMPLETED report generated after its period closed: the period's figures are final and are never recomputed
+    (a later manual pipeline run, approval or SAP change does not rewrite a closed period's report). The same rule
+    the nightly report step uses to leave a report alone (``auto_generate.assess``)."""
+    if row is None or row.status != "COMPLETED" or row.report_json is None or row.generated_at is None:
+        return False
+    generated = row.generated_at
+    generated_on = generated.astimezone(timezone.utc).date() if generated.tzinfo else generated.date()
+    return generated_on > row.period_end
 
 
 def get_report(session: Session, quarter: str) -> QuarterlyReportRecord | None:

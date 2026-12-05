@@ -22,6 +22,7 @@ from sqlalchemy.pool import StaticPool
 from app.initiatives.i7.reporting import kpi_definitions
 from app.initiatives.i7.stockout_risk.counts import StockoutRiskCounts
 from app.models.i7_features import MaterialFeature
+from app.models.i7_reverse import ReverseConversionRequest, ReverseRecommendation, ReverseRun
 from app.models.i7_forecast import Forecast, ForecastBacktestPath, ForecastRun
 from app.models.i7_kpi_snapshot import KpiSnapshot, KpiSnapshotLog
 from app.models.i7_pipeline import PipelineRun
@@ -34,6 +35,8 @@ from app.models.ingestion import IngestionRun
 UTC = timezone.utc
 
 TABLES = (
+    ReverseRun, ReverseRecommendation, ReverseConversionRequest,  # the Stock item to OAR working capital figures
+   
     Recommendation, ApprovalLedgerEntry, SapAdoptionResult, StagedConsumption, StagedMaterial, StagedMaterialPlant,
     StagedStock, StagingRun, StockoutRiskInput, MaterialFeature, ForecastRun, ForecastBacktestPath, Forecast,
     KpiSnapshot, KpiSnapshotLog, QuarterlyReportRecord, PipelineRun, IngestionRun,

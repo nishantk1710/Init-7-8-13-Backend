@@ -7,20 +7,20 @@ import pytest
 from app.initiatives.i7.reporting.period import resolve_quarter
 
 
-def test_q1_resolves_to_jan_1_through_mar_31():
-    assert resolve_quarter("Q1 2026") == (date(2026, 1, 1), date(2026, 3, 31))
+def test_q1_resolves_to_dec_1_of_the_year_before_through_end_feb():
+    assert resolve_quarter("Q1 2026") == (date(2025, 12, 1), date(2026, 2, 28))
 
 
-def test_q2_resolves_to_apr_1_through_jun_30():
-    assert resolve_quarter("Q2 2026") == (date(2026, 4, 1), date(2026, 6, 30))
+def test_q2_resolves_to_mar_1_through_may_31():
+    assert resolve_quarter("Q2 2026") == (date(2026, 3, 1), date(2026, 5, 31))
 
 
-def test_q3_resolves_to_jul_1_through_sep_30():
-    assert resolve_quarter("Q3 2026") == (date(2026, 7, 1), date(2026, 9, 30))
+def test_q3_resolves_to_jun_1_through_aug_31():
+    assert resolve_quarter("Q3 2026") == (date(2026, 6, 1), date(2026, 8, 31))
 
 
-def test_q4_resolves_to_oct_1_through_dec_31():
-    assert resolve_quarter("Q4 2026") == (date(2026, 10, 1), date(2026, 12, 31))
+def test_q4_resolves_to_sep_1_through_nov_30():
+    assert resolve_quarter("Q4 2026") == (date(2026, 9, 1), date(2026, 11, 30))
 
 
 @pytest.mark.parametrize(

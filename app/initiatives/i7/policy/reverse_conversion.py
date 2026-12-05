@@ -56,9 +56,9 @@ class ReverseConversionPolicy(BaseModel):
     """Converts to OAR at Medium confidence, with the reason Obsolete (a planner decides keep or dispose)."""
 
     # --- Cooldown --------------------------------------------------------------
-    cooldown_months: int = Field(default=12, ge=0)
+    cooldown_months: int = Field(default=0, ge=0)
     """Months after a material changes between Min-Max and OAR during which it is not recommended for conversion
-    back. 0 turns it off. Comes from ``Settings.i7_conversion_cooldown_months``, not from a literal here."""
+    back. 0 (the default) turns it off. Comes from ``Settings.i7_conversion_cooldown_months``, not from a literal here."""
 
     # --- Windows ---------------------------------------------------------------
     window_months: int = Field(default=12, ge=1)

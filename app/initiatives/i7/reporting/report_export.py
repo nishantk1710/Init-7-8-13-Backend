@@ -28,6 +28,10 @@ from app.schemas.i7.reports import QuarterlyReport
 _HEADER_FONT = Font(bold=True)
 
 
+HIDDEN_BASELINE_METRIC = "Safety Stock"
+"""The baseline row the report leaves out: a recommended safety stock is not shown in the report."""
+
+
 def _write_header(sheet: Worksheet, headers: list[str]) -> None:
     sheet.append(headers)
     for cell in sheet[1]:
@@ -98,7 +102,8 @@ def build_quarterly_report_workbook(report: QuarterlyReport, session=None) -> By
             "Availability Status",
         ],
     )
-    for row in report.baseline_comparison.rows:
+    # The report never shows a recommended safety stock (business decision, Dec 2026): reorder point and max stock only.
+    for row in (r for r in report.baseline_comparison.rows if r.metric != HIDDEN_BASELINE_METRIC):
         baseline_sheet.append(
             [
                 row.metric,
@@ -143,7 +148,7 @@ def build_quarterly_report_workbook(report: QuarterlyReport, session=None) -> By
 
     _write_technical_sheets(workbook, report)
     if report.management is not None:
-        _write_management_sheets(workbook, report.management)
+        _write_management_sheets(workbook, report.management, quarterly=_is_quarter(report.metadata.quarter))
         if session is not None:
             # The two material lists the report page shows: they are rows of recommendations, not part of the saved report.
             _write_material_sheets(workbook, session, report.metadata)
@@ -272,9 +277,13 @@ def _write_technical_sheets(workbook: Workbook, report: QuarterlyReport) -> None
 #: and the combined "Working capital impact" (stock items and OAR are shown apart), so the workbook leaves them out too.
 _PAGE_CARD_ORDER = (
     "critical_stockout_risk", "excess_inventory_opportunity", "approved", "working_capital_stock", "working_capital_oar",
-    "working_capital_potential", "oar_recommendations", "min_max_conversion", "pending_approval",
+    "working_capital_potential", "working_capital_stock_to_oar", "working_capital_stock_to_oar_potential",
+    "oar_recommendations", "min_max_conversion", "pending_approval",
 )
-_WORKING_CAPITAL_KEYS = frozenset({"working_capital_stock", "working_capital_oar", "working_capital_potential"})
+_WORKING_CAPITAL_KEYS = frozenset({
+    "working_capital_stock", "working_capital_oar", "working_capital_potential", "working_capital_stock_to_oar",
+    "working_capital_stock_to_oar_potential",
+})
 _SIGN_NOTE = "Shown as on the report page: a minus is cash released (stock held goes down), a plus is cash tied up."
 
 
@@ -296,6 +305,15 @@ def _level(rec, name: str):
     return _na(getattr(rec, f"current_{name}")), _na(getattr(rec, f"recommended_{name}"))
 
 
+def _value_change(rec):
+    """The Recommendations page's Value change, as the page shows it: a minus is cash released, a plus is cash tied up.
+    'Not available' when it cannot be worked out (blocked, no price, no reorder point), never 0."""
+    from app.schemas.i7.recommendations import working_capital_impact
+
+    impact = working_capital_impact(rec)
+    return NOT_AVAILABLE if impact is None else -impact
+
+
 def _material_rows(session, recs) -> list[list]:
     from app.api.i7.recommendations import _display_fields_for
 
@@ -304,11 +322,10 @@ def _material_rows(session, recs) -> list[list]:
     for rec in recs:
         description = display.get(rec.sap_material_number, (None, None))[0]
         rop_now, rop = _level(rec, "rop")
-        safety_now, safety = _level(rec, "safety_stock")
         max_now, maximum = _level(rec, "max_stock")
         rows.append([
             rec.sap_material_number, description or NOT_AVAILABLE, rec.sap_plant_code, rec.generated_at.isoformat()[:10], rec.status,
-            safety_now, safety, rop_now, rop, max_now, maximum,
+            rop_now, rop, max_now, maximum, _value_change(rec),
         ])
     return rows
 
@@ -321,8 +338,8 @@ def _write_material_sheets(workbook: Workbook, session, metadata) -> None:
     from app.initiatives.i7.reporting import kpi_definitions
 
     start, exclusive_end = metadata.period_start, metadata.period_end + timedelta(days=1)
-    headers = ["Material", "Description", "Plant", "Generated", "Status", "Safety stock: SAP now", "Safety stock: suggested",
-               "Reorder point: SAP now", "Reorder point: suggested", "Maximum stock: SAP now", "Maximum stock: suggested"]
+    headers = ["Material", "Description", "Plant", "Generated", "Status",
+               "Reorder point: SAP now", "Reorder point: suggested", "Maximum stock: SAP now", "Maximum stock: suggested", "Value change"]
     for title, rows, note in (
         ("Current vs Recommended", kpi_definitions.eligible_oar_rows(session, start, exclusive_end),
          "Eligible OAR materials only (OAR materials that can move to Min-Max ordering), the newest recommendation of each, newest first. "
@@ -333,12 +350,23 @@ def _write_material_sheets(workbook: Workbook, session, metadata) -> None:
     ):
         sheet = workbook.create_sheet(title)
         sheet.append([note])
+        sheet.append(["Value change is unit price x (SAP now - suggested reorder point), "
+                      "the Recommendations page's figure: a minus is cash released, a plus is cash tied up."])
         sheet.append([f"Period: {metadata.quarter}. {len(rows):,} material-plant(s) listed."])
         sheet.append([])
         _table(sheet, headers, _material_rows(session, rows))
 
 
-def _write_management_sheets(workbook: Workbook, management) -> None:
+def _is_quarter(label: str) -> bool:
+    """A quarterly report ("Q1 2027"), not a monthly one ("Jan 2027")."""
+    import re
+
+    return re.fullmatch(r"Q[1-4]\s+\d{4}", (label or "").strip()) is not None
+
+
+def _write_management_sheets(workbook: Workbook, management, *, quarterly: bool = False) -> None:
+    """``quarterly``: the quarter is one figure -- the pipeline runs once a quarter, so the activity and the forecast are
+    not broken down by month, and the month-end trend sheet is left out (the quarter-end position stays)."""
     period = workbook.create_sheet("Period")
     _facts(period, [("Period status", management.period.status.value), ("Cutoff", _iso(management.period.cutoff)), ("Note", management.period.note)])
     period.append([])
@@ -363,18 +391,27 @@ def _write_management_sheets(workbook: Workbook, management) -> None:
         ],
     )
 
-    activity = workbook.create_sheet("Monthly Activity")
-    labels = [m.label for m in management.monthly_activity.months]
-    _table(
-        activity, ["Metric", "Unit", "Kind", *labels, "Quarter total", "Status", "Months add up to the total", "Note"],
-        [
+    activity = workbook.create_sheet("Quarter Activity" if quarterly else "Monthly Activity")
+    if quarterly:
+        _table(
+            activity, ["Metric", "Unit", "Kind", "Quarter total", "Status", "Note"],
             [
-                row.label, row.unit, row.kind.value, *[_na(value) for value in row.months], _na(row.quarter_total),
-                row.status.value, "" if row.reconciles is None else ("Yes" if row.reconciles else "No"), row.note or "",
-            ]
-            for row in management.monthly_activity.rows
-        ],
-    )
+                [row.label, row.unit, row.kind.value, _na(row.quarter_total), row.status.value, row.note or ""]
+                for row in management.monthly_activity.rows
+            ],
+        )
+    else:
+        labels = [m.label for m in management.monthly_activity.months]
+        _table(
+            activity, ["Metric", "Unit", "Kind", *labels, "Quarter total", "Status", "Months add up to the total", "Note"],
+            [
+                [
+                    row.label, row.unit, row.kind.value, *[_na(value) for value in row.months], _na(row.quarter_total),
+                    row.status.value, "" if row.reconciles is None else ("Yes" if row.reconciles else "No"), row.note or "",
+                ]
+                for row in management.monthly_activity.rows
+            ],
+        )
     activity.append([])
     activity.append(["A cell reading 'Not available' means the month has not started, is not covered by the staged data, or is not tracked. It is not a count of zero."])
 
@@ -425,10 +462,11 @@ def _write_management_sheets(workbook: Workbook, management) -> None:
          ("Actual total", _na(forecast.actual_total)), ("Note", forecast.note)],
     )
     forecast_sheet.append([])
-    _table(
-        forecast_sheet, ["Month", "Forecast", "Actual", "Material-plants"],
-        [[_iso(m.month), _na(m.forecast), _na(m.actual), m.material_count] for m in forecast.months],
-    )
+    if not quarterly:  # a quarterly report has the totals above only
+        _table(
+            forecast_sheet, ["Month", "Forecast", "Actual", "Material-plants"],
+            [[_iso(m.month), _na(m.forecast), _na(m.actual), m.material_count] for m in forecast.months],
+        )
     forecast_sheet.append([])
     if forecast.accuracy is not None:
         _facts(
@@ -464,7 +502,8 @@ def _write_management_sheets(workbook: Workbook, management) -> None:
             ],
         )
 
-    if management.trends is not None:
+    # A quarterly report has no trend or quarter-end position sheet: the quarter is one figure.
+    if management.trends is not None and not quarterly:
         _write_trends_sheet(workbook, management.trends)
     if management.performance is not None:
         _write_performance_sheet(workbook, management.performance)
@@ -500,6 +539,11 @@ def _write_management_sheets(workbook: Workbook, management) -> None:
 
 def _write_trends_sheet(workbook: Workbook, trends) -> None:
     sheet = workbook.create_sheet("Trends")
+    _write_trend_months(sheet, trends)
+    _write_quarter_end(sheet, trends)
+
+
+def _write_trend_months(sheet: Worksheet, trends) -> None:
     _table(
         sheet,
         ["Month", "Snapshot", "Measured on", "Valid for month-end", "Stockout reading usable", "Material-plants", "At stockout risk", "Judged",
@@ -517,6 +561,9 @@ def _write_trends_sheet(workbook: Workbook, trends) -> None:
         ],
     )
     sheet.append([])
+
+
+def _write_quarter_end(sheet: Worksheet, trends) -> None:
     sheet.append(["Quarter-end position"])
     for cell in sheet[sheet.max_row]:
         cell.font = _HEADER_FONT
@@ -528,11 +575,12 @@ def _write_trends_sheet(workbook: Workbook, trends) -> None:
          ("Latest snapshot available", end.latest_available_label or NOT_AVAILABLE),
          ("Latest snapshot measured on", _iso(end.latest_available_measured_on))],
     )
-    if end.stock_levels:
+    levels = [lvl for lvl in end.stock_levels if lvl.key != "safety_stock"]
+    if levels:
         sheet.append([])
         _table(
             sheet, ["Stock level", "Aggregation", "Records", "Current (SAP)", "Recommended"],
-            [[lvl.label, lvl.aggregation, lvl.records, _na(lvl.current), _na(lvl.recommended)] for lvl in end.stock_levels],
+            [[lvl.label, lvl.aggregation, lvl.records, _na(lvl.current), _na(lvl.recommended)] for lvl in levels],
         )
     sheet.append([])
     _table(sheet, ["Notes"], [[note] for note in trends.notes])

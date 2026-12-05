@@ -161,22 +161,22 @@ def test_across_the_quarter_boundary_nothing_runs_until_the_quarter_closes_then_
 
     # Today, 27 Oct: Q3 closed weeks ago -- switching the step on generates nothing.
     assert "Q3 2026: OUTSIDE_WINDOW" in go(night(10, 27))
-    # The last night of the quarter: Q4 is still running -- nothing is generated.
-    assert "Q3 2026: OUTSIDE_WINDOW" in go(night(12, 31))
+    # The last night of the quarter (30 Nov): Q4 is still running -- nothing is generated.
+    assert "Q3 2026: OUTSIDE_WINDOW" in go(night(11, 30))
     assert saved(factory) == []
 
-    # The first night of the new quarter: Q4 2026 is generated.
-    assert "Q4 2026: GENERATED" in go(night(1, 1))
+    # The first night of the new quarter (1 Dec, the next run date): Q4 2026 is generated.
+    assert "Q4 2026: GENERATED" in go(night(12, 1))
     [row] = saved(factory)
     assert (row.quarter, row.status) == ("Q4 2026", "COMPLETED")
 
     # Later ticks, in the same slot and on later nights, change nothing.
-    assert "Q4 2026: UP_TO_DATE" in go(night(1, 1, minute=10))
-    assert "Q4 2026: UP_TO_DATE" in go(night(1, 2))
+    assert "Q4 2026: UP_TO_DATE" in go(night(12, 1, minute=10))
+    assert "Q4 2026: UP_TO_DATE" in go(night(12, 2))
     assert [(r.id, r.generated_at) for r in saved(factory)] == [(row.id, row.generated_at)]
 
     # Past the window: still nothing to do (and nothing missing, either).
-    assert "Q4 2026: OUTSIDE_WINDOW" in go(night(1, 20))
+    assert "Q4 2026: OUTSIDE_WINDOW" in go(night(12, 20))
 
 
 # --- retries ----------------------------------------------------------------------------------
@@ -194,16 +194,16 @@ def test_a_failed_generation_is_retried_once_per_slot_not_once_per_tick(factory)
     step = quarterly_report_step(ON, generate=flaky)
     go = lambda now: tick(ON, session_factory=factory, runner=runner, now=now, report=step)  # noqa: E731
 
-    assert "Q4 2026: FAILED" in go(night(1, 1, 20, 5))  # slot 20:00, attempt 1 fails
-    assert "FAILED earlier in the 20:00 slot" in go(night(1, 1, 20, 10))  # same slot: not asked again
-    assert "FAILED earlier in the 20:00 slot" in go(night(1, 1, 20, 55))
+    assert "Q4 2026: FAILED" in go(night(12, 1, 20, 5))  # slot 20:00, attempt 1 fails
+    assert "FAILED earlier in the 20:00 slot" in go(night(12, 1, 20, 10))  # same slot: not asked again
+    assert "FAILED earlier in the 20:00 slot" in go(night(12, 1, 20, 55))
     assert len(calls) == 1
 
-    assert "Q4 2026: FAILED" in go(night(1, 1, 22, 5))  # the next slot: attempt 2, fails
+    assert "Q4 2026: FAILED" in go(night(12, 1, 22, 5))  # the next slot: attempt 2, fails
     assert len(calls) == 2
     assert saved(factory) == []  # a failed attempt wrote nothing
 
-    assert "Q4 2026: GENERATED" in go(night(1, 2, 0, 5))  # the slot after: attempt 3 succeeds
+    assert "Q4 2026: GENERATED" in go(night(12, 2, 0, 5))  # the slot after: attempt 3 succeeds
     assert len(calls) == 3 and len(saved(factory)) == 1
 
 
@@ -218,9 +218,9 @@ def test_a_retry_that_cannot_happen_in_a_slot_is_picked_up_the_next_night(factor
     for slot_hour in (20, 22, 0):  # every slot of the night is used once, no more
         for minute in (5, 20, 40):
             day = 1 if slot_hour else 2
-            tick(ON, session_factory=factory, runner=runner, now=night(1, day, slot_hour, minute), report=step)
+            tick(ON, session_factory=factory, runner=runner, now=night(12, day, slot_hour, minute), report=step)
     assert len(calls) == 3
 
     # The next night is a fresh set of slots: it tries again, so a transient outage is not lost.
-    tick(ON, session_factory=factory, runner=runner, now=night(1, 2, 20, 5), report=step)
+    tick(ON, session_factory=factory, runner=runner, now=night(12, 2, 20, 5), report=step)
     assert len(calls) == 4

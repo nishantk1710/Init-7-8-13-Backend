@@ -19,6 +19,7 @@ from app.initiatives.i7.pipeline_scheduler import SchedulePolicy, capture_snapsh
 from app.initiatives.i7.reporting import kpi_definitions
 from app.initiatives.i7.stockout_risk.counts import StockoutRiskCounts
 from app.models.i7_features import MaterialFeature
+from app.models.i7_reverse import ReverseConversionRequest, ReverseRecommendation, ReverseRun
 from app.models.i7_kpi_snapshot import KpiSnapshot, KpiSnapshotLog
 from app.models.i7_pipeline import STATUS_RUNNING, PipelineRun
 from app.models.i7_recommendation import Recommendation, SapAdoptionResult
@@ -33,7 +34,9 @@ DAYTIME = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)  # no slot open
 ON = SchedulePolicy(20, 2, 300, 0, snapshots_enabled=True)
 OFF = SchedulePolicy(20, 2, 300, 0)
 
-TABLES = (Recommendation, SapAdoptionResult, KpiSnapshot, KpiSnapshotLog, StagedMaterial, StagedMaterialPlant, StagedStock, StagingRun, StockoutRiskInput,
+TABLES = (
+    ReverseRun, ReverseRecommendation, ReverseConversionRequest,  # the Stock item to OAR working capital figures
+   Recommendation, SapAdoptionResult, KpiSnapshot, KpiSnapshotLog, StagedMaterial, StagedMaterialPlant, StagedStock, StagingRun, StockoutRiskInput,
           MaterialFeature, PipelineRun, IngestionRun)
 
 

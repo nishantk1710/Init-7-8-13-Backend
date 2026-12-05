@@ -38,11 +38,17 @@ from typing import NamedTuple
 from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
-from app.api.i7.recommendations import _apply_filters, _latest_only, _not_smooth, _portfolio_currency
+from app.api.i7.recommendations import _apply_filters, _not_smooth, _portfolio_currency
 from app.initiatives.i7.kpi_formulas.inventory_value import inventory_measurements, stock_date_problem, stock_loaded_at
 from app.initiatives.i7.kpi_formulas.resolved import Formulas, load_active
 from app.initiatives.i7.kpi_formulas.sql import excess_condition_sql, excess_value_sql
-from app.initiatives.i7.kpi_formulas.working_capital import ELIGIBLE, NOT_ELIGIBLE, oar_rule, working_capital_impact
+from app.initiatives.i7.kpi_formulas.working_capital import (
+    ELIGIBLE,
+    NOT_ELIGIBLE,
+    oar_rule,
+    stock_to_oar_release,
+    working_capital_impact,
+)
 from app.initiatives.i7.stockout_risk.counts import stockout_risk_counts
 from app.models.i7_recommendation import Recommendation, SapAdoptionResult
 from app.schemas.i7.reports import PositionFigures, StockoutPosition
@@ -76,6 +82,15 @@ def newest_in_period_ids(period_start: date | None, exclusive_end: date):
     )
 
 
+def _newest_in_period(statement: Select, period_start: date | None, exclusive_end: date) -> Select:
+    """Restrict ``statement`` to the newest recommendation of each material-plant generated IN the period -- the report's
+    "latest eligible recommendation". Not the newest overall (``_latest_only``): a row generated after the period ends
+    must not push a material-plant out of a closed period's tables. A manual run inside the period that regenerated a
+    material-plant (only one not in the approval chain, approved or in SAP adoption tracking -- the generation's own
+    rule) makes its new row the one counted; the older row stays in the table as history."""
+    return statement.where(Recommendation.id.in_(newest_in_period_ids(period_start, exclusive_end)))
+
+
 def count_of(session: Session, statement: Select) -> int:
     return session.execute(select(func.count()).select_from(statement.subquery())).scalar_one()
 
@@ -104,12 +119,12 @@ def material_plants_assessed(session: Session, period_start: date, exclusive_end
 
 
 def awaiting_decision(session: Session, period_start: date, exclusive_end: date) -> int:
-    """Records generated in the period that are waiting on a decision *now*: a status as of the report, not a
-    count of approval events."""
+    """Material-plants of the period whose newest recommendation in it is waiting on a decision *now*: a status as of
+    the report, not a count of approval events. One per material-plant, so a row a manual run replaced is not counted."""
     return count_of(
         session,
-        select(Recommendation.id).where(
-            *_in_period(period_start, exclusive_end), Recommendation.status.in_(AWAITING_DECISION)
+        _newest_in_period(
+            select(Recommendation.id).where(Recommendation.status.in_(AWAITING_DECISION)), period_start, exclusive_end
         ),
     )
 
@@ -137,11 +152,13 @@ def eligible_oar_material_plants(session: Session, period_start: date, exclusive
     """Eligible OAR material-plants in the period: the newest recommendation of each, with a recommended value, that the OAR rule
     counts (eligible and not rejected, or not eligible but with a live conversion request). One per material-plant, so a material
     recalculated several times counts once -- the same population as the Min-Max card and the Current vs recommended table."""
-    statement = _latest_only(
+    statement = _newest_in_period(
         _apply_filters(
             select(Recommendation.id), status=None, plant=None, material=None, demand_class=None, is_oar=None, confidence=None,
             criticality=None, generated_from=period_start, generated_to=exclusive_end, demand_type="oar", has_recommended=True,
-        ).where(_not_smooth())
+        ).where(_not_smooth()),
+        period_start,
+        exclusive_end,
     ).where(Recommendation.conversion_eligibility.in_((ELIGIBLE, NOT_ELIGIBLE)), oar_rule())
     return count_of(session, statement)
 
@@ -153,12 +170,14 @@ EXPORT_ROW_CAP = 5000
 def eligible_oar_rows(session: Session, period_start: date, exclusive_end: date) -> list[Recommendation]:
     """The rows of the report page's "Current vs recommended" table: eligible OAR material-plants of the period (conversion verdict
     ELIGIBLE, with a recommended value), the newest recommendation of each, newest first. The same filters the page sends."""
-    statement = _latest_only(
+    statement = _newest_in_period(
         _apply_filters(
             select(Recommendation), status=None, plant=None, material=None, demand_class=None, is_oar=None, confidence=None,
             criticality=None, generated_from=period_start, generated_to=exclusive_end, demand_type="oar", has_recommended=True,
             conversion_eligibility=ELIGIBLE,
-        ).where(_not_smooth())
+        ).where(_not_smooth()),
+        period_start,
+        exclusive_end,
     ).order_by(Recommendation.generated_at.desc(), Recommendation.id.desc()).limit(EXPORT_ROW_CAP)
     return list(session.execute(statement).scalars().all())
 
@@ -166,17 +185,20 @@ def eligible_oar_rows(session: Session, period_start: date, exclusive_end: date)
 def adopted_rows(session: Session, period_start: date, exclusive_end: date) -> list[Recommendation]:
     """The rows of the report page's "Adopted recommendations" table: the period's recommendations SAP now matches (the reconciliation's
     ADOPTED result), the newest of each material-plant, newest first. The same filters the page sends."""
-    statement = _latest_only(
+    statement = _newest_in_period(
         _apply_filters(
             select(Recommendation), status=None, plant=None, material=None, demand_class=None, is_oar=None, confidence=None,
             criticality=None, generated_from=period_start, generated_to=exclusive_end, adopted_in_sap=True,
-        ).where(_not_smooth())
+        ).where(_not_smooth()),
+        period_start,
+        exclusive_end,
     ).order_by(Recommendation.generated_at.desc(), Recommendation.id.desc()).limit(EXPORT_ROW_CAP)
     return list(session.execute(statement).scalars().all())
 
 
 def oar_records(session: Session, period_start: date, exclusive_end: date) -> int:
-    """Recommendation records generated in the period for *eligible* OAR material-plants -- rows, not distinct materials.
+    """Eligible OAR material-plants of the period, over the newest recommendation of each generated in it (a row a
+    manual run replaced is not counted twice).
 
     The same OAR rule the Overview's Working Capital Impact uses (:func:`~app.initiatives.i7.kpi_formulas.working_capital.oar_rule`):
     an ELIGIBLE record counts unless it was rejected; a NOT_ELIGIBLE record counts only once somebody has asked to convert it and the
@@ -184,11 +206,14 @@ def oar_records(session: Session, period_start: date, exclusive_end: date) -> in
     and an OAR record with no eligibility verdict at all is not counted."""
     return count_of(
         session,
-        select(Recommendation.id).where(
-            *_in_period(period_start, exclusive_end),
-            Recommendation.is_oar,
-            Recommendation.conversion_eligibility.in_((ELIGIBLE, NOT_ELIGIBLE)),
-            oar_rule(),
+        _newest_in_period(
+            select(Recommendation.id).where(
+                Recommendation.is_oar,
+                Recommendation.conversion_eligibility.in_((ELIGIBLE, NOT_ELIGIBLE)),
+                oar_rule(),
+            ),
+            period_start,
+            exclusive_end,
         ),
     )
 
@@ -219,11 +244,13 @@ def min_max_conversion(session: Session, period_start: date, exclusive_end: date
     change was actually made.
     """
     def oar_list(**more):
-        return _latest_only(
+        return _newest_in_period(
             _apply_filters(
                 select(Recommendation.id), status=None, plant=None, material=None, demand_class=None, is_oar=None, confidence=None,
                 criticality=None, generated_from=period_start, generated_to=exclusive_end, demand_type="oar", **more,
-            ).where(_not_smooth())
+            ).where(_not_smooth()),
+            period_start,
+            exclusive_end,
         )
 
     oar = oar_list()
@@ -269,10 +296,10 @@ def approved_count(session: Session, period_start: date, exclusive_end: date) ->
 
 
 def status_counts(session: Session, period_start: date, exclusive_end: date) -> dict[str, int]:
-    """The current status of every record generated in the period."""
+    """The current status of the newest recommendation of each material-plant generated in the period (a row a manual
+    run replaced is not counted twice)."""
     rows = session.execute(
-        select(Recommendation.status, func.count())
-        .where(*_in_period(period_start, exclusive_end))
+        _newest_in_period(select(Recommendation.status, func.count()), period_start, exclusive_end)
         .group_by(Recommendation.status)
     ).all()
     return {status: count for status, count in rows}
@@ -390,6 +417,9 @@ def position_figures(
     # What it would be if every eligible material-plant were adopted: the Overview's calculation, adopted or not.
     capital_potential = working_capital_impact(session, base, formulas)
     capital_oar_potential = working_capital_impact(session, base, formulas, segment="oar")
+    # Stock items converted to OAR: what SAP has adopted, and what it would be if every eligible one were adopted.
+    stock_to_oar = stock_to_oar_release(session, base, formulas, adopted_only=True)
+    stock_to_oar_potential = stock_to_oar_release(session, base, formulas)
 
     # Stock held, over the same population. Valued only when the stock load is close enough to the cutoff to speak for
     # it -- the same age rule the stockout reading answers to -- otherwise it is "not measured", never 0.
@@ -418,6 +448,11 @@ def position_figures(
         working_capital_potential_count=capital_potential.included_count,
         working_capital_oar_potential=capital_oar_potential.amount,
         working_capital_oar_potential_count=capital_oar_potential.included_count,
+        working_capital_stock_to_oar_known=True,
+        working_capital_stock_to_oar=stock_to_oar.amount,
+        working_capital_stock_to_oar_count=stock_to_oar.included_count,
+        working_capital_stock_to_oar_potential=stock_to_oar_potential.amount,
+        working_capital_stock_to_oar_potential_count=stock_to_oar_potential.included_count,
         inventory_value=held.inventory_value if held else None,
         inventory_priced_count=held.inventory_priced_count if held else 0,
         safety_stock_value=held.safety_stock_value if held else None,

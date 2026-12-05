@@ -166,6 +166,19 @@ exactly Phase 7's `AdoptionStatus`: `ADOPTED`, `PARTIALLY_ADOPTED`,
 no staged CDHDR/CDPOS, every result on the current extract is UNKNOWN, which
 is the honest answer, not a defect.
 
+**Value change** (`values` on both adoption endpoints). Every figure is `unit_price × (SAP at generation − value)`, the
+same rule and sign as the Recommendations page:
+* positive releases working capital;
+* negative ties more up;
+* `null` (never 0) means there is no price, or a value is missing.
+
+The reorder point and max stock figures are separate and never added together. `values` holds four sets:
+* `before`: SAP when the recommendation was generated.
+* `system_recommended`: what the pipeline generated, before any approver adjustment, taken from
+  `i7_recommendation_version`.
+* `approved`: the adoption target.
+* `sap_now`: SAP's MARC now. It is `null` before the hand-over.
+
 ## Authentication
 
 **`app/core/security.py` is an unimplemented placeholder** — inspected before

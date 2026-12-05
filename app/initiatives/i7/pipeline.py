@@ -53,6 +53,7 @@ from app.core.logging import get_logger
 from app.models.i7_pipeline import (
     STATUS_ABANDONED,
     STATUS_FAILED,
+    STATUS_QUEUED,
     STATUS_RUNNING,
     STATUS_SUCCEEDED,
     PipelineRun,
@@ -127,7 +128,7 @@ class PipelineResult:
         return ";".join(f"{name}={self.stages[name]}" for name in STAGES if name in self.stages)
 
 
-def _abandon_stale(session: Session, *, lock_held: bool) -> int:
+def _abandon_stale(session: Session, *, lock_held: bool, keep: int | None = None) -> int:
     """Close out ``running`` rows that no live process owns. Returns how many.
 
     Only ever called while THIS process holds the pipeline lock. That is the
@@ -139,13 +140,20 @@ def _abandon_stale(session: Session, *, lock_held: bool) -> int:
     ``lock_held`` is required and asserted rather than inferred, so a future
     caller cannot reach this from outside the locked section and mass-abandon
     a healthy concurrent run.
+
+    A ``queued`` row (a manual request whose thread never took the lock -- the
+    process stopped first) is closed out the same way. ``keep`` is the row the
+    caller is about to take over itself, which is never abandoned.
     """
     if not lock_held:
         raise RuntimeError("_abandon_stale called without the pipeline lock")
 
+    stale_rows = PipelineRun.status.in_((STATUS_RUNNING, STATUS_QUEUED))
+    if keep is not None:
+        stale_rows = stale_rows & (PipelineRun.id != keep)
     stale = session.execute(
         update(PipelineRun)
-        .where(PipelineRun.status == STATUS_RUNNING)
+        .where(stale_rows)
         .values(
             status=STATUS_ABANDONED,
             finished_at=datetime.now(timezone.utc),
@@ -186,11 +194,33 @@ def _stage_callables() -> dict[str, Callable[[], object]]:
         "features": build_features,
         "forecasting": run_forecasting,
         "inventory": run_inventory_calculations,
-        "oar": run_oar_similarity,
+        "oar": _with_oar_model(run_oar_similarity),
         "reverse_conversion": run_reverse_conversion,
         "recommendations": generate_recommendations,
         "stockout_risk": rebuild_stockout_risk_input,
     }
+
+
+def _with_oar_model(run_oar_similarity: Callable[[], object]) -> Callable[[], object]:
+    """The OAR stage, preceded by loading the text model -- on every run, quarterly or manual.
+
+    Nobody has to load the model by hand before a run: an earlier failed load is forgotten and retried here
+    (``I7_OAR_MODEL_LOAD_ATTEMPTS`` / ``I7_OAR_MODEL_LOAD_RETRY_SECONDS``). If it still cannot be loaded the stage
+    runs as before, with text similarity off and a warning, rather than failing the pipeline.
+    """
+
+    def stage():
+        from app.core.config import get_settings
+        from app.initiatives.i7.oar.text_similarity import ensure_model_loaded
+
+        settings = get_settings()
+        ensure_model_loaded(
+            attempts=settings.i7_oar_model_load_attempts,
+            retry_seconds=settings.i7_oar_model_load_retry_seconds,
+        )
+        return run_oar_similarity()
+
+    return stage
 
 
 def _record_stage(
@@ -221,6 +251,8 @@ def run_pipeline(
     snapshot_complete: bool = False,
     source_fingerprint: str | None = None,
     lock=None,
+    run_id: int | None = None,
+    protect_adoption_window: bool = False,
 ) -> PipelineResult:
     """Run the I07 pipeline end to end, once.
 
@@ -231,6 +263,12 @@ def run_pipeline(
     whole. A delta refresh, a partial refresh, or any uncertainty must leave it
     False -- absence from a delta means "unchanged", and sweeping on one would
     deactivate almost the entire catalogue.
+
+    ``run_id`` is a ``queued`` row the caller wrote beforehand (a manual run, so
+    the request can answer with the id at once); it is taken over and marked
+    running instead of a new row being added. ``protect_adoption_window`` is
+    passed to the recommendations stage -- a manual run sets it (see
+    ``recommendations.service.generate_recommendations``); the quarterly run does not.
 
     Raises :class:`PipelineBusy` when another run holds the lock. Never raises
     for a stage failure: that is recorded on the run row and returned, because a
@@ -254,17 +292,21 @@ def run_pipeline(
         # Inside the lock: a stale row can only be judged dead by a process that
         # has proven no live run exists, and holding the lock is that proof.
         with session_factory() as session:
-            _abandon_stale(session, lock_held=True)
+            _abandon_stale(session, lock_held=True, keep=run_id)
             session.commit()
 
-            run = PipelineRun(
-                status=STATUS_RUNNING,
-                trigger_reason=trigger_reason[:128],
-                source_fingerprint=source_fingerprint,
-                snapshot_complete=snapshot_complete,
-                heartbeat_at=datetime.now(timezone.utc),
-            )
-            session.add(run)
+            run = session.get(PipelineRun, run_id) if run_id is not None else None
+            if run is None:
+                run = PipelineRun(trigger_reason=trigger_reason[:128])
+                session.add(run)
+            else:
+                # Started now, not when it was requested: the quarterly timer reads started_at.
+                run.started_at = datetime.now(timezone.utc)
+                run.next_retry_at = None
+            run.status = STATUS_RUNNING
+            run.source_fingerprint = source_fingerprint
+            run.snapshot_complete = snapshot_complete
+            run.heartbeat_at = datetime.now(timezone.utc)
             session.commit()
             run_id = run.id
 
@@ -281,7 +323,9 @@ def run_pipeline(
 
         for stage in STAGES:
             try:
-                outcome = _run_one(stage, stages[stage], snapshot_complete, source_fingerprint)
+                outcome = _run_one(
+                    stage, stages[stage], snapshot_complete, source_fingerprint, protect_adoption_window
+                )
             except Exception as exc:  # noqa: BLE001 -- recorded, not propagated
                 detail = f"{type(exc).__name__}: {exc}"
                 logger.exception("pipeline run %d: %s raised", run_id, stage)
@@ -332,6 +376,7 @@ def _run_one(
     call: Callable[..., object],
     snapshot_complete: bool,
     source_fingerprint: str | None,
+    protect_adoption_window: bool = False,
 ) -> _Outcome:
     """Call one stage and normalise its result.
 
@@ -351,7 +396,12 @@ def _run_one(
             deactivated=outcome.deactivated,
         )
 
-    outcome = call()
+    # Passed only when set, so the quarterly call stays exactly ``generate_recommendations()``.
+    outcome = (
+        call(protect_adoption_window=True)
+        if stage == "recommendations" and protect_adoption_window
+        else call()
+    )
     return _Outcome(
         status=outcome.status,
         error=getattr(outcome, "error", None),
@@ -409,7 +459,12 @@ def _finalise(session_factory, run_id: int, result: PipelineResult) -> None:
     )
 
 
-def run_pipeline_for_current_source(trigger_reason: str = "source data changed") -> PipelineResult:
+def run_pipeline_for_current_source(
+    trigger_reason: str = "manual",
+    *,
+    run_id: int | None = None,
+    protect_adoption_window: bool = False,
+) -> PipelineResult:
     """Run the pipeline against whatever is in the raw layer now, resolving
     both the fingerprint and the snapshot verdict from the database.
 
@@ -445,6 +500,8 @@ def run_pipeline_for_current_source(trigger_reason: str = "source data changed")
         trigger_reason=trigger_reason,
         snapshot_complete=verdict.complete,
         source_fingerprint=fingerprint,
+        run_id=run_id,
+        protect_adoption_window=protect_adoption_window,
     )
 
 
@@ -453,18 +510,3 @@ def latest_run(session: Session) -> PipelineRun | None:
     return session.execute(
         select(PipelineRun).order_by(PipelineRun.id.desc()).limit(1)
     ).scalars().first()
-
-
-def last_successful_fingerprint(session: Session) -> str | None:
-    """The source fingerprint of the newest SUCCEEDED run.
-
-    Phase C compares against this, not against ``latest_run``: a failed run must
-    not advance the watermark, or a refresh that broke the pipeline would never
-    be retried.
-    """
-    return session.execute(
-        select(PipelineRun.source_fingerprint)
-        .where(PipelineRun.status == STATUS_SUCCEEDED)
-        .order_by(PipelineRun.id.desc())
-        .limit(1)
-    ).scalar()

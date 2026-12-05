@@ -18,9 +18,9 @@ monitoring_window_days``, 7 by default), day 0 being the handover: the first not
 day ``W - 1``, one day before the window closes on day ``W``: 0, 3, 5, 6 for the default.
 
 **What is and is not claimed.** The reminders say the update is *not yet confirmed*; they never say SAP was not
-updated. "Not adopted" is only said when the adoption check itself says it -- which it does only once the window has
-closed and SAP's change history covers all of it. An incomplete history stays Unknown: reminders go on until the
-window closes, and no outcome notice is sent.
+updated. An outcome is only announced when the adoption check's result is final: Adopted at once, and Partially
+adopted or Not adopted only after the window has closed AND a MARC refresh after it is on record. Until that refresh,
+no outcome notice is sent.
 
 **No state table.** What was already sent is read from the notification rows' idempotency keys: each step's trigger id
 names the handover and the step (``sap-20261105-d3``, ``sap-20261105-result``), so a second pass, a second worker or a restart adds nothing. A scheduler that
@@ -234,7 +234,8 @@ def run_adoption_notices(db: Session, now: datetime | None = None, settings=None
                 continue
             context = _context(db, row, deadline_of(handed_off_on, window_days), today)
             status = view.result.status
-            if status is AdoptionStatus.ADOPTED or (not view.window_open and status in _OUTCOME_WORDS):
+            # Only a FINAL result is announced: a closed window still waiting for its post-window MARC refresh is not.
+            if view.final and status in _OUTCOME_WORDS:
                 # Decided: say so once, and no more reminders.
                 outcome = _OUTCOME_WORDS[status]
                 outcomes += _send(

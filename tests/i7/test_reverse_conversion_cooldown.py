@@ -40,6 +40,8 @@ from app.models.i7_reverse import (
 )
 
 POLICY = current_reverse_conversion_policy()
+COOLDOWN_12 = POLICY.model_copy(update={"cooldown_months": 12})
+"""The cooldown is off by default; the tests of how it works switch on a 12-month one."""
 TODAY = date(2026, 11, 26)
 MM, OARS = frozenset({"VM", "VB"}), frozenset({"ND", "PD"})
 
@@ -47,10 +49,17 @@ MM, OARS = frozenset({"VM", "VB"}), frozenset({"ND", "PD"})
 # --- The setting ------------------------------------------------------------------------------------
 
 
-def test_the_cooldown_is_twelve_months_to_begin_with_and_comes_from_a_setting():
-    assert Settings().i7_conversion_cooldown_months == 12
-    assert POLICY.cooldown_months == 12
-    assert POLICY.parameters()["cooldown_months"] == 12  # shown with every other threshold
+def test_the_cooldown_is_off_by_default_and_comes_from_a_setting():
+    assert Settings().i7_conversion_cooldown_months == 0
+    assert POLICY.cooldown_months == 0
+    assert POLICY.parameters()["cooldown_months"] == 0  # shown with every other threshold
+
+
+def test_with_the_default_a_recently_changed_material_is_judged_on_its_usage():
+    source = FakeSource(*population(), changes={("REC1", "1300"): date(2026, 6, 10)})
+    anchor = resolve_anchor(latest_staged_month=date(2026, 11, 1), data_loaded_at=None, configured_anchor=date(2026, 10, 1))
+    report = build_report(source, POLICY, anchor, as_of=TODAY)
+    assert {r.material: r for r in report.rows}["REC1"].reason is not Why.RECENTLY_CHANGED
 
 
 def test_changing_the_setting_changes_the_policy(monkeypatch):
@@ -176,7 +185,7 @@ def test_the_cooldown_outranks_the_usage_and_criticality_rules_but_scope_still_c
 def test_a_report_applies_the_cooldown_to_the_materials_the_source_says_changed():
     source = FakeSource(*population(), changes={("REC1", "1300"): date(2026, 6, 10)})
     anchor = resolve_anchor(latest_staged_month=date(2026, 11, 1), data_loaded_at=None, configured_anchor=date(2026, 10, 1))
-    report = build_report(source, POLICY, anchor, as_of=TODAY)
+    report = build_report(source, COOLDOWN_12, anchor, as_of=TODAY)
     rows = {r.material: r for r in report.rows}
     assert (rows["REC1"].category, rows["REC1"].reason) == (Cat.NOT_ELIGIBLE, Why.RECENTLY_CHANGED)
     assert rows["REC2"].reason is not Why.RECENTLY_CHANGED
@@ -251,7 +260,8 @@ def test_the_first_run_records_each_group_with_no_change_date(factory):
     assert observation(factory, "OARMAT", "1300").planning_group == OAR
 
 
-def test_a_material_that_moves_from_oar_to_min_max_is_dated_and_then_left_alone(factory):
+def test_a_material_that_moves_from_oar_to_min_max_is_dated_and_then_left_alone(factory, monkeypatch):
+    monkeypatch.setattr(snapshot, "current_reverse_conversion_policy", lambda: COOLDOWN_12)
     set_mrp(factory, "REC1", "1300", "ND")
     stage(factory, date(2026, 5, 1))  # first sight: it is OAR
     set_mrp(factory, "REC1", "1300", "VM")  # converted to Min-Max in SAP

@@ -963,6 +963,15 @@ class PositionFigures(BaseModel):
     # The same, over OAR material-plants only: what the report's "if all eligible are adopted" card shows.
     working_capital_oar_potential: Decimal | None = None
     working_capital_oar_potential_count: int = 0
+    # --- Stock items converted to OAR: the capital their reorder point holds, released (``stock_to_oar_release``). What SAP
+    # has adopted, and what it would be if every eligible one were adopted. A month-end snapshot saved before these existed
+    # reads ``working_capital_stock_to_oar_known`` False, and the report works them out now.
+    working_capital_stock_to_oar_known: bool = False
+    working_capital_stock_to_oar_is_current: bool = False
+    working_capital_stock_to_oar: Decimal | None = None
+    working_capital_stock_to_oar_count: int = 0
+    working_capital_stock_to_oar_potential: Decimal | None = None
+    working_capital_stock_to_oar_potential_count: int = 0
 
     # --- Stock held, valued in ZAR over the same population ------------------------------------------------
     # Stock on hand is as loaded when the figures were worked out (``inventory_stock_as_of``): it is month-end only

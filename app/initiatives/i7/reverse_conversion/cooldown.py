@@ -1,8 +1,8 @@
 """The conversion cooldown: leave a material alone for a while after it changes between Min-Max and OAR.
 
 THE RULE. After a material-plant changes planning group -- OAR (MRP type ND or PD) to Min-Max (VM or VB), or the
-other way -- it is not recommended for conversion back for ``cooldown_months`` (12 to begin with, set by
-``Settings.i7_conversion_cooldown_months``, 0 = off). This stops a material bouncing between the two as its usage
+other way -- it is not recommended for conversion back for ``cooldown_months`` (set by
+``Settings.i7_conversion_cooldown_months``; 0 = off, the default since 2026-12-03 -- it was 12). This stops a material bouncing between the two as its usage
 drifts across a threshold.
 
 HOW A CHANGE IS SEEN. SAP keeps no history of a material's MRP type, so the pipeline's ``reverse_conversion`` stage
