@@ -95,8 +95,10 @@ def test_every_month_of_the_completed_quarter_has_its_own_activity(session):
     assert generated.quarter_total == 7 and generated.reconciles is True
     assert row(management, "submitted_for_approval").months == [1, 0, 0]
     assert row(management, "approval_decisions").months == [0, 0, 1]
-    assert report.recommendations.total == 7
-    assert management.status_distribution.total == 7 and management.status_distribution.measured_on == DEC_1
+    # 7 recommendations were generated (the activity row above), but A was regenerated each month: the report counts
+    # each material-plant once, by its latest recommendation in the quarter -- A, B, C, D, E.
+    assert report.recommendations.total == 5
+    assert management.status_distribution.total == 5 and management.status_distribution.measured_on == DEC_1
 
 
 def test_the_same_data_read_in_the_middle_of_the_quarter_is_an_in_progress_report(session):

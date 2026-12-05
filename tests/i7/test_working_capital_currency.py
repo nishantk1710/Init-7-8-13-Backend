@@ -19,10 +19,14 @@ from app.initiatives.i7.reporting import kpi_definitions
 from app.initiatives.i7.stockout_risk.counts import StockoutRiskCounts
 from app.models.i7_features import MaterialFeature
 from app.models.i7_recommendation import Recommendation, SapAdoptionResult
+from app.models.i7_reverse import ReverseConversionRequest, ReverseRecommendation, ReverseRun
 from app.models.i7_staging import StagedMaterial, StagedMaterialPlant, StagedStock, StagingRun
 from app.models.i7_stockout_risk import StockoutRiskInput
 
-TABLES = (Recommendation, SapAdoptionResult, StagedMaterial, StagedMaterialPlant, StagedStock, StagingRun, StockoutRiskInput, MaterialFeature)
+TABLES = (
+    Recommendation, SapAdoptionResult, StagedMaterial, StagedMaterialPlant, StagedStock, StagingRun, StockoutRiskInput, MaterialFeature,
+    ReverseRun, ReverseRecommendation, ReverseConversionRequest,  # the report's Stock item to OAR working capital figures
+)
 
 
 @pytest.fixture

@@ -247,7 +247,13 @@ EXPECTED_WRITES: dict[tuple[str, str], str] = {
     ("/api/v1/i7/reports/quarterly/generate", "post"): (
         "Generate (or regenerate) the I07 Quarterly Deep-Dive Report -> "
         "i7_quarterly_report. Idempotent per quarter: overwrites rather than "
-        "duplicating."
+        "duplicating. A closed quarter's final report is frozen: returned, not rewritten."
+    ),
+    ("/api/v1/i7/pipeline-runs", "post"): (
+        "\"Generate new recommendations\": an Inventory Controller's manual, mid-quarter I07 pipeline run -> "
+        "i7_pipeline_run (who asked, why, each attempt) and new i7_recommendation rows for material-plants not "
+        "in the approval chain, approved or in SAP adoption tracking (older rows are kept). One a day. "
+        "Calls no SAP API."
     ),
     ("/api/v1/i7/kpi-formulas/apply", "post"): (
         "Save & Apply the Overview KPI formulas -> i7_kpi_formula_version. A new version row each time; its "

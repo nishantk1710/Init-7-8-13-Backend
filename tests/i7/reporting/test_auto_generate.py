@@ -123,7 +123,8 @@ def test_the_first_night_after_quarter_end_generates_and_saves_the_completed_rep
     assert report.metadata.quarter == "Q4 2026"
     assert report.management.period.status is PeriodStatus.COMPLETE  # written as a finished quarter, not a running one
     assert report.metadata.generated_at == DEC_1_NIGHT  # the injected clock, not the real one
-    assert report.recommendations.total == 5  # the synthetic Oct + Nov rows; December's are the next quarter's
+    # One per material-plant, its latest recommendation in the quarter (Oct + Nov; December's are the next quarter's).
+    assert report.recommendations.total == 4
     assert lock.acquired == lock.released == 1
 
 

@@ -75,7 +75,7 @@ def test_a_preview_as_of_the_1_december_run_date_exports_json_and_excel_and_save
     assert report["metadata"]["quarter"] == "Q4 2026"
     assert report["metadata"]["generated_at"].startswith("2026-12-01")  # the simulated day, not the real one
     assert report["management"]["period"]["status"] == "COMPLETE"
-    assert report["recommendations"]["total"] == 5  # Oct + Nov; the December rows belong to Q1 2027
+    assert report["recommendations"]["total"] == 4  # one per material-plant (Oct + Nov); December's belong to Q1 2027
 
     workbook = load_workbook(BytesIO(xlsx_path.read_bytes()))
     assert "Metadata" in workbook.sheetnames and len(workbook.sheetnames) > 5

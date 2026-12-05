@@ -33,9 +33,11 @@ from app.initiatives.i7.kpi_formulas.currency import zar_currency_for
 from app.initiatives.i7.kpi_formulas.expression import evaluate
 from app.initiatives.i7.kpi_formulas.resolved import load_active
 from app.initiatives.i7.policy import PolicyDocument
-from app.initiatives.i7.adapters.planning_values import PlanningValuesReader
 from app.initiatives.i7.adoption_tracking import evaluate as ev
 from app.initiatives.i7.adoption_tracking import tracker
+# The SAP values reader, through the adoption tracking module that owns it: nothing outside I07's initiative code
+# imports the staging adapters (tests/i7/test_staging_streaming.py).
+from app.initiatives.i7.adoption_tracking.tracker import PlanningValuesReader
 from app.initiatives.i7.adoption_tracking import value_change as vc
 from app.initiatives.i7.recommendations.types import (
     AdoptionFieldReport,

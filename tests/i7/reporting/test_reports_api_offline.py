@@ -97,7 +97,7 @@ def test_an_empty_body_on_1_december_2026_generates_the_completed_q4_and_persist
     body = response.json()
     assert body["metadata"]["quarter"] == "Q4 2026"
     assert body["management"]["period"]["status"] == "COMPLETE"
-    assert body["recommendations"]["total"] == 5  # the synthetic Oct + Nov rows; December's are Q1 2027's
+    assert body["recommendations"]["total"] == 4  # one per material-plant (Oct + Nov); December's are Q1 2027's
 
     [row] = saved(factory)
     assert (row.quarter, row.status, row.period_end) == ("Q4 2026", "COMPLETED", date(2026, 11, 30))
