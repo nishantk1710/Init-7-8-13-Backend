@@ -47,6 +47,7 @@ import hashlib
 import math
 import re
 import threading
+import time
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Iterable, Protocol, Sequence
@@ -54,7 +55,10 @@ from typing import Iterable, Protocol, Sequence
 import numpy as np
 
 from app.initiatives.i7.oar import text_match
+from app.core.logging import get_logger
 from app.initiatives.i7.oar.types import DimensionScore, SimilarityStatus
+
+logger = get_logger(__name__)
 
 MODEL_NAME = "BAAI/bge-base-en-v1.5"
 EMBEDDING_DIMENSIONS = 768
@@ -134,10 +138,56 @@ def _load_model(name: str):
             from sentence_transformers import SentenceTransformer
 
             _MODELS[name] = SentenceTransformer(name)
+            logger.info("OAR text model %s loaded", name)
             return _MODELS[name]
-        except Exception:
+        except Exception as exc:  # noqa: BLE001 -- the dimension reports NOT_AVAILABLE_NO_MODEL instead
             _MODEL_FAILURES.add(name)
+            logger.warning("OAR text model %s could not be loaded: %s: %s", name, type(exc).__name__, exc)
             return None
+
+
+def ensure_model_loaded(
+    name: str = MODEL_NAME, *, attempts: int = 3, retry_seconds: float = 30.0, sleep=time.sleep
+) -> bool:
+    """Load the model before a pipeline run's OAR stage, retrying a failure. True if it is loaded.
+
+    :func:`_load_model` remembers a failure for the life of the process, so one failed load (a download that
+    timed out, a network blip at the first run) used to switch text similarity off for every later run until the
+    worker was restarted by hand. Every pipeline run -- quarterly or manual -- calls this first: it forgets an
+    earlier failure and tries again, up to ``attempts`` times ``retry_seconds`` apart. An already-loaded model is
+    reused at once. A missing library (``sentence-transformers`` not installed) is not retried: waiting will not
+    install it.
+    """
+    with _MODEL_LOCK:
+        if name in _MODELS:
+            return True
+        _MODEL_FAILURES.discard(name)
+
+    try:
+        import sentence_transformers  # noqa: F401 -- only checks the library is there
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "OAR text model %s not loaded: sentence-transformers is not importable (%s). "
+            "Install requirements-oar-text.txt.", name, exc,
+        )
+        with _MODEL_LOCK:
+            _MODEL_FAILURES.add(name)
+        return False
+
+    attempts = max(1, int(attempts))
+    for attempt in range(1, attempts + 1):
+        if _load_model(name) is not None:
+            return True
+        if attempt < attempts:
+            logger.warning(
+                "OAR text model %s: load attempt %d of %d failed; retrying in %.0f s",
+                name, attempt, attempts, retry_seconds,
+            )
+            sleep(max(0.0, retry_seconds))
+            with _MODEL_LOCK:
+                _MODEL_FAILURES.discard(name)
+    logger.error("OAR text model %s could not be loaded after %d attempts; text similarity is OFF", name, attempts)
+    return False
 
 
 class BgeEmbeddingProvider:

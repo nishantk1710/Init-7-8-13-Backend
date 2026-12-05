@@ -21,6 +21,7 @@ from app.initiatives.i7.reporting.quarter_management import build_quarter_manage
 from app.initiatives.i7.reporting.source_activity import build_source_activity
 from app.initiatives.i7.stockout_risk.counts import StockoutRiskCounts
 from app.models.i7_features import MaterialFeature
+from app.models.i7_reverse import ReverseConversionRequest, ReverseRecommendation, ReverseRun
 from app.models.i7_forecast import ForecastBacktestPath, ForecastRun
 from app.models.i7_kpi_snapshot import KpiSnapshot, KpiSnapshotLog
 from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, SapAdoptionResult
@@ -29,10 +30,13 @@ from app.models.i7_stockout_risk import StockoutRiskInput
 from app.schemas.i7.reports import AvailabilityStatus, QuarterManagement
 
 TABLES = (
+    ReverseRun, ReverseRecommendation, ReverseConversionRequest,  # the Stock item to OAR working capital figures
+   
     Recommendation, ApprovalLedgerEntry, SapAdoptionResult, StagedConsumption, StagedMaterial, StagedMaterialPlant, StagedStock, StagingRun,
     StockoutRiskInput, MaterialFeature, ForecastRun, ForecastBacktestPath, KpiSnapshot, KpiSnapshotLog,
 )
-OCT, NOV, DEC = date(2026, 10, 1), date(2026, 11, 1), date(2026, 12, 1)
+# Q4 2026 on the pipeline cycle (reporting/period.py): September to November.
+SEP, OCT, NOV = date(2026, 9, 1), date(2026, 10, 1), date(2026, 11, 1)
 
 
 def make_db(tables=TABLES):
@@ -86,36 +90,36 @@ def card(management, key):
     return next(c for c in management.kpis if c.key == key)
 
 
-def capture_all(db, monkeypatch=None, *, oct_today=date(2026, 11, 3), nov_today=date(2026, 12, 3), dec_today=date(2027, 1, 4)):
-    snapshots.capture_month(db, OCT, today=oct_today)
+def capture_all(db, monkeypatch=None, *, sep_today=date(2026, 10, 3), oct_today=date(2026, 11, 3), nov_today=date(2026, 12, 4)):
+    snapshots.capture_month(db, SEP, today=sep_today)
+    if oct_today:
+        snapshots.capture_month(db, OCT, today=oct_today)
     if nov_today:
         snapshots.capture_month(db, NOV, today=nov_today)
-    if dec_today:
-        snapshots.capture_month(db, DEC, today=dec_today)
 
 
 # --- nothing captured ------------------------------------------------------------------------
 
 
 def test_with_no_snapshots_every_month_is_missing_not_zero_and_there_is_no_quarter_end(db):
-    db.add(rec("A", at(2026, 10)))
+    db.add(rec("A", at(2026, 9)))
     db.commit()
-    management = build(db, date(2027, 1, 15))
+    management = build(db, date(2026, 12, 15))
     assert [p.state for p in management.trends.months] == ["MISSING", "MISSING", "MISSING"]
     for point in management.trends.months:
         assert point.excess_count is None and point.net_rop_value_impact is None and point.stockout_at_risk is None
         assert "cannot be rebuilt" in point.note
     end = management.trends.quarter_end
     assert end.status is AvailabilityStatus.NOT_AVAILABLE
-    assert "No snapshot was captured for Dec 2026" in end.reason
+    assert "No snapshot was captured for Nov 2026" in end.reason
     assert end.latest_available_month is None
-    assert any("No saved snapshot for Oct 2026, Nov 2026, Dec 2026" in n for n in management.trends.notes)
+    assert any("No saved snapshot for Sep 2026, Oct 2026, Nov 2026" in n for n in management.trends.notes)
 
 
 def test_without_a_quarter_end_snapshot_the_cards_say_they_are_a_current_calculation(db):
-    db.add(rec("A", at(2026, 10)))
+    db.add(rec("A", at(2026, 9)))
     db.commit()
-    management = build(db, date(2027, 1, 15))
+    management = build(db, date(2026, 12, 15))
     assert management.position_basis == "current_calculation"
     for key in ("excess_inventory_opportunity", "working_capital_impact"):
         assert card(management, key).basis == "current_calculation"
@@ -125,7 +129,7 @@ def test_without_a_quarter_end_snapshot_the_cards_say_they_are_a_current_calcula
 
 def test_report_generation_does_not_fail_when_the_snapshot_tables_do_not_exist_yet():
     with make_db(tuple(t for t in TABLES if t not in (KpiSnapshot, KpiSnapshotLog))) as session:
-        management = build(session, date(2027, 1, 15))
+        management = build(session, date(2026, 12, 15))
         assert management.trends.quarter_end.status is AvailabilityStatus.NOT_AVAILABLE
         assert "migration has not been applied" in management.trends.quarter_end.reason
         assert management.kpis  # the rest of the report is intact
@@ -135,29 +139,29 @@ def test_report_generation_does_not_fail_when_the_snapshot_tables_do_not_exist_y
 
 
 def test_each_month_shows_what_was_measured_then(db, monkeypatch):
-    usage(monkeypatch, date(2026, 11, 2), at_risk=5, evaluated=50)
-    db.add(rec("A", at(2026, 10, 5)))
+    usage(monkeypatch, date(2026, 10, 2), at_risk=5, evaluated=50)
+    db.add(rec("A", at(2026, 9, 5)))
     db.commit()
+    snapshots.capture_month(db, SEP, today=date(2026, 10, 3))
+    db.add(rec("B", at(2026, 10, 8)))
+    db.commit()
+    usage(monkeypatch, date(2026, 11, 2), at_risk=9, evaluated=60)
     snapshots.capture_month(db, OCT, today=date(2026, 11, 3))
-    db.add(rec("B", at(2026, 11, 8)))
-    db.commit()
-    usage(monkeypatch, date(2026, 12, 2), at_risk=9, evaluated=60)
-    snapshots.capture_month(db, NOV, today=date(2026, 12, 3))
-    october, november, december = build(db, date(2027, 1, 15)).trends.months
-    assert (october.population, october.stockout_at_risk, october.state) == (1, 5, "FINAL")
-    assert (november.population, november.stockout_at_risk) == (2, 9)
-    assert december.state == "MISSING" and december.stockout_at_risk is None
+    september, october, november = build(db, date(2026, 12, 15)).trends.months
+    assert (september.population, september.stockout_at_risk, september.state) == (1, 5, "FINAL")
+    assert (october.population, october.stockout_at_risk) == (2, 9)
+    assert november.state == "MISSING" and november.stockout_at_risk is None
 
 
 def test_the_months_are_never_summed_into_a_quarter_figure(db, monkeypatch):
-    db.add(rec("A", at(2026, 10)))
+    db.add(rec("A", at(2026, 9)))
     db.commit()
     # Each month is measured with the usage as it was built around that month's end.
-    for month, built, taken in ((OCT, date(2026, 10, 30), date(2026, 11, 3)), (NOV, date(2026, 11, 29), date(2026, 12, 3)),
-                                (DEC, date(2026, 12, 30), date(2027, 1, 4))):
+    for month, built, taken in ((SEP, date(2026, 9, 30), date(2026, 10, 3)), (OCT, date(2026, 10, 29), date(2026, 11, 3)),
+                                (NOV, date(2026, 11, 30), date(2026, 12, 4))):
         usage(monkeypatch, built, at_risk=7, evaluated=40)
         snapshots.capture_month(db, month, today=taken)
-    management = build(db, date(2027, 1, 15))
+    management = build(db, date(2026, 12, 15))
     assert [p.stockout_at_risk for p in management.trends.months] == [7, 7, 7]
     # The quarter-end figure is one month's position, not 21.
     assert card(management, "critical_stockout_risk").value == 7
@@ -165,53 +169,53 @@ def test_the_months_are_never_summed_into_a_quarter_figure(db, monkeypatch):
 
 def test_a_stale_stockout_reading_is_not_a_trend_point_but_excess_still_is(db, monkeypatch):
     usage(monkeypatch, date(2026, 5, 31), at_risk=891, evaluated=9916)
-    db.add(rec("A", at(2026, 10)))
+    db.add(rec("A", at(2026, 9)))
     db.commit()
-    snapshots.capture_month(db, OCT, today=date(2026, 11, 3))
-    october = build(db, date(2027, 1, 15)).trends.months[0]
-    assert october.stockout_valid is False
-    assert october.stockout_at_risk is None and october.stockout_evaluated is None
-    assert "31 May 2026" in october.note
-    assert october.excess_count == 1  # not dependent on the usage build
-    assert october.excess_opportunity == Decimal("400")
+    snapshots.capture_month(db, SEP, today=date(2026, 10, 3))
+    september = build(db, date(2026, 12, 15)).trends.months[0]
+    assert september.stockout_valid is False
+    assert september.stockout_at_risk is None and september.stockout_evaluated is None
+    assert "31 May 2026" in september.note
+    assert september.excess_count == 1  # not dependent on the usage build
+    assert september.excess_opportunity == Decimal("400")
 
 
 def test_an_open_month_is_a_rolling_reading_and_says_so(db):
-    db.add(rec("A", at(2026, 10)))
+    db.add(rec("A", at(2026, 9)))
     db.commit()
-    snapshots.capture_month(db, OCT, today=date(2026, 10, 21))
-    october = build(db, date(2026, 10, 21)).trends.months[0]
-    assert (october.state, october.month_end_valid) == ("OPEN", False)
-    assert "rolling reading" in october.note
+    snapshots.capture_month(db, SEP, today=date(2026, 9, 21))
+    september = build(db, date(2026, 9, 21)).trends.months[0]
+    assert (september.state, september.month_end_valid) == ("OPEN", False)
+    assert "rolling reading" in september.note
 
 
 def test_the_working_capital_change_is_between_months_with_the_same_calculation_only(db):
     db.add_all([
-        rec("A", at(2026, 10), cur_rop=2, rec_rop=12),  # 10 x (2 - 12) = -100
+        rec("A", at(2026, 9), cur_rop=2, rec_rop=12),  # 10 x (2 - 12) = -100
         # Working capital counts only what SAP has adopted.
-        SapAdoptionResult(recommendation_id="REC-A-1300-1", status="ADOPTED", evaluated_at=at(2026, 11)),
-        SapAdoptionResult(recommendation_id="REC-A-1300-2", status="ADOPTED", evaluated_at=at(2026, 12)),
+        SapAdoptionResult(recommendation_id="REC-A-1300-1", status="ADOPTED", evaluated_at=at(2026, 10)),
+        SapAdoptionResult(recommendation_id="REC-A-1300-2", status="ADOPTED", evaluated_at=at(2026, 11)),
         StagedMaterialPlant(sap_material_number="A", sap_plant_code="1300", unit_price=Decimal("10"), currency="ZAR",
                             staging_run_id=1, source_table="n_mbew"),  # the price's currency: only ZAR / NAD counts
     ])
     db.commit()
-    snapshots.capture_month(db, OCT, today=date(2026, 11, 3))
-    db.add(rec("A", at(2026, 11, 5), run=2, cur_rop=2, rec_rop=32))  # 10 x (2 - 32) = -300
+    snapshots.capture_month(db, SEP, today=date(2026, 10, 3))
+    db.add(rec("A", at(2026, 10, 5), run=2, cur_rop=2, rec_rop=32))  # 10 x (2 - 32) = -300
     db.commit()
-    snapshots.capture_month(db, NOV, today=date(2026, 12, 3))
-    october, november, _ = build(db, date(2027, 1, 15)).trends.months
-    assert october.net_rop_value_impact == Decimal("-100") and october.net_rop_change_from_previous is None
-    assert november.net_rop_value_impact == Decimal("-300")
-    assert november.net_rop_change_from_previous == Decimal("-200")  # more cash tied up than last month
+    snapshots.capture_month(db, OCT, today=date(2026, 11, 3))
+    september, october, _ = build(db, date(2026, 12, 15)).trends.months
+    assert september.net_rop_value_impact == Decimal("-100") and september.net_rop_change_from_previous is None
+    assert october.net_rop_value_impact == Decimal("-300")
+    assert october.net_rop_change_from_previous == Decimal("-200")  # more cash tied up than last month
 
-    row = db.execute(select(KpiSnapshot).where(KpiSnapshot.month == NOV)).scalar_one()
+    row = db.execute(select(KpiSnapshot).where(KpiSnapshot.month == OCT)).scalar_one()
     row.calc_version = "0"  # made with a different calculation: not comparable
     db.commit()
-    assert build(db, date(2027, 1, 15)).trends.months[1].net_rop_change_from_previous is None
+    assert build(db, date(2026, 12, 15)).trends.months[1].net_rop_change_from_previous is None
 
 
 def test_the_trend_never_calls_an_estimate_a_realised_saving(db):
-    notes = build(db, date(2027, 1, 15)).trends.notes
+    notes = build(db, date(2026, 12, 15)).trends.notes
     assert any("Realised savings are not measured" in n for n in notes)
 
 
@@ -221,9 +225,9 @@ def test_the_trend_never_calls_an_estimate_a_realised_saving(db):
 def test_a_snapshot_saved_before_the_working_capital_split_gets_the_split_worked_out_now(db, monkeypatch):
     import json
 
-    usage(monkeypatch, date(2026, 12, 30), at_risk=7, evaluated=40)
+    usage(monkeypatch, date(2026, 11, 30), at_risk=7, evaluated=40)
     db.add_all([
-        rec("A", at(2026, 10), cur_rop=2, rec_rop=12),
+        rec("A", at(2026, 9), cur_rop=2, rec_rop=12),
         StagedMaterialPlant(sap_material_number="A", sap_plant_code="1300", unit_price=Decimal("10"), currency="ZAR",
                             staging_run_id=1, source_table="n_mbew"),
     ])
@@ -236,7 +240,7 @@ def test_a_snapshot_saved_before_the_working_capital_split_gets_the_split_worked
                 entry["figures"].pop(name, None)
         row.payload_json = json.dumps(payload)
     db.commit()
-    management = build(db, date(2027, 1, 15))
+    management = build(db, date(2026, 12, 15))
     assert management.position_basis == "snapshot"
     potential = card(management, "working_capital_potential")
     assert potential.status is AvailabilityStatus.NOT_AVAILABLE  # A is a stock item, so no OAR material is in it; worked out now all the same
@@ -247,57 +251,57 @@ def test_a_snapshot_saved_before_the_working_capital_split_gets_the_split_worked
 
 
 def test_the_last_months_valid_snapshot_is_the_quarter_end_and_the_cards_and_charts_read_it(db, monkeypatch):
-    usage(monkeypatch, date(2026, 12, 30), at_risk=7, evaluated=40)
-    db.add(rec("A", at(2026, 10), cur_max=100, rec_max=60))
+    usage(monkeypatch, date(2026, 11, 30), at_risk=7, evaluated=40)
+    db.add(rec("A", at(2026, 9), cur_max=100, rec_max=60))
     db.commit()
     capture_all(db)
-    db.add(rec("A", at(2027, 1, 10), run=2, cur_max=10, rec_max=60))  # a later change must not move the quarter-end
+    db.add(rec("A", at(2026, 12, 10), run=2, cur_max=10, rec_max=60))  # a later change must not move the quarter-end
     db.commit()
-    management = build(db, date(2027, 1, 15))
+    management = build(db, date(2026, 12, 15))
     end = management.trends.quarter_end
-    assert end.status is AvailabilityStatus.AVAILABLE and end.label == "Dec 2026"
-    assert (end.snapshot_state, end.measured_on) == ("FINAL", date(2027, 1, 4))
+    assert end.status is AvailabilityStatus.AVAILABLE and end.label == "Nov 2026"
+    assert (end.snapshot_state, end.measured_on) == ("FINAL", date(2026, 12, 4))
     assert management.position_basis == "snapshot"
     assert management.position.excess_count == 1 and management.plant_positions[0].figures.excess_count == 1
     stockout = card(management, "critical_stockout_risk")
     assert (stockout.value, stockout.basis) == (7, "snapshot")
     excess = card(management, "excess_inventory_opportunity")
-    assert (excess.basis, excess.period_label, excess.measured_on) == ("snapshot", "Dec 2026 month-end", date(2027, 1, 4))
+    assert (excess.basis, excess.period_label, excess.measured_on) == ("snapshot", "Nov 2026 month-end", date(2026, 12, 4))
     assert management.data_coverage.basis == "snapshot"
-    assert any("saved Dec 2026 month-end snapshot" in w for w in management.data_coverage.warnings)
+    assert any("saved Nov 2026 month-end snapshot" in w for w in management.data_coverage.warnings)
     assert {lvl.key: (lvl.aggregation, lvl.records) for lvl in end.stock_levels} == {
         "safety_stock": ("mean", 0), "reorder_point": ("mean", 1), "max_stock": ("mean", 1),
     }
 
 
 def test_an_earlier_months_snapshot_is_never_relabelled_as_the_quarter_end(db, monkeypatch):
-    usage(monkeypatch, date(2026, 11, 30), at_risk=7, evaluated=40)
-    db.add(rec("A", at(2026, 10)))
+    usage(monkeypatch, date(2026, 10, 30), at_risk=7, evaluated=40)
+    db.add(rec("A", at(2026, 9)))
     db.commit()
-    capture_all(db, dec_today=None)  # October and November captured, December not
-    management = build(db, date(2027, 1, 15))
+    capture_all(db, nov_today=None)  # September and October captured, November not
+    management = build(db, date(2026, 12, 15))
     end = management.trends.quarter_end
     assert end.status is AvailabilityStatus.NOT_AVAILABLE
-    assert "No snapshot was captured for Dec 2026" in end.reason
-    assert (end.latest_available_label, end.latest_available_measured_on) == ("Nov 2026", date(2026, 12, 3))
+    assert "No snapshot was captured for Nov 2026" in end.reason
+    assert (end.latest_available_label, end.latest_available_measured_on) == ("Oct 2026", date(2026, 11, 3))
     assert management.position_basis == "current_calculation"
     assert card(management, "critical_stockout_risk").basis == "current_calculation"
 
 
 def test_a_final_month_snapshot_measured_long_after_the_month_is_not_a_quarter_end(db):
-    db.add(rec("A", at(2026, 10)))
+    db.add(rec("A", at(2026, 9)))
     db.commit()
-    snapshots.capture_month(db, DEC, today=date(2027, 3, 1))
-    end = build(db, date(2027, 3, 2)).trends.quarter_end
+    snapshots.capture_month(db, NOV, today=date(2027, 2, 1))
+    end = build(db, date(2027, 2, 2)).trends.quarter_end
     assert end.status is AvailabilityStatus.NOT_AVAILABLE
     assert "days after the month ended" in end.reason and "too late" in end.reason
 
 
 def test_a_quarter_still_running_has_no_quarter_end_position(db):
-    db.add(rec("A", at(2026, 10)))
+    db.add(rec("A", at(2026, 9)))
     db.commit()
-    snapshots.capture_month(db, OCT, today=date(2026, 10, 21))
-    management = build(db, date(2026, 10, 21))
+    snapshots.capture_month(db, SEP, today=date(2026, 9, 21))
+    management = build(db, date(2026, 9, 21))
     assert management.trends.quarter_end.status is AvailabilityStatus.NOT_AVAILABLE
     assert management.trends.months[0].state == "OPEN"
     assert management.position_basis == "current_calculation"
@@ -305,19 +309,19 @@ def test_a_quarter_still_running_has_no_quarter_end_position(db):
 
 def test_a_stale_stockout_in_the_quarter_end_snapshot_leaves_that_card_unavailable_but_not_the_others(db, monkeypatch):
     usage(monkeypatch, date(2026, 5, 31), at_risk=891, evaluated=9916)
-    db.add(rec("A", at(2026, 10)))
+    db.add(rec("A", at(2026, 9)))
     db.commit()
     capture_all(db)
-    management = build(db, date(2027, 1, 15))
+    management = build(db, date(2026, 12, 15))
     assert management.trends.quarter_end.status is AvailabilityStatus.AVAILABLE
     assert card(management, "critical_stockout_risk").status is AvailabilityStatus.NOT_AVAILABLE  # never shown as 0 risk
     assert card(management, "excess_inventory_opportunity").status is AvailabilityStatus.AVAILABLE
 
 
 def test_the_management_view_with_trends_survives_a_round_trip_through_json(db, monkeypatch):
-    usage(monkeypatch, date(2026, 12, 30))
-    db.add(rec("A", at(2026, 10)))
+    usage(monkeypatch, date(2026, 11, 30))
+    db.add(rec("A", at(2026, 9)))
     db.commit()
     capture_all(db)
-    management = build(db, date(2027, 1, 15))
+    management = build(db, date(2026, 12, 15))
     assert QuarterManagement.model_validate_json(management.model_dump_json()) == management

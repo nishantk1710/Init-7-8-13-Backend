@@ -300,4 +300,4 @@ class TestSnapshotVerdictGatesTheSweep:
         result = pipeline_module.run_pipeline_for_current_source()
 
         assert result.status == STATUS_SUCCEEDED
-        assert captured["trigger_reason"] == "source data changed"
+        assert captured["trigger_reason"] == "manual"

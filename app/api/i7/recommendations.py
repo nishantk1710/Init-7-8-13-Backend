@@ -164,9 +164,10 @@ def _actionable():
     * **OAR** -- only when it is eligible for the Min-Max conversion (and a value was calculated):
       the conversion is the one change an OAR recommendation proposes, so a not-eligible or
       undecided one has nothing to adopt.
-    * **Stock item** (anything not OAR) -- only when at least one of reorder point, safety stock
-      and maximum stock is recommended and differs from SAP's current value. A recommended value
-      against a current one SAP leaves blank is a change. Three equal values are not.
+    * **Stock item** (anything not OAR) -- only when the reorder point or the maximum stock is
+      recommended and differs from SAP's current value. A recommended value against a current one
+      SAP leaves blank is a change. Safety stock is not recommended, so a change to it alone does
+      not make a recommendation actionable, and it never enters SAP adoption tracking.
 
     One definition for the Recommendations list (``actionable=true``) and for every SAP adoption
     count, so the two always count the same material-plants.
@@ -177,7 +178,6 @@ def _actionable():
 
     has_value = or_(
         Recommendation.recommended_rop.is_not(None),
-        Recommendation.recommended_safety_stock.is_not(None),
         Recommendation.recommended_max_stock.is_not(None),
     )
     not_oar = or_(~Recommendation.is_oar, Recommendation.is_oar.is_(None))
@@ -187,7 +187,6 @@ def _actionable():
             not_oar,
             or_(
                 changes(Recommendation.recommended_rop, Recommendation.current_rop),
-                changes(Recommendation.recommended_safety_stock, Recommendation.current_safety_stock),
                 changes(Recommendation.recommended_max_stock, Recommendation.current_max_stock),
             ),
         ),
@@ -547,6 +546,23 @@ def _latest_only(statement: Select) -> Select:
     return statement.where(Recommendation.id.in_(latest_ids))
 
 
+def _latest_in_window(statement: Select, generated_from: datetime | None, generated_to: datetime | None) -> Select:
+    """Restrict to the newest ``Recommendation`` row per material-plant generated INSIDE the ``generated_at`` window --
+    the quarterly report's rule (``reporting.kpi_definitions.newest_in_period_ids``). Unlike :func:`_latest_only`, a
+    row generated after the window does not push a material-plant out of it, so a closed quarter's tables stay put."""
+    window = []
+    if generated_from is not None:
+        window.append(Recommendation.generated_at >= generated_from)
+    if generated_to is not None:
+        window.append(Recommendation.generated_at < generated_to)
+    latest_ids = (
+        select(func.max(Recommendation.id))
+        .where(*window)
+        .group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
+    )
+    return statement.where(Recommendation.id.in_(latest_ids))
+
+
 def _portfolio_currency(session: Session) -> str | None:
     """The one currency every priced material is in, or ``None``.
 
@@ -666,6 +682,14 @@ def list_recommendations(
             "for the largest amount first."
         ),
     ] = None,
+    latest_in_period: Annotated[
+        bool,
+        Query(
+            description="true: the newest recommendation of each material-plant generated WITHIN generated_from / "
+            "generated_to (the quarterly report's rule), instead of the newest overall -- a row generated after the "
+            "period does not remove a material-plant from it."
+        ),
+    ] = False,
 ) -> RecommendationListResponse:
     if sort not in SORT_FIELDS:
         raise bad_request(
@@ -678,7 +702,7 @@ def list_recommendations(
     # long text columns (rationale, factors, trace); counting and sorting thousands of those
     # wide rows to return one page of 50 is what made this endpoint take minutes. Only the
     # page's own rows are loaded in full, below.
-    base = _latest_only(
+    filtered = (
         _apply_filters(
             select(Recommendation.id),
             status=status,
@@ -702,6 +726,11 @@ def list_recommendations(
             adopted_in_sap=adopted_in_sap,
             value_change=value_change,
         ).where(_not_smooth())
+    )
+    base = (
+        _latest_in_window(filtered, generated_from, generated_to)
+        if latest_in_period
+        else _latest_only(filtered)
     )
 
     total = session.execute(

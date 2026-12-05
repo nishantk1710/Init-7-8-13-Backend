@@ -1,7 +1,8 @@
 """After the final approval: the Inventory Controller is told to change SAP, then reminded, then told the outcome.
 
 The real approval routes make the final approval; ``run_adoption_notices`` is then called with the clock moved forward
-and SAP's change history replaced by a fake, so no test sleeps and none reads real SAP data.
+and SAP's current MARC values replaced by a fake (with the nightly MARC refresh completions the test adds), so no test
+sleeps and none reads real SAP data.
 """
 
 from __future__ import annotations
@@ -13,12 +14,12 @@ import pytest
 from sqlalchemy import select
 
 from app.core.config import Settings
-from app.initiatives.i7.adapters.change_documents import ChangeDocumentRow
+from app.initiatives.i7.adapters.planning_values import PlanningValuesReader
 from app.initiatives.i7.adoption_notices import deadline_of, reminder_days, run_adoption_notices, values_text
 from app.initiatives.i7.policy import PolicyDocument
-from app.initiatives.i7.recommendations import sap_change_documents
 from app.initiatives.i7.recommendations.types import APPROVAL_CHAIN, OAR_APPROVAL_CHAIN, ApprovalRole
 from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation
+from app.models.ingestion import ODataRefreshCompletion
 from app.models.notification import NotificationRow
 from tests.notifications.test_i07_approvals import act, configure, notes, person, recommendation, submit
 
@@ -27,19 +28,30 @@ SETTINGS = Settings(_env_file=None)
 KINDS = ("APPROVAL_SAP_UPDATE_REQUIRED", "APPROVAL_SAP_UPDATE_REMINDER", "APPROVAL_SAP_UPDATE_FINAL_REMINDER", "APPROVAL_SAP_UPDATE_RESULT")
 
 
+class FakeSap:
+    """SAP's current MARC values for the test material: SAP still holds the reorder point it had (25)."""
+
+    def __init__(self) -> None:
+        self.values = {"mrp_type": "VB", "minbe": "25", "mabst": None}
+
+
 @pytest.fixture
 def sap(monkeypatch):
-    """SAP's change history for the test material, as a list the test edits."""
-    rows: list[ChangeDocumentRow] = []
-    reach: dict = {"through": None}
-
-    def fake(session, padded_material, tracked_fields, window_start=None, window_end=None):
-        return [r for r in rows if (window_start is None or r.date >= window_start) and (window_end is None or r.date <= window_end)]
-
-    monkeypatch.setattr(sap_change_documents, "material_marc_changes", fake)
-    monkeypatch.setattr(sap_change_documents, "material_history_through", lambda session: reach["through"])
-    fake.rows, fake.reach = rows, reach
+    fake = FakeSap()
+    monkeypatch.setattr(PlanningValuesReader, "current", lambda self, material, plant: dict(fake.values))
     return fake
+
+
+def refreshed(db, when: datetime) -> None:
+    """The nightly MARC refresh completed at ``when``."""
+    db.add(ODataRefreshCompletion(entity_set="MaterialPlantSet", scope="whole", rows=1, completed_at=when))
+    db.commit()
+
+
+def after_the_window(handed_off: datetime) -> datetime:
+    """Just after midnight on the day after the window's last day: the first refresh that is after the window."""
+    first = (handed_off + timedelta(days=WINDOW + 1)).date()
+    return datetime(first.year, first.month, first.day, 0, 5, tzinfo=timezone.utc)
 
 
 def set_values(db, rec_id, *, rop="40", current_rop="25", safety="10", current_safety="5"):
@@ -233,15 +245,7 @@ def test_running_a_day_again_or_a_day_late_adds_nothing_and_sends_one_catch_up(d
 def test_reminders_stop_the_day_sap_matches_and_the_inventory_controller_is_told_once(db, api, sap):
     _, handed_off = final_approval(db, api)
     run(db, handed_off, 3)
-    changed_on = (handed_off + timedelta(days=4)).date().isoformat()
-    sap.rows += [
-        ChangeDocumentRow(
-            change_doc_object="MATERIAL", object_value="000000000000000" + "5000092261"[-3:], document_number=f"D{field}",
-            date=changed_on, time="103200", table_name="MARC", table_key="50000922611300", field_name=field,
-            change_indicator="U", new_value=value, old_value="0",
-        )
-        for field, value in (("EISBE", "10"), ("MINBE", "40"))
-    ]
+    sap.values["minbe"] = "40.000"  # the approved reorder point, as SAP stores it
 
     day5 = run(db, handed_off, 5)
 
@@ -256,9 +260,8 @@ def test_reminders_stop_the_day_sap_matches_and_the_inventory_controller_is_told
 # --- when the window closes -----------------------------------------------------------
 
 
-def test_an_incomplete_sap_history_never_becomes_not_adopted_and_sends_no_outcome(db, api, sap):
-    _, handed_off = final_approval(db, api)
-    sap.reach["through"] = None  # SAP's change history does not reach the window
+def test_no_marc_refresh_after_the_window_never_becomes_not_adopted_and_sends_no_outcome(db, api, sap):
+    _, handed_off = final_approval(db, api)  # no refresh completion is on record
 
     closed = run(db, handed_off, WINDOW + 1)
 
@@ -266,9 +269,9 @@ def test_an_incomplete_sap_history_never_becomes_not_adopted_and_sends_no_outcom
     assert notes(db, "APPROVAL_SAP_UPDATE_RESULT") == []
 
 
-def test_a_complete_history_with_no_matching_change_after_the_window_is_not_adopted(db, api, sap):
+def test_a_refresh_after_the_window_with_sap_unchanged_is_not_adopted(db, api, sap):
     _, handed_off = final_approval(db, api)
-    sap.reach["through"] = (handed_off + timedelta(days=WINDOW + 2)).date().isoformat()  # the history covers the whole window
+    refreshed(db, after_the_window(handed_off))
 
     closed = run(db, handed_off, WINDOW + 1)
 
@@ -280,7 +283,7 @@ def test_a_complete_history_with_no_matching_change_after_the_window_is_not_adop
 
 def test_old_handovers_from_before_this_existed_are_not_announced(db, api, sap):
     _, handed_off = final_approval(db, api)
-    sap.reach["through"] = (handed_off + timedelta(days=100)).date().isoformat()
+    refreshed(db, handed_off + timedelta(days=100))
 
     assert run(db, handed_off, WINDOW * 3).outcomes == 0
 

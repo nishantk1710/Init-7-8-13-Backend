@@ -388,6 +388,12 @@ class AdoptionFieldReport(NamedTuple):
     matched: bool | None
     """``None`` when SAP gave no evidence about this field at all."""
 
+    toward: bool | None = None
+    """Not the approved value, but moved from ``before`` in the recommended direction (partial adoption).
+    ``None`` when the check does not judge direction."""
+    direction: str | None = None
+    """``up`` / ``down``: which way the recommendation asked the field to move; ``None`` for no move asked."""
+
 
 class ExecutionStatus(StrEnum):
     PENDING = "PENDING"

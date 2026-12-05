@@ -23,6 +23,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.models.base import Base
 
 # Lifecycle. A run is RUNNING from creation until exactly one terminal state.
+STATUS_QUEUED = "queued"
+"""Only a manual run (``app.initiatives.i7.manual_run``): the request's row, written before the background thread takes
+the pipeline lock, so the caller gets its id at once. It becomes RUNNING when the pipeline takes it over."""
 STATUS_RUNNING = "running"
 STATUS_SUCCEEDED = "succeeded"
 STATUS_FAILED = "failed"
@@ -43,14 +46,14 @@ class PipelineRun(Base):
     status: Mapped[str] = mapped_column(String(32), index=True)
 
     trigger_reason: Mapped[str] = mapped_column(String(128))
-    """Why this ran: ``"manual"``, ``"source data changed"``, ``"retry of 41"``.
+    """Why this ran: ``"manual"``, ``"quarterly"``, ``"retry of 41"``.
     Free text on purpose -- it is read by a person asking what happened, and an
     enum would have to grow every time a new caller appears."""
 
     source_fingerprint: Mapped[str | None] = mapped_column(String(512), nullable=True)
-    """The raw-layer state this run read, as ``app.shared.source_state`` builds
-    it. The column Phase C's watcher compares against to decide whether anything
-    has changed since -- and the reason that comparison survives a restart."""
+    """The raw-layer state this run read (``app.initiatives.i7.watch.source_fingerprint``),
+    so every run says which data version it processed. Audit only: runs are
+    started on the quarterly schedule, not when this changes."""
 
     snapshot_complete: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("0")
@@ -99,6 +102,19 @@ class PipelineRun(Base):
     belt-and-braces: the lock is the authority on whether a run is alive, and
     this says how far it had got and when -- which the lock cannot, because a
     released lock leaves nothing behind."""
+
+    # --- Manual runs ("Generate new recommendations") ------------------------------------------------------------
+    # All nullable: a quarterly run, or a run started from a script, has none of them.
+    requested_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    """The Inventory Controller who pressed the button (the actor id), on every attempt of the request."""
+    request_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    """Why they asked for it -- required by the button."""
+    attempt: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    """1 for the request itself, 2.. for its automatic retries."""
+    retry_of_run_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    """On a retry: the run id of the request's FIRST attempt, so all attempts of one request are found by one id."""
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    """On a failed attempt: when its retry is due. Cleared when the retry starts, or never set when no retry follows."""
 
     def __repr__(self) -> str:
         return f"<PipelineRun {self.id} status={self.status} stage={self.failed_stage}>"

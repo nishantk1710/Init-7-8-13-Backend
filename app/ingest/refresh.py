@@ -338,6 +338,33 @@ def _refresh_one(entry: RefreshEntry, root: str, today: date, include_open: bool
     outcome.raw = loaded.raw or "loaded"
 
 
+def _record_completion(outcome: RefreshOutcome) -> None:
+    """Record that one set was read and merged successfully -- whether or not it changed any row. Best effort: a
+    failure to record is logged and never fails the refresh.
+
+    Written to ``odata_refresh_completion``, not ``ingestion_run``: the I08 register and the I13 snapshot rebuild when
+    ``ingestion_run`` gets a row, and a row every night would rebuild them every night. I07's SAP adoption check reads
+    this to know MARC was re-read after a tracking window closed.
+    """
+    from app.core.db import get_sessionmaker
+    from app.models.ingestion import ODataRefreshCompletion
+
+    try:
+        with get_sessionmaker()() as session:
+            session.add(
+                ODataRefreshCompletion(
+                    entity_set=outcome.name[:64],
+                    scope=(outcome.window or "")[:64],
+                    rows=outcome.rows or 0,
+                    detail=(outcome.raw or None) and str(outcome.raw)[:255],
+                    completed_at=datetime.now(timezone.utc),
+                )
+            )
+            session.commit()
+    except Exception:  # noqa: BLE001 -- the refresh itself succeeded; only its audit row is lost
+        logger.exception("%s: refresh succeeded but its completion could not be recorded", outcome.name)
+
+
 def run_odata_refresh_cycle(
     entries: list[RefreshEntry] | None = None,
     *,
@@ -386,6 +413,7 @@ def run_odata_refresh_cycle(
         summary["sets"].append(asdict(outcome))
         if outcome.ok:
             summary["pulled"] += 1
+            _record_completion(outcome)
             logger.info(
                 "%s: refresh merged (%s, %d row(s)%s, %.0fs) -- %s",
                 outcome.name, outcome.window, outcome.rows,

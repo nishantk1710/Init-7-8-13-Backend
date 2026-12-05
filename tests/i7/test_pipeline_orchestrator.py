@@ -490,26 +490,13 @@ class TestLineage:
         with session_factory() as session:
             assert session.get(PipelineRun, result.run_id).source_fingerprint == fingerprint
 
-    def test_last_successful_fingerprint_ignores_failed_runs(
-        self, session_factory, stages
-    ) -> None:
-        """Phase C compares against this. A failed run advancing it would mean a
-        refresh that broke the pipeline was never retried."""
-        stages(FakeStages())
-        run_pipeline(lock=FakeLock(), source_fingerprint="good")
-        stages(FakeStages(failing="features"))
-        run_pipeline(lock=FakeLock(), source_fingerprint="bad")
-
-        with session_factory() as session:
-            assert pipeline_module.last_successful_fingerprint(session) == "good"
-
     def test_the_trigger_reason_is_recorded(self, session_factory, stages) -> None:
         stages(FakeStages())
 
-        result = run_pipeline(lock=FakeLock(), trigger_reason="source data changed")
+        result = run_pipeline(lock=FakeLock(), trigger_reason="quarterly")
 
         with session_factory() as session:
             row = session.get(PipelineRun, result.run_id)
-            assert row.trigger_reason == "source data changed"
+            assert row.trigger_reason == "quarterly"
             assert row.started_at is not None
             assert row.finished_at is not None

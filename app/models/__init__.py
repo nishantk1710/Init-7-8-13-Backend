@@ -23,6 +23,7 @@ from app.models.i7_recommendation import (
     ApprovalLedgerEntry,
     Recommendation,
     RecommendationVersion,
+    SapAdoptionCheck,
     SapAdoptionResult,
     SapExecutionEvidence,
 )
@@ -63,7 +64,7 @@ from app.models.i13_watch_mart import WatchMetricMart
 from app.models.i13_zmm065_upload import Zmm065Upload, Zmm065UploadRow
 from app.models.i8_snapshot_store import I8SnapshotRun
 from app.models.ingest_watermark import IngestWatermark
-from app.models.ingestion import IngestionRun
+from app.models.ingestion import IngestionRun, ODataRefreshCompletion
 from app.models.material_classification import MaterialClassification, MaterialClassificationRun
 from app.models.notification import (
     NotificationConfigAudit,
@@ -122,6 +123,7 @@ __all__ = [
     "I13SummaryReport",
     "I8SnapshotRun",
     "IngestionRun",
+    "ODataRefreshCompletion",
     "IngestWatermark",
     "MaterialClassification",
     "MaterialClassificationRun",

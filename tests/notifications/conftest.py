@@ -13,7 +13,9 @@ from sqlalchemy.pool import StaticPool
 
 from app.models.app_user import AppUser
 from app.models.base import Base
-from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, RecommendationVersion
+from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, RecommendationVersion, SapAdoptionResult
+from app.models.i7_staging import StagedMaterialPlant
+from app.models.ingestion import ODataRefreshCompletion
 from app.models.notification import (
     NotificationConfigAudit,
     NotificationRecipient,
@@ -34,6 +36,10 @@ NOTIFICATION_TABLES = [
         Recommendation,
         ApprovalLedgerEntry,
         RecommendationVersion,
+        # The SAP adoption check the reminders follow reads these.
+        SapAdoptionResult,
+        StagedMaterialPlant,
+        ODataRefreshCompletion,
     )
 ]
 

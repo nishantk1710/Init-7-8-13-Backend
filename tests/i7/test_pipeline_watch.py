@@ -1,14 +1,10 @@
-"""Phase C: change detection, and the snapshot verdict reaching the sweep.
+"""The I07 source fingerprint, and ``run_now`` -- the quarterly timer's runner.
 
-In-memory SQLite. What these prove is the DECISION -- when a pipeline should
-start, when it must not, and what ``snapshot_complete`` is set to. What they do
-not prove is that a real refresh populates ``ingestion_run`` the way the
-fixtures do; that needs the VNet.
-
-The watcher loop itself is deliberately not tested here because it is
-deliberately not written: ``i7_pipeline_watch_enabled`` is false and no loop is
-started from ``app.main``. :func:`check_and_run` is the tick a future loop would
-call, and it is tested directly.
+In-memory SQLite. The fingerprint is recorded on every pipeline run (which data
+version it processed) and read by the quarterly timer to skip a run when no
+I07 source table has ever loaded. It no longer decides WHETHER to run: the
+"rebuild when SAP data changes" trigger has been removed, and the pipeline
+runs on its quarterly due dates (see ``test_pipeline_scheduler.py``).
 """
 
 from __future__ import annotations
@@ -22,14 +18,10 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.initiatives.i7 import pipeline as pipeline_module
 from app.initiatives.i7 import watch as watch_module
 from app.initiatives.i7.snapshot import I7_RAW_TABLES
-from app.initiatives.i7.watch import should_run, source_fingerprint
+from app.initiatives.i7.watch import source_fingerprint
 from app.models.base import Base
 from app.models.csv_extract import CsvExtractRequest
-from app.models.i7_pipeline import (
-    STATUS_FAILED,
-    STATUS_SUCCEEDED,
-    PipelineRun,
-)
+from app.models.i7_pipeline import STATUS_SUCCEEDED, PipelineRun
 from app.models.ingestion import IngestionRun
 
 BASE = datetime(2026, 10, 9, 1, 0, tzinfo=timezone.utc)
@@ -147,62 +139,6 @@ class TestSourceFingerprint:
         assert "odata_material_plant" in I7_RAW_TABLES
 
 
-# --- The decision ---------------------------------------------------------
-
-
-class TestShouldRun:
-    def test_an_unchanged_fingerprint_does_not_trigger(self, session) -> None:
-        """The duplicate-run guard: a tick every five minutes must not rerun a
-        multi-minute pipeline over data that has not moved."""
-        _load(session, "raw_marc")
-        _pipeline_run(session, source_fingerprint(session))
-
-        decision = should_run(session)
-
-        assert decision.run is False
-        assert "unchanged" in decision.reason
-
-    def test_a_changed_fingerprint_triggers(self, session) -> None:
-        _load(session, "raw_marc")
-        _pipeline_run(session, source_fingerprint(session))
-        _load(session, "raw_mseg", minutes=10)
-
-        assert should_run(session).run is True
-
-    def test_no_previous_run_triggers(self, session) -> None:
-        _load(session, "raw_marc")
-
-        decision = should_run(session)
-
-        assert decision.run is True
-        assert "no successful pipeline run" in decision.reason
-
-    def test_no_loads_at_all_does_not_trigger(self, session) -> None:
-        """Nothing to process is not an error, and must not start a run that
-        would stage an empty catalogue."""
-        decision = should_run(session)
-
-        assert decision.run is False
-        assert "no successful load" in decision.reason
-
-    def test_a_failed_pipeline_run_does_not_claim_the_fingerprint(
-        self, session
-    ) -> None:
-        """Otherwise a refresh that broke the pipeline would never be retried."""
-        _load(session, "raw_marc")
-        _pipeline_run(session, source_fingerprint(session), status=STATUS_FAILED)
-
-        assert should_run(session).run is True
-
-    def test_a_failed_ingestion_alone_does_not_trigger(self, session) -> None:
-        """A refresh that failed must not start a pipeline."""
-        _load(session, "raw_marc", status="failed")
-
-        decision = should_run(session)
-
-        assert decision.run is False
-
-
 # --- No self-triggering ---------------------------------------------------
 
 
@@ -233,62 +169,59 @@ def test_the_pipelines_own_writes_cannot_move_the_fingerprint(session) -> None:
     assert source_fingerprint(session) == before
 
 
-# --- check_and_run --------------------------------------------------------
+# --- run_now ---------------------------------------------------------------
 
 
-class TestCheckAndRun:
-    """The tick a future loop would call. Never raises, whatever happens."""
+class TestRunNow:
+    """The quarterly timer's runner: runs whether or not the data changed, and never raises."""
 
     @pytest.fixture
     def wired(self, session, monkeypatch):
         factory = sessionmaker(bind=session.get_bind())
-        monkeypatch.setattr(watch_module, "get_sessionmaker", lambda: factory, raising=False)
-        monkeypatch.setattr(
-            "app.core.db.get_sessionmaker", lambda: factory, raising=False
-        )
+        monkeypatch.setattr("app.core.db.get_sessionmaker", lambda: factory, raising=False)
         return factory
 
-    def test_an_unchanged_source_runs_nothing(self, session, wired, monkeypatch) -> None:
+    def test_it_runs_even_when_the_source_is_unchanged(self, session, wired, monkeypatch) -> None:
         _load(session, "raw_marc")
-        _pipeline_run(session, source_fingerprint(session))
+        _pipeline_run(session, source_fingerprint(session))  # this data was already processed
         called = []
-        monkeypatch.setattr(
-            pipeline_module,
-            "run_pipeline_for_current_source",
-            lambda: called.append(1),
-        )
 
-        outcome = watch_module.check_and_run()
+        class Result:
+            run_id, status = 9, STATUS_SUCCEEDED
 
-        assert called == []
-        assert "no run" in outcome
+            def stage_statuses_text(self):
+                return "staging=succeeded"
 
-    def test_a_busy_pipeline_is_reported_as_a_skip_not_a_failure(
-        self, session, wired, monkeypatch
-    ) -> None:
-        """Covers the window the check cannot see: a run started by hand, or by
-        another instance, between the check and the call."""
-        _load(session, "raw_marc")
+        def fake(reason):
+            called.append(reason)
+            return Result()
 
-        def busy():
+        monkeypatch.setattr(pipeline_module, "run_pipeline_for_current_source", fake)
+
+        outcome = watch_module.run_now("quarterly")
+
+        assert called == ["quarterly"]
+        assert outcome == "run 9: succeeded (staging=succeeded)"
+
+    def test_a_busy_pipeline_is_reported_as_a_skip_not_a_failure(self, session, wired, monkeypatch) -> None:
+        """A run started by hand, or by another instance, holds the lock."""
+
+        def busy(reason):
             raise pipeline_module.PipelineBusy("another run holds the lock")
 
         monkeypatch.setattr(pipeline_module, "run_pipeline_for_current_source", busy)
 
-        outcome = watch_module.check_and_run()
-
-        assert "skipped" in outcome
+        assert "skipped" in watch_module.run_now("quarterly")
 
     def test_a_raising_pipeline_does_not_escape(self, session, wired, monkeypatch) -> None:
         """A tick that raises would kill the loop that calls it."""
-        _load(session, "raw_marc")
 
-        def boom():
+        def boom(reason):
             raise RuntimeError("database went away")
 
         monkeypatch.setattr(pipeline_module, "run_pipeline_for_current_source", boom)
 
-        outcome = watch_module.check_and_run()
+        outcome = watch_module.run_now("quarterly")
 
         assert "raised" in outcome
         assert "database went away" in outcome
@@ -317,6 +250,6 @@ def test_no_watcher_loop_is_started_from_the_application() -> None:
     # Named symbols, not the substring "i7": app.main legitimately imports
     # app.schemas.i7.errors for the shared error envelope, and asserting on the
     # bare string would fail on that and teach nothing.
-    assert "check_and_run" not in source
+    assert "run_now" not in source
     assert "i7.watch" not in source
     assert "run_pipeline" not in source

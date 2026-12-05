@@ -13,6 +13,7 @@ from decimal import Decimal
 import pytest
 
 from app.models.i7_recommendation import Recommendation, SapAdoptionResult
+from app.models.i7_reverse import ReverseConversionRequest, ReverseRecommendation, ReverseRun
 from app.schemas.i7.recommendations import RecommendationDetail, RecommendationSummary, working_capital_impact
 
 
@@ -126,7 +127,7 @@ def test_the_rows_add_up_to_the_card_over_the_same_recommendations(monkeypatch):
     )
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     metadata = MetaData()
-    for model in (Recommendation, SapAdoptionResult, StagedMaterial, StagedMaterialPlant, StagedStock, StagingRun, StockoutRiskInput, MaterialFeature):
+    for model in (Recommendation, SapAdoptionResult, ReverseRun, ReverseRecommendation, ReverseConversionRequest, StagedMaterial, StagedMaterialPlant, StagedStock, StagingRun, StockoutRiskInput, MaterialFeature):
         model.__table__.to_metadata(metadata).indexes.clear()
     metadata.create_all(engine)
 

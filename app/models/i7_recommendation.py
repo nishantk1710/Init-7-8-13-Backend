@@ -339,6 +339,83 @@ class SapAdoptionResult(Base):
         DateTime(timezone=True), server_default=func.now()
     )
     adopted_on: Mapped[date | None] = mapped_column(Date, nullable=True)
-    """The day SAP made the matching change, from SAP's change history (CDHDR's change date, joined to CDPOS for the field).
-    Only for an ADOPTED result; ``None`` otherwise, and for an adoption recorded before this column existed. It is what places
-    a confirmed adoption in a month: ``evaluated_at`` is when the check last ran, not when SAP changed."""
+    """The day full adoption was first DETECTED: the first nightly check that found SAP's current MARC values equal to the
+    approved ones. There is no exact SAP change time (no change history is read). Only for an ADOPTED result; ``None``
+    otherwise, and for an adoption recorded before the current-value check existed. It is what places a confirmed
+    adoption in a month: ``evaluated_at`` is when the check last ran."""
+
+    # --- Tracking summary (the current-value check, app/initiatives/i7/adoption_tracking) ------------------------------
+    # All nullable: rows written before this check existed stay valid and are read as recommendation rows.
+    subject_type: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
+    """``STOCK_ITEM``, ``OAR_TO_STOCK`` or ``STOCK_TO_OAR``. ``None`` on a row written before the current-value check."""
+    request_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    """For ``STOCK_TO_OAR``: the ``i7_reverse_conversion_request`` id (``recommendation_id`` is then ``REV-<id>``)."""
+    sap_material_number: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    sap_plant_code: Mapped[str | None] = mapped_column(String(8), nullable=True)
+
+    window_start: Mapped[date | None] = mapped_column(Date, nullable=True)
+    """The handover day (final approval to ``SAP_EXECUTION_PENDING``): tracking starts here."""
+    window_end: Mapped[date | None] = mapped_column(Date, nullable=True)
+    """``window_start`` + the policy's monitoring window (7 days): the last day a change counts."""
+    first_partial_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    """The first check that found partial adoption."""
+    last_observed_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    """What the latest check saw. ``status`` keeps the BEST seen in the window, so a later reversal does not downgrade it."""
+    finalised_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    """The day the result became final; no further checks after it."""
+    outcome_note: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    """``ALREADY_SATISFIED`` (SAP held the approved values when the recommendation was made: no change was needed),
+    ``NO_MARC_ROW`` or ``AWAITING_REFRESH`` (the window is over, but no MARC refresh after it is on record yet)."""
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    marc_refresh_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    """The completion time of the MARC refresh the latest check read (``odata_refresh_completion``)."""
+
+    # The baseline -- SAP's values when the recommendation was generated -- captured once at the first check after the
+    # handover and never overwritten; and the approved targets, captured at the same time.
+    baseline_rop: Mapped[Decimal | None] = mapped_column(QUANTITY, nullable=True)
+    baseline_max_stock: Mapped[Decimal | None] = mapped_column(QUANTITY, nullable=True)
+    baseline_mrp_type: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    approved_rop: Mapped[Decimal | None] = mapped_column(QUANTITY, nullable=True)
+    approved_max_stock: Mapped[Decimal | None] = mapped_column(QUANTITY, nullable=True)
+    target_mrp_types: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    """The MRP types that count as the target, comma separated (``VB,VM`` or ``ND,PD``); ``None`` for a stock item."""
+
+
+class SapAdoptionCheck(Base):
+    """One nightly adoption observation -- append-only history, one row per tracked item per day.
+
+    The summary is ``SapAdoptionResult``; this keeps every day's reading, so a value that is changed and then reverted
+    stays visible even though the summary keeps the best status seen. Unique on (``tracking_key``, ``check_date``): a
+    second run on the same day writes nothing.
+    """
+
+    __tablename__ = "i7_sap_adoption_check"
+    __table_args__ = (UniqueConstraint("tracking_key", "check_date", name="uq_i7_sap_adoption_check_day"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tracking_key: Mapped[str] = mapped_column(String(64), index=True)
+    """The summary's ``recommendation_id``: a recommendation id, or ``REV-<request id>`` for Stock item to OAR."""
+    subject_type: Mapped[str] = mapped_column(String(16))
+    sap_material_number: Mapped[str] = mapped_column(String(40))
+    sap_plant_code: Mapped[str] = mapped_column(String(8))
+
+    check_date: Mapped[date] = mapped_column(Date)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    marc_refresh_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    """The MARC refresh the reading came from; ``None`` when no refresh completion was on record."""
+
+    current_rop: Mapped[Decimal | None] = mapped_column(QUANTITY, nullable=True)
+    current_max_stock: Mapped[Decimal | None] = mapped_column(QUANTITY, nullable=True)
+    current_mrp_type: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    marc_row_found: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("1"))
+
+    baseline_rop: Mapped[Decimal | None] = mapped_column(QUANTITY, nullable=True)
+    baseline_max_stock: Mapped[Decimal | None] = mapped_column(QUANTITY, nullable=True)
+    baseline_mrp_type: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    approved_rop: Mapped[Decimal | None] = mapped_column(QUANTITY, nullable=True)
+    approved_max_stock: Mapped[Decimal | None] = mapped_column(QUANTITY, nullable=True)
+    target_mrp_types: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+    observed_status: Mapped[str] = mapped_column(String(20))
+    """What this reading alone says: ADOPTED, PARTIALLY_ADOPTED, NOT_ADOPTED or UNKNOWN (no MARC row)."""
+    detail: Mapped[str | None] = mapped_column(String(500), nullable=True)

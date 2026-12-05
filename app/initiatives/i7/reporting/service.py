@@ -53,6 +53,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
+from app.initiatives.i7.reporting import kpi_definitions
 from app.initiatives.i7.reporting.baseline_comparison import compare_metric
 from app.initiatives.i7.reporting.period import resolve_period
 from app.initiatives.i7.reporting.quarter_management import build_quarter_management
@@ -167,9 +168,11 @@ def generate_quarterly_report(
         Forecast.generated_at >= period_start,
         Forecast.generated_at < exclusive_end,
     )
+    # The newest recommendation of each material-plant generated in the period: where a manual run regenerated a
+    # material-plant (never one in the approval chain, approved or in SAP adoption tracking), its new row is the one
+    # reported and the replaced row stays in the table as history -- counted once, never twice.
     recommendation_base = select(Recommendation).where(
-        Recommendation.generated_at >= period_start,
-        Recommendation.generated_at < exclusive_end,
+        Recommendation.id.in_(kpi_definitions.newest_in_period_ids(period_start, exclusive_end))
     )
     ledger_base = select(ApprovalLedgerEntry).where(
         ApprovalLedgerEntry.timestamp >= period_start,

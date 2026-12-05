@@ -243,6 +243,7 @@ def figures(session: Session, formulas: Formulas) -> Figures:
         "partially_adopted": Decimal(counts.partially_adopted),
         "not_adopted": Decimal(counts.not_adopted),
         "pending": Decimal(counts.pending),
+        "not_reviewed": Decimal(counts.not_reviewed),
         "tracked": Decimal(counts.tracked),
     }
     rate = expression.evaluate(formulas.parsed["adoption_rate"], adoption_values)

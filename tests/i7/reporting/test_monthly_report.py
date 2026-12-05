@@ -33,7 +33,7 @@ from app.schemas.i7.reports import PeriodStatus, QuarterlyReport
 from tests.i7.reporting.quarterly_fixtures import UTC, NoLock, make_factory, seed_q4_2026, stub_stockout
 
 NOV_1 = datetime(2026, 11, 1, 20, 5, tzinfo=UTC)  # the first nightly slot after October ends
-JAN_1 = datetime(2027, 1, 1, 20, 5, tzinfo=UTC)  # December and Q4 2026 both end
+DEC_1 = datetime(2026, 12, 1, 20, 5, tzinfo=UTC)  # November and Q4 2026 (1 Sep - 30 Nov, the pipeline cycle) both end
 
 
 @pytest.fixture(autouse=True)
@@ -68,7 +68,8 @@ def generate_month(factory, now=NOV_1, **kwargs):
         ("Dec 2026", date(2026, 12, 1), date(2026, 12, 31)),
         ("Feb 2027", date(2027, 2, 1), date(2027, 2, 28)),
         ("Feb 2028", date(2028, 2, 1), date(2028, 2, 29)),  # a leap year
-        ("Q4 2026", date(2026, 10, 1), date(2026, 12, 31)),  # a quarter still resolves as before
+        ("Q4 2026", date(2026, 9, 1), date(2026, 11, 30)),  # a quarter resolves on the pipeline cycle (1 Sep - 30 Nov)
+        ("Q1 2027", date(2026, 12, 1), date(2027, 2, 28)),  # the quarter of the 1 December run crosses the year
     ],
 )
 def test_a_period_label_resolves_to_its_first_and_last_day(label, start, end):
@@ -168,12 +169,12 @@ def test_a_mid_month_report_made_by_hand_is_replaced_by_the_final_one(factory):
     assert QuarterlyReport.from_report_json(row.report_json).management.period.status == PeriodStatus.COMPLETE
 
 
-def test_on_the_first_of_january_the_month_and_the_quarter_are_both_generated_side_by_side(factory):
-    month = generate_month(factory, JAN_1)
-    quarter = generate_due_quarterly_report(factory, JAN_1, lock=NoLock())
-    assert (month.quarter, month.action) == ("Dec 2026", GENERATED)
+def test_on_the_first_of_december_the_month_and_the_quarter_are_both_generated_side_by_side(factory):
+    month = generate_month(factory, DEC_1)
+    quarter = generate_due_quarterly_report(factory, DEC_1, lock=NoLock())
+    assert (month.quarter, month.action) == ("Nov 2026", GENERATED)
     assert (quarter.quarter, quarter.action) == ("Q4 2026", GENERATED)
-    assert sorted(r.quarter for r in rows(factory)) == ["Dec 2026", "Q4 2026"]
+    assert sorted(r.quarter for r in rows(factory)) == ["Nov 2026", "Q4 2026"]
 
 
 def test_a_month_and_a_quarter_do_not_wait_on_each_others_lock():

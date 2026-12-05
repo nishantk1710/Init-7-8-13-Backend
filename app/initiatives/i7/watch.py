@@ -1,67 +1,32 @@
-"""Has I07's source data changed since the last successful pipeline run?
+"""What I07's source data looks like, and starting a pipeline run.
 
-Two functions and a decision. :func:`source_fingerprint` reduces the raw layer's
-load history to one string; :func:`should_run` compares it to the fingerprint
-the last SUCCEEDED pipeline run recorded and answers whether to run again.
+The pipeline is started on a quarterly schedule (``pipeline_scheduler``), not when SAP data changes: the business works
+from one frozen set of recommendations per quarter. This module used to decide "has the data changed since the last
+good run?" and rerun the pipeline when it had; that trigger has been removed.
 
-MODELLED ON I08/I13, NOT COPIED FROM THEM
+What is left:
 
-``app.initiatives.i8.service.source_state`` does the same reduction over its own
-tables, and the shape is deliberately the same: one grouped query over
-``ingestion_run``, the run id in the fingerprint as well as the timestamp so a
-reload finishing within a clock tick still registers. Three things differ, and
-each is a consequence of what I07 does rather than a preference:
+* :func:`source_fingerprint` -- the I07 raw layer's load history reduced to one string. Every pipeline run records it
+  (``i7_pipeline_run.source_fingerprint``), so a run says which data version it processed, and the quarterly timer
+  reads it to skip a run when no I07 source table has ever loaded.
+* :func:`run_now` -- start a run against the current source, never raising (the quarterly timer's runner).
 
-* **No reference date.** I13's fingerprint includes the date because its
-  snapshot ages -- yesterday's aging buckets are wrong today. I07's pipeline
-  output does not age that way: a forecast computed from unchanged inputs is
-  still that forecast tomorrow. Including the date would rerun the whole
-  pipeline nightly for no new data, which is the opposite of the point.
-* **The comparison is persisted, not in-memory.** I08 compares against the
-  snapshot held in the process. I07 compares against
-  ``i7_pipeline_run.source_fingerprint``, so a restart cannot lose the fact
-  that a fingerprint was already processed -- and a run interrupted by a deploy
-  is retried rather than silently skipped.
-* **Only SUCCEEDED runs advance it.** A failed pipeline must not record its
-  fingerprint as done, or a refresh that broke the pipeline would never be
-  retried.
-
-WHY THIS CANNOT TRIGGER ITSELF
-
-The fingerprint reads ``ingestion_run``, which only the raw-layer loaders write
-(``app.ingest.csv_load``, ``app.ingest.load``, ``app.ingest.raw_merge``). The
-pipeline writes ``i7_staged_*``, ``i7_*_run`` and ``i7_pipeline_run`` -- none of
-which the fingerprint reads. The two sets are disjoint, so a pipeline run cannot
-move its own trigger. That is a property of the table split, not a guard that
-could be forgotten.
+The fingerprint reads ``ingestion_run``, which only the raw-layer loaders write; the pipeline writes ``i7_staged_*``,
+``i7_*_run`` and ``i7_pipeline_run``, none of which it reads. A pipeline run therefore cannot move it.
 """
 
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
-from app.initiatives.i7.pipeline import last_successful_fingerprint
 from app.initiatives.i7.snapshot import I7_RAW_TABLES
 from app.models.ingestion import IngestionRun
 
 logger = get_logger(__name__)
-
-
-@dataclass(frozen=True)
-class TriggerDecision:
-    """Whether to start a pipeline run, and why."""
-
-    run: bool
-    fingerprint: str
-    reason: str
-
-    def __bool__(self) -> bool:
-        return self.run
 
 
 def source_fingerprint(session: Session) -> str:
@@ -80,7 +45,7 @@ def source_fingerprint(session: Session) -> str:
     rather than truncating it. A digest is a fixed 71 characters however many
     tables are watched, needs no migration, and compares exactly as the
     readable string did. "No successful load of anything" is still ``""``,
-    which :func:`should_run` reads as "nothing to do".
+    which the quarterly timer reads as "nothing to run on".
     """
     rows = session.execute(
         select(
@@ -101,73 +66,18 @@ def source_fingerprint(session: Session) -> str:
     return "sha256:" + hashlib.sha256(entries.encode("utf-8")).hexdigest()
 
 
-def should_run(session: Session) -> TriggerDecision:
-    """Decide whether the source data has moved since the last good run.
+def run_now(trigger_reason: str) -> str:
+    """Run the pipeline against the current source WITHOUT asking whether it changed.
 
-    Never raises on missing history: a database with no pipeline runs and no
-    loads is a legitimate state, and the answer there is "nothing to do".
+    The quarterly timer's runner (``pipeline_scheduler``): a quarterly run is due on its date whether or not SAP data
+    moved, because the rolling windows the forecasts and recommendations read have moved on regardless. Never raises --
+    a failure inside the pipeline is already recorded on its own run row -- and reports a held lock as a skip.
     """
-    fingerprint = source_fingerprint(session)
-
-    if not fingerprint:
-        return TriggerDecision(
-            False, fingerprint, "no successful load of any I07 source table yet"
-        )
-
-    previous = last_successful_fingerprint(session)
-    if previous is None:
-        return TriggerDecision(
-            True, fingerprint, "no successful pipeline run has processed this data yet"
-        )
-
-    if previous == fingerprint:
-        return TriggerDecision(
-            False, fingerprint, "source data unchanged since the last successful run"
-        )
-
-    return TriggerDecision(True, fingerprint, "source data changed")
-
-
-#: What the pipeline run records as its trigger when nobody names a reason.
-DEFAULT_TRIGGER_REASON = "source data changed"
-
-
-def check_and_run(trigger_reason: str = DEFAULT_TRIGGER_REASON) -> str:
-    """One tick: look, and run the pipeline only if the source has moved.
-
-    Returns a one-line description of what happened, for the caller to log. Never
-    raises -- a tick that cannot reach the database must not kill the loop that
-    calls it, and a pipeline failure is already recorded on its own run row.
-
-    Concurrency is the orchestrator's existing lock, not a second mechanism
-    here: if a run is already in flight, ``run_pipeline`` raises
-    :class:`~app.initiatives.i7.pipeline.PipelineBusy` and this reports it as a
-    skip. That also covers the case this function cannot see -- a pipeline
-    started by hand or by another instance between the check and the call.
-    """
-    from app.core.db import get_sessionmaker
     from app.initiatives.i7.pipeline import PipelineBusy, run_pipeline_for_current_source
 
+    logger.info("I07 pipeline started unconditionally: %s", trigger_reason)
     try:
-        session_factory = get_sessionmaker()
-        with session_factory() as session:
-            decision = should_run(session)
-    except Exception as exc:  # noqa: BLE001 -- a failed check must not kill the loop
-        logger.exception("I07 trigger check failed")
-        return f"check failed: {type(exc).__name__}: {exc}"
-
-    if not decision.run:
-        logger.debug("I07 pipeline not triggered: %s", decision.reason)
-        return f"no run: {decision.reason}"
-
-    logger.info("I07 pipeline triggered: %s", decision.reason)
-    try:
-        # The default call is unchanged from before the nightly trigger existed;
-        # the reason is passed only when a caller names one.
-        if trigger_reason == DEFAULT_TRIGGER_REASON:
-            result = run_pipeline_for_current_source()
-        else:
-            result = run_pipeline_for_current_source(trigger_reason)
+        result = run_pipeline_for_current_source(trigger_reason)
     except PipelineBusy as exc:
         logger.info("I07 pipeline already running; skipping this tick")
         return f"skipped: {exc}"

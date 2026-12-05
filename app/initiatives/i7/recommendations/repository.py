@@ -6,11 +6,13 @@ against the latest successful run of each upstream phase.
 """
 
 from collections.abc import Iterable
+from datetime import date, timedelta
 
-from sqlalchemy import bindparam, text
+from sqlalchemy import bindparam, func, select, text
 from sqlalchemy.orm import Session
 
 from app.initiatives.i7.smooth_demand import SMOOTH_DEMAND_CLASS
+from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, SapAdoptionResult
 
 _NORMAL_SQL = """
     SELECT f.sap_material_number, f.sap_plant_code, f.demand_class, f.history_status,
@@ -193,6 +195,76 @@ def load_protected_material_plants(
         return set()
     rows = session.execute(_PROTECTED_SQL, {"statuses": wanted}).all()
     return {(row[0], row[1]) for row in rows}
+
+
+#: The states a recommendation is in once its final approval handed it to SAP and SAP execution was recorded, or the
+#: adoption result was written onto it. ``SAP_EXECUTION_PENDING`` is not here: it is already in ``PROTECTED_STATUSES``.
+ADOPTION_WINDOW_STATUSES: tuple[str, ...] = ("SAP_EXECUTED", "ADOPTED", "PARTIALLY_ADOPTED", "NOT_ADOPTED")
+
+
+def load_adoption_window_material_plants(
+    session: Session, today: date, window_days: int | None
+) -> set[tuple[str, str]]:
+    """``(material, plant)`` whose NEWEST recommendation was handed to SAP and is still being tracked for adoption.
+
+    Used only by a manual run (``generate_recommendations(protect_adoption_window=True)``). The SAP adoption check
+    follows the newest row per material-plant, so a fresh row on top of a handed-over one would end its tracking early.
+
+    Still tracked means: the newest row is in ``ADOPTION_WINDOW_STATUSES``, a final approval handed it over (the
+    ledger entry the adoption check starts its window from), and either the window (hand-over + ``window_days``) has
+    not ended, or the adoption result for THIS hand-over is not final yet (the check is still waiting for a SAP
+    refresh after the window). A row with no hand-over on the ledger has no window, as for the adoption check itself.
+    """
+    if window_days is None:
+        return set()
+    newest = select(func.max(Recommendation.id)).group_by(
+        Recommendation.sap_material_number, Recommendation.sap_plant_code
+    )
+    rows = session.execute(
+        select(Recommendation.recommendation_id, Recommendation.sap_material_number, Recommendation.sap_plant_code)
+        .where(Recommendation.id.in_(newest), Recommendation.status.in_(ADOPTION_WINDOW_STATUSES))
+    ).all()
+    if not rows:
+        return set()
+
+    ids = sorted({row.recommendation_id for row in rows})
+    handovers: dict[str, date] = {}
+    finals: dict[str, list[tuple[date | None, date | None]]] = {}
+    for start in range(0, len(ids), 500):
+        chunk = ids[start : start + 500]
+        for rid, stamp in session.execute(
+            select(ApprovalLedgerEntry.recommendation_id, func.max(ApprovalLedgerEntry.timestamp))
+            .where(
+                ApprovalLedgerEntry.recommendation_id.in_(chunk),
+                ApprovalLedgerEntry.action == "APPROVE",
+                ApprovalLedgerEntry.new_status == "SAP_EXECUTION_PENDING",
+            )
+            .group_by(ApprovalLedgerEntry.recommendation_id)
+        ).all():
+            if stamp is not None:
+                handovers[rid] = stamp.date()
+        for rid, window_start, finalised_on in session.execute(
+            select(
+                SapAdoptionResult.recommendation_id, SapAdoptionResult.window_start, SapAdoptionResult.finalised_on
+            ).where(SapAdoptionResult.recommendation_id.in_(chunk))
+        ).all():
+            finals.setdefault(rid, []).append((window_start, finalised_on))
+
+    protected: set[tuple[str, str]] = set()
+    for row in rows:
+        handed_off_on = handovers.get(row.recommendation_id)
+        if handed_off_on is None:
+            continue
+        if today <= handed_off_on + timedelta(days=window_days):
+            protected.add((row.sap_material_number, row.sap_plant_code))
+            continue
+        final = any(
+            finalised_on is not None and (window_start is None or window_start == handed_off_on)
+            for window_start, finalised_on in finals.get(row.recommendation_id, [])
+        )
+        if not final:
+            protected.add((row.sap_material_number, row.sap_plant_code))
+    return protected
 
 
 def load_normal_inputs(session: Session, inventory_run_id: int, forecast_run_id: int | None):

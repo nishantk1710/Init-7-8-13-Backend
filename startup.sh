@@ -147,7 +147,13 @@ if [ -f "$OAR_TEXT_ARCHIVE" ]; then
     if [ -d "$OAR_TEXT_DIR" ]; then
         export PYTHONPATH="$OAR_TEXT_DIR${PYTHONPATH:+:$PYTHONPATH}"
         export HF_HOME="${HF_HOME:-/home/site/hf}"
-        echo "startup: OAR text packages on PYTHONPATH (HF_HOME=$HF_HOME)"
+        # The weights are already in HF_HOME (downloaded once when the archive was built), so never ask the Hub.
+        # Without this every model load first calls huggingface.co; from this App Service that call can hang or
+        # fail, and a failed load switched text similarity off for the rest of the process. Set the app setting
+        # HF_HUB_OFFLINE=0 only to download weights again (e.g. after a model change).
+        export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
+        export TRANSFORMERS_OFFLINE="${TRANSFORMERS_OFFLINE:-$HF_HUB_OFFLINE}"
+        echo "startup: OAR text packages on PYTHONPATH (HF_HOME=$HF_HOME, HF_HUB_OFFLINE=$HF_HUB_OFFLINE)"
     fi
 else
     echo "startup: no OAR text archive at $OAR_TEXT_ARCHIVE; embedding model not installed"

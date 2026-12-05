@@ -192,6 +192,12 @@ consumers, so it is left for a business decision.
   tar -C /tmp -cf /home/site/oar-text.tar oar-text
   ```
 
+  `startup.sh` then sets `HF_HUB_OFFLINE=1`, so the app loads the weights from `HF_HOME` without calling
+  huggingface.co. Every pipeline run (quarterly or manual) loads the model itself before the OAR stage and
+  retries a failed load (`I7_OAR_MODEL_LOAD_ATTEMPTS`, `I7_OAR_MODEL_LOAD_RETRY_SECONDS`); nothing is loaded
+  by hand. To check it from the SSH console, run with the same environment as the app:
+  `PYTHONPATH=/tmp/oar-text HF_HOME=/home/site/hf HF_HUB_OFFLINE=1 python -c "...is_available"`.
+
   Redo it only if `requirements.txt` changes a package that `torch` / `sentence-transformers` also use. No
   archive means no model and no error: the app runs as before. Removing a similar material never needs the
   model (it recalculates from the stored neighbours, see "Removing a similar material for one target"); only
@@ -203,8 +209,8 @@ consumers, so it is left for a business decision.
   version, `PREPROCESSING_VERSION`). A changed description, model or
   normalisation rule produces a new key, so a stale vector is never looked up.
   No manual invalidation is needed.
-* **The model is loaded once per process** (module-level cache), and a failed
-  load is remembered rather than retried.
+* **The model is loaded once per process** (module-level cache). A failed load is
+  remembered within a run, and retried at the start of the next pipeline run.
 * **Housekeeping:** `SqlEmbeddingStore.prune_other_versions(model, version)`
   reclaims rows from other versions. `SqlEmbeddingStore.clear()` is a full
   rebuild; the next run regenerates what it needs.

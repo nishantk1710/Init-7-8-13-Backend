@@ -4,7 +4,7 @@
 skipped without one; they also *delete the saved report for the real latest closed quarter* when they finish. These run
 the same requests offline: an in-memory SQLite database per test, the application's real routes and the real
 generator and repository, and an injected clock -- so the "empty body picks the latest closed quarter" behaviour can be
-checked for 27 October 2026 and 1 January 2027 without the system clock moving and without touching shared data.
+checked for 27 October 2026 and 1 December 2026 (the run date that closes Q4 2026) without the system clock moving and without touching shared data.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from app.models.i7_reporting import QuarterlyReportRecord
 from app.reporting import generate_quarterly as cli
 from tests.i7.reporting.quarterly_fixtures import UTC, make_factory, seed_q4_2026, stub_stockout
 
-OCT_27, JAN_1 = date(2026, 10, 27), date(2027, 1, 1)
+OCT_27, DEC_1 = date(2026, 10, 27), date(2026, 12, 1)
 
 
 @pytest.fixture(autouse=True)
@@ -90,23 +90,23 @@ def test_an_empty_body_on_27_october_2026_generates_q3(client, factory, clock):
     assert [r.quarter for r in saved(factory)] == ["Q3 2026"]
 
 
-def test_an_empty_body_on_1_january_2027_generates_the_completed_q4_and_persists_it(client, factory, clock):
-    clock.set(JAN_1)
+def test_an_empty_body_on_1_december_2026_generates_the_completed_q4_and_persists_it(client, factory, clock):
+    clock.set(DEC_1)
     response = client.post("/api/v1/i7/reports/quarterly/generate", json={})
     assert response.status_code == 200
     body = response.json()
     assert body["metadata"]["quarter"] == "Q4 2026"
     assert body["management"]["period"]["status"] == "COMPLETE"
-    assert body["recommendations"]["total"] == 7  # the synthetic Oct + Nov + Dec rows
+    assert body["recommendations"]["total"] == 4  # one per material-plant (Oct + Nov); December's are Q1 2027's
 
     [row] = saved(factory)
-    assert (row.quarter, row.status, row.period_end) == ("Q4 2026", "COMPLETED", date(2026, 12, 31))
+    assert (row.quarter, row.status, row.period_end) == ("Q4 2026", "COMPLETED", date(2026, 11, 30))
     assert row.report_json is not None
 
 
 @pytest.mark.parametrize("payload", [{}, {"quarter": None}])
 def test_an_omitted_or_null_quarter_resolve_identically(client, clock, payload):
-    clock.set(JAN_1)
+    clock.set(DEC_1)
     assert client.post("/api/v1/i7/reports/quarterly/generate", json=payload).json()["metadata"]["quarter"] == "Q4 2026"
 
 
@@ -117,7 +117,7 @@ def test_an_explicit_quarter_still_wins_over_the_clock(client, clock):
 
 
 def test_a_retry_after_a_timeout_overwrites_the_one_row_and_never_adds_a_second(client, factory, clock):
-    clock.set(JAN_1)
+    clock.set(DEC_1)
     for _ in range(3):  # a Logic App retry policy firing three times
         assert client.post("/api/v1/i7/reports/quarterly/generate", json={}).status_code == 200
     rows = saved(factory)
@@ -135,7 +135,7 @@ def test_a_malformed_quarter_is_a_400_and_writes_nothing(client, factory):
 
 
 def test_a_failure_while_persisting_is_recorded_as_failed_and_surfaces_as_a_500(client, factory, clock, monkeypatch):
-    clock.set(JAN_1)
+    clock.set(DEC_1)
 
     def save(session, quarter, report, status="COMPLETED", **kwargs):
         if status == "COMPLETED":
@@ -161,7 +161,7 @@ def test_a_failure_while_persisting_is_recorded_as_failed_and_surfaces_as_a_500(
 
 
 def test_the_saved_report_is_visible_to_the_frontend_through_list_status_detail_and_export(client, clock):
-    clock.set(JAN_1)
+    clock.set(DEC_1)
     assert client.get("/api/v1/i7/reports/quarterly").json() == {"items": [], "total": 0}
     assert client.get("/api/v1/i7/reports/quarterly/Q4 2026").status_code == 404  # "Generate" is what the UI offers
 
@@ -172,7 +172,7 @@ def test_the_saved_report_is_visible_to_the_frontend_through_list_status_detail_
     [item] = listing["items"]
     # exactly the fields the frontend's ApiQuarterlyReportListItem reads (types/api.ts), and no report body
     assert set(item) == {"report_id", "quarter", "status", "report_version", "generated_at", "period_start", "period_end"}
-    assert (item["quarter"], item["status"], item["period_end"]) == ("Q4 2026", "COMPLETED", "2026-12-31")
+    assert (item["quarter"], item["status"], item["period_end"]) == ("Q4 2026", "COMPLETED", "2026-11-30")
 
     status = client.get("/api/v1/i7/reports/quarterly/Q4 2026/status").json()
     assert (status["status"], status["report_id"]) == ("COMPLETED", item["report_id"])
@@ -195,7 +195,7 @@ def cli_db(factory, monkeypatch):
 
 
 def test_the_cli_with_no_quarter_generates_the_latest_closed_one(cli_db, clock, capsys):
-    clock.set(JAN_1)
+    clock.set(DEC_1)
     assert cli.main([]) == 0
     assert "Q4 2026" in capsys.readouterr().out
     assert [r.quarter for r in saved(cli_db)] == ["Q4 2026"]
@@ -210,7 +210,7 @@ def test_the_cli_rejects_a_malformed_quarter_with_exit_2_and_saves_nothing(cli_d
 
 
 def test_the_cli_exits_1_when_persisting_fails_and_records_the_failure(cli_db, clock, monkeypatch, capsys):
-    clock.set(JAN_1)
+    clock.set(DEC_1)
 
     def save(session, quarter, report, status="COMPLETED", **kwargs):
         if status == "COMPLETED":

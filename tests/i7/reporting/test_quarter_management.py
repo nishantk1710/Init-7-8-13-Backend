@@ -22,6 +22,7 @@ from app.initiatives.i7.reporting.quarter_management import build_quarter_manage
 from app.initiatives.i7.reporting.source_activity import build_source_activity
 from app.initiatives.i7.stockout_risk.counts import StockoutRiskCounts
 from app.models.i7_features import MaterialFeature
+from app.models.i7_reverse import ReverseConversionRequest, ReverseRecommendation, ReverseRun
 from app.models.i7_forecast import ForecastBacktestPath, ForecastRun
 from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, SapAdoptionResult
 from app.models.i7_staging import StagedConsumption, StagedMaterial, StagedMaterialPlant, StagedStock, StagingRun
@@ -29,13 +30,16 @@ from app.models.i7_stockout_risk import StockoutRiskInput
 from app.schemas.i7.reports import AvailabilityStatus, MetricKind, PeriodStatus, QuarterlyReport, QuarterManagement
 
 TABLES = (
+    ReverseRun, ReverseRecommendation, ReverseConversionRequest,  # the Stock item to OAR working capital figures
+   
     Recommendation, ApprovalLedgerEntry, SapAdoptionResult, StagedConsumption, StagedMaterial, StagedMaterialPlant, StagedStock,
     StagingRun, StockoutRiskInput, MaterialFeature, ForecastRun, ForecastBacktestPath,
 )
 
+# Report quarters follow the pipeline cycle (reporting/period.py): Q4 2026 is 1 Sep - 30 Nov 2026.
 Q4_START, Q4_END = resolve_quarter("Q4 2026")
 AFTER_Q4 = date(2027, 1, 15)  # Q4 2026 is complete
-MID_Q4 = date(2026, 10, 21)  # Q4 2026 is in progress
+MID_Q4 = date(2026, 9, 21)  # Q4 2026 is in progress, in its first month
 
 
 @pytest.fixture
@@ -119,17 +123,17 @@ def test_a_closed_quarter_is_complete_and_a_running_one_is_in_progress(db):
     assert "in progress" in running.period.note
 
 
-def test_the_three_months_of_q4_roll_over_the_year_correctly(db):
+def test_the_three_months_follow_the_pipeline_cycle_and_q1_rolls_over_the_year_correctly(db):
     months = [m.label for m in build(db, AFTER_Q4).period.months]
-    assert months == ["Oct 2026", "Nov 2026", "Dec 2026"]
-    assert [m.label for m in build(db, date(2027, 4, 5), quarter="Q1 2027").period.months] == ["Jan 2027", "Feb 2027", "Mar 2027"]
+    assert months == ["Sep 2026", "Oct 2026", "Nov 2026"]
+    assert [m.label for m in build(db, date(2027, 4, 5), quarter="Q1 2027").period.months] == ["Dec 2026", "Jan 2027", "Feb 2027"]
 
 
 # --- monthly activity ------------------------------------------------------------------------
 
 
 def test_recommendations_are_counted_in_the_month_they_were_generated_and_the_months_add_up(db):
-    db.add_all([rec("A", at(2026, 10), rec_rop=5), rec("B", at(2026, 10, 31), rec_rop=5), rec("C", at(2026, 11), rec_rop=5), rec("D", at(2026, 12, 31), rec_rop=5)])
+    db.add_all([rec("A", at(2026, 9), rec_rop=5), rec("B", at(2026, 9, 30), rec_rop=5), rec("C", at(2026, 10), rec_rop=5), rec("D", at(2026, 11, 30), rec_rop=5)])
     db.commit()
     generated = row(build(db, AFTER_Q4), "recommendations_generated")
     assert generated.months == [2, 1, 1]
@@ -139,7 +143,7 @@ def test_recommendations_are_counted_in_the_month_they_were_generated_and_the_mo
 
 
 def test_a_record_on_the_last_day_of_the_quarter_is_in_it_and_one_on_the_next_day_is_not(db):
-    db.add_all([rec("A", datetime(2026, 12, 31, 23, 59, tzinfo=timezone.utc), rec_rop=5), rec("B", datetime(2027, 1, 1, 0, 0, tzinfo=timezone.utc), rec_rop=5)])
+    db.add_all([rec("A", datetime(2026, 11, 30, 23, 59, tzinfo=timezone.utc), rec_rop=5), rec("B", datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc), rec_rop=5)])
     db.commit()
     generated = row(build(db, AFTER_Q4), "recommendations_generated")
     assert generated.quarter_total == 1
@@ -147,12 +151,12 @@ def test_a_record_on_the_last_day_of_the_quarter_is_in_it_and_one_on_the_next_da
 
 
 def test_decisions_are_counted_from_dated_events_not_from_the_latest_status(db):
-    """Approved in November and rejected in December is one approval in November and one rejection in December."""
-    db.add(rec("A", at(2026, 10), status="REJECTED"))
+    """Approved in October and rejected in November is one approval in October and one rejection in November."""
+    db.add(rec("A", at(2026, 9), status="REJECTED"))
     db.add_all([
-        event("REC-A-1300-1", "SUBMIT", at(2026, 10, 20)),
-        event("REC-A-1300-1", "APPROVE", at(2026, 11, 5), actor="u2"),
-        event("REC-A-1300-1", "REJECT", at(2026, 12, 8), actor="u3", new_status="REJECTED"),
+        event("REC-A-1300-1", "SUBMIT", at(2026, 9, 20)),
+        event("REC-A-1300-1", "APPROVE", at(2026, 10, 5), actor="u2"),
+        event("REC-A-1300-1", "REJECT", at(2026, 11, 8), actor="u3", new_status="REJECTED"),
     ])
     db.commit()
     management = build(db, AFTER_Q4)
@@ -163,9 +167,9 @@ def test_decisions_are_counted_from_dated_events_not_from_the_latest_status(db):
 
 
 def test_a_retried_event_is_counted_once(db):
-    db.add(rec("A", at(2026, 10)))
-    db.add_all([event("REC-A-1300-1", "APPROVE", at(2026, 11, 5)) for _ in range(3)])  # the same event written three times
-    db.add(event("REC-A-1300-1", "APPROVE", at(2026, 11, 5), actor="u9"))  # a different actor: a different decision
+    db.add(rec("A", at(2026, 9)))
+    db.add_all([event("REC-A-1300-1", "APPROVE", at(2026, 10, 5)) for _ in range(3)])  # the same event written three times
+    db.add(event("REC-A-1300-1", "APPROVE", at(2026, 10, 5), actor="u9"))  # a different actor: a different decision
     db.commit()
     approvals = row(build(db, AFTER_Q4), "approval_decisions")
     assert approvals.months == [0, 2, 0]
@@ -173,13 +177,13 @@ def test_a_retried_event_is_counted_once(db):
 
 
 def test_events_outside_the_quarter_are_not_counted(db):
-    db.add_all([event("R1", "APPROVE", at(2026, 9, 30)), event("R2", "APPROVE", at(2027, 1, 2)), event("R3", "APPROVE", at(2026, 10, 1))])
+    db.add_all([event("R1", "APPROVE", at(2026, 8, 31)), event("R2", "APPROVE", at(2026, 12, 2)), event("R3", "APPROVE", at(2026, 9, 1))])
     db.commit()
     assert row(build(db, AFTER_Q4), "approval_decisions").quarter_total == 1
 
 
 def test_months_that_have_not_started_are_not_available_rather_than_zero(db):
-    db.add(rec("A", at(2026, 10, 5), rec_rop=5))
+    db.add(rec("A", at(2026, 9, 5), rec_rop=5))
     db.commit()
     generated = row(build(db, MID_Q4), "recommendations_generated")
     assert generated.months == [1, None, None]
@@ -188,10 +192,10 @@ def test_months_that_have_not_started_are_not_available_rather_than_zero(db):
 
 def test_the_activity_row_counts_what_has_something_to_change_in_sap_once_per_material_plant_and_month(db):
     db.add_all([
-        rec("A", at(2026, 10), rec_rop=5), rec("A", at(2026, 10, 20), run=2, rec_rop=6),  # one material-plant, two runs: once
-        rec("B", at(2026, 10)),                                                           # nothing recommended: not counted
-        rec("C", at(2026, 10), cur_rop=5, rec_rop=5),                                     # recommends what SAP holds: not counted
-        rec("A", at(2026, 11), run=3, rec_rop=7),                                         # the same material-plant in another month
+        rec("A", at(2026, 9), rec_rop=5), rec("A", at(2026, 9, 20), run=2, rec_rop=6),    # one material-plant, two runs: once
+        rec("B", at(2026, 9)),                                                            # nothing recommended: not counted
+        rec("C", at(2026, 9), cur_rop=5, rec_rop=5),                                      # recommends what SAP holds: not counted
+        rec("A", at(2026, 10), run=3, rec_rop=7),                                         # the same material-plant in another month
     ])
     db.commit()
     generated = row(build(db, AFTER_Q4), "recommendations_generated")
@@ -201,11 +205,11 @@ def test_the_activity_row_counts_what_has_something_to_change_in_sap_once_per_ma
 def test_confirmed_sap_adoptions_are_counted_in_the_month_of_the_sap_change(db):
     day = lambda y, m, d: date(y, m, d)  # noqa: E731
     db.add_all([
-        SapAdoptionResult(recommendation_id="R1", status="ADOPTED", evaluated_at=at(2027, 1), adopted_on=day(2026, 10, 20)),
-        SapAdoptionResult(recommendation_id="R2", status="ADOPTED", evaluated_at=at(2027, 1), adopted_on=day(2026, 10, 31)),
-        SapAdoptionResult(recommendation_id="R3", status="ADOPTED", evaluated_at=at(2027, 1), adopted_on=day(2026, 12, 1)),
-        SapAdoptionResult(recommendation_id="R4", status="ADOPTED", evaluated_at=at(2027, 1), adopted_on=day(2027, 1, 5)),    # next quarter
-        SapAdoptionResult(recommendation_id="R5", status="PARTIALLY_ADOPTED", evaluated_at=at(2027, 1), adopted_on=day(2026, 11, 2)),  # not confirmed
+        SapAdoptionResult(recommendation_id="R1", status="ADOPTED", evaluated_at=at(2027, 1), adopted_on=day(2026, 9, 20)),
+        SapAdoptionResult(recommendation_id="R2", status="ADOPTED", evaluated_at=at(2027, 1), adopted_on=day(2026, 9, 30)),
+        SapAdoptionResult(recommendation_id="R3", status="ADOPTED", evaluated_at=at(2027, 1), adopted_on=day(2026, 11, 1)),
+        SapAdoptionResult(recommendation_id="R4", status="ADOPTED", evaluated_at=at(2027, 1), adopted_on=day(2026, 12, 5)),   # next quarter
+        SapAdoptionResult(recommendation_id="R5", status="PARTIALLY_ADOPTED", evaluated_at=at(2027, 1), adopted_on=day(2026, 10, 2)),  # not confirmed
         SapAdoptionResult(recommendation_id="R6", status="ADOPTED", evaluated_at=at(2027, 1)),                                # no date: in no month
     ])
     db.commit()
@@ -226,8 +230,8 @@ def test_a_month_with_nothing_is_a_real_zero(db):
 
 
 def test_consumption_by_month_blanks_months_the_staged_data_does_not_cover(db):
-    db.add_all([consumed("M1", date(2026, 10, 1), issues=5), consumed("M2", date(2026, 10, 1), issues=3)])
-    db.add(consumed("M1", date(2026, 5, 1), issues=1))  # the staged data ends in October, so Nov and Dec are not covered
+    db.add_all([consumed("M1", date(2026, 9, 1), issues=5), consumed("M2", date(2026, 9, 1), issues=3)])
+    db.add(consumed("M1", date(2026, 5, 1), issues=1))  # the staged data ends in September, so Oct and Nov are not covered
     db.add(consumed("M1", date(2026, 7, 1), issues=1))
     db.commit()
     consumption = row(build(db, AFTER_Q4), "sap_consumption_transactions")
@@ -237,10 +241,10 @@ def test_consumption_by_month_blanks_months_the_staged_data_does_not_cover(db):
 
 
 def test_a_covered_month_with_no_movements_is_zero_not_blank(db):
-    db.add_all([consumed("M1", date(2026, 10, 1), issues=4), consumed("M1", date(2026, 12, 1), issues=2)])
+    db.add_all([consumed("M1", date(2026, 9, 1), issues=4), consumed("M1", date(2026, 11, 1), issues=2)])
     db.commit()
     consumption = row(build(db, AFTER_Q4), "sap_consumption_transactions")
-    assert consumption.months == [4, 0, 2]  # November lies between covered months, so it is a confirmed zero
+    assert consumption.months == [4, 0, 2]  # October lies between covered months, so it is a confirmed zero
 
 
 # --- forecast and actual demand --------------------------------------------------------------
@@ -257,10 +261,10 @@ def path(material, period, predicted, actual, *, run=1, step=1):
 def test_forecast_and_actual_are_compared_only_in_the_same_month_and_summed_per_month(db):
     db.add(ForecastRun(status="succeeded", policy_id="p", policy_version=1))
     db.add_all([
-        path("A", date(2026, 10, 1), "10", "8"), path("B", date(2026, 10, 1), "5", "7"),
-        path("A", date(2026, 11, 1), "12", "12"),
-        path("A", date(2026, 9, 1), "99", "99"),  # a month outside the quarter
-        path("A", date(2026, 10, 1), "77", "77", step=2),  # a later horizon predicts the same month again: not counted
+        path("A", date(2026, 9, 1), "10", "8"), path("B", date(2026, 9, 1), "5", "7"),
+        path("A", date(2026, 10, 1), "12", "12"),
+        path("A", date(2026, 8, 1), "99", "99"),  # a month outside the quarter
+        path("A", date(2026, 9, 1), "77", "77", step=2),  # a later horizon predicts the same month again: not counted
     ])
     db.commit()
     forecast = build(db, AFTER_Q4).forecast_actual
@@ -315,7 +319,7 @@ def test_approved_is_a_status_on_the_day_the_report_was_generated_not_at_the_qua
     approved = card(management, "approved")
     assert approved.value == 2  # D approved, E taken on in SAP; pending and held ones are not
     assert approved.kind is MetricKind.STATUS_AS_OF
-    assert approved.measured_on == AFTER_Q4  # the generation date; the quarter ended on 31 Dec
+    assert approved.measured_on == AFTER_Q4  # the generation date; the quarter ended on 30 Nov
     assert approved.period_label == "as of 15 Jan 2027"
     assert approved.denominator == 5
     # What is waiting for a decision is not a top card: it is in the Approval status section, with every other stage.
@@ -484,18 +488,18 @@ def test_a_stale_stockout_measurement_is_not_shown_as_the_periods_position(db, m
 
 
 def test_a_fresh_stockout_measurement_is_available_with_its_date_and_denominator(db, monkeypatch):
-    usage_as_of(monkeypatch, date(2026, 12, 31), at_risk=90, evaluated=800, insufficient=40)
+    usage_as_of(monkeypatch, date(2026, 11, 30), at_risk=90, evaluated=800, insufficient=40)
     stockout = card(build(db, AFTER_Q4), "critical_stockout_risk")
     assert stockout.status is AvailabilityStatus.AVAILABLE
     assert stockout.value == 90
-    assert stockout.measured_on == date(2026, 12, 31)
+    assert stockout.measured_on == date(2026, 11, 30)
     assert stockout.denominator == 800
     assert stockout.kind is MetricKind.MEASUREMENT
     assert "40" in stockout.note
 
 
 def test_a_measurement_within_a_month_of_the_cutoff_still_counts(db, monkeypatch):
-    usage_as_of(monkeypatch, date(2026, 12, 5))  # the cutoff is 31 Dec: 26 days
+    usage_as_of(monkeypatch, date(2026, 11, 5))  # the cutoff is 30 Nov: 25 days
     assert card(build(db, AFTER_Q4), "critical_stockout_risk").status is AvailabilityStatus.AVAILABLE
 
 
@@ -503,7 +507,7 @@ def test_a_measurement_within_a_month_of_the_cutoff_still_counts(db, monkeypatch
 
 
 def test_the_status_distribution_is_over_this_periods_recommendations_with_its_denominator(db):
-    db.add_all([rec("A", at(2026, 10)), rec("B", at(2026, 10)), rec("C", at(2026, 11), status="APPROVED"), rec("D", at(2026, 12), status="REJECTED"), rec("E", at(2027, 1, 5))])
+    db.add_all([rec("A", at(2026, 9)), rec("B", at(2026, 9)), rec("C", at(2026, 10), status="APPROVED"), rec("D", at(2026, 11), status="REJECTED"), rec("E", at(2026, 12, 5))])
     db.commit()
     distribution = build(db, AFTER_Q4).status_distribution
     assert distribution.total == 4  # E is generated after the quarter
@@ -565,8 +569,8 @@ def test_a_recommendation_with_nothing_to_adopt_is_not_counted_in_adoption(db):
 
 def test_coverage_counts_what_has_something_to_change_in_sap_once_per_material_plant_like_the_rest_of_the_report(db):
     db.add_all([
-        rec("A", at(2026, 10), rec_rop=5), rec("A", at(2026, 10, 20), run=2, rec_rop=6),  # one material-plant, two runs: once
-        rec("B", at(2026, 10)),                                                           # computed, but nothing to change: not counted
+        rec("A", at(2026, 9), rec_rop=5), rec("A", at(2026, 9, 20), run=2, rec_rop=6),    # one material-plant, two runs: once
+        rec("B", at(2026, 9)),                                                            # computed, but nothing to change: not counted
     ])
     db.commit()
     management = build(db, AFTER_Q4)
@@ -590,11 +594,11 @@ def test_the_approved_card_is_out_of_the_recommendations_with_something_to_chang
 
 
 def test_coverage_names_the_months_the_staged_data_does_not_reach_and_never_calls_them_zero(db):
-    db.add_all([consumed("M1", date(2026, 5, 1)), rec("A", at(2026, 10), rec_rop=5)])  # has something to change in SAP
+    db.add_all([consumed("M1", date(2026, 5, 1)), rec("A", at(2026, 9), rec_rop=5)])  # has something to change in SAP
     db.commit()
     coverage = build(db, AFTER_Q4).data_coverage
     assert coverage.latest_consumption_month == date(2026, 5, 1)
-    assert any("May 2026" in w and "Oct 2026" in w and "never as zero" in w for w in coverage.warnings)
+    assert any("May 2026" in w and "Sep 2026" in w and "never as zero" in w for w in coverage.warnings)
     assert coverage.eligible_recommendations == 1
     assert coverage.eligible_material_plants == 1
     assert coverage.basis == "current_calculation"
@@ -602,11 +606,11 @@ def test_coverage_names_the_months_the_staged_data_does_not_reach_and_never_call
 
 
 def test_the_coverage_reads_the_dates_from_the_database_not_from_a_constant(db):
-    db.add_all([consumed("M1", date(2026, 10, 1)), consumed("M1", date(2026, 12, 1))])
+    db.add_all([consumed("M1", date(2026, 9, 1)), consumed("M1", date(2026, 11, 1))])
     db.commit()
     coverage = build(db, AFTER_Q4).data_coverage
-    assert coverage.latest_consumption_month == date(2026, 12, 1)  # read from the staged data
-    assert not any("no consumption data" in w for w in coverage.warnings)  # every month is covered, November as a real zero
+    assert coverage.latest_consumption_month == date(2026, 11, 1)  # read from the staged data
+    assert not any("no consumption data" in w for w in coverage.warnings)  # every month is covered, October as a real zero
     assert [m.consumption_status.value for m in coverage.months] == ["AVAILABLE", "NO_ACTIVITY", "AVAILABLE"]
 
 
@@ -770,7 +774,7 @@ def test_min_max_conversion_counts_the_eligible_material_plants_sap_now_matches(
     assert c.denominator == 3  # E1, E2, E3 are eligible
     assert c.kind is MetricKind.STATUS_AS_OF and c.period_label == "as of 15 Jan 2027"
     assert "1 more were not eligible" in c.note  # ASKED, apart from the counts
-    counts = kpi_definitions.min_max_conversion(db, Q4_START, date(2027, 1, 1))
+    counts = kpi_definitions.min_max_conversion(db, Q4_START, date(2026, 12, 1))
     assert (counts.eligible, counts.converted, counts.with_evidence, counts.oar_material_plants, counts.manually_requested) == (3, 1, 2, 5, 1)
 
 
@@ -778,7 +782,7 @@ def test_an_adoption_result_on_a_superseded_run_does_not_count_as_converted(db):
     db.add_all([oar("RERUN", at(2026, 10), run=1), oar("RERUN", at(2026, 10, 25), run=2)])
     db.add(adoption("RERUN", "ADOPTED", run=1))  # SAP matched the older run; the newest run has no result yet
     db.commit()
-    counts = kpi_definitions.min_max_conversion(db, Q4_START, date(2027, 1, 1))
+    counts = kpi_definitions.min_max_conversion(db, Q4_START, date(2026, 12, 1))
     assert (counts.eligible, counts.converted, counts.with_evidence) == (1, 0, 0)
     assert card(build(db, AFTER_Q4), "min_max_conversion").value == 0
 
@@ -788,8 +792,8 @@ def test_the_min_max_card_and_the_lists_behind_it_agree(db):
     from app.api.i7 import recommendations as api
 
     db.add_all([
-        oar("E1", at(2026, 10)), oar("E2", at(2026, 11), plant="1500"), oar("E3", at(2026, 10)), oar("NO", at(2026, 10), verdict="NOT_ELIGIBLE"),
-        oar("EARLY", at(2026, 9)),  # before the period
+        oar("E1", at(2026, 9)), oar("E2", at(2026, 10), plant="1500"), oar("E3", at(2026, 9)), oar("NO", at(2026, 9), verdict="NOT_ELIGIBLE"),
+        oar("EARLY", at(2026, 8)),  # before the period
     ])
     db.add_all([adoption("E1", "ADOPTED"), adoption("E2", "ADOPTED", plant="1500"), adoption("NO", "ADOPTED")])
     db.commit()
@@ -797,7 +801,7 @@ def test_the_min_max_card_and_the_lists_behind_it_agree(db):
     def listed(**more):
         return api.list_recommendations(
             session=db, page=1, page_size=50, sort="generated_at", sort_desc=True, status=None, plant=None, material=None, demand_class=None,
-            is_oar=None, confidence=None, criticality=None, generated_from=datetime(2026, 10, 1), generated_to=datetime(2027, 1, 1),
+            is_oar=None, confidence=None, criticality=None, generated_from=datetime(2026, 9, 1), generated_to=datetime(2026, 12, 1),
             demand_type="oar", search=None, criticality_level=None, status_group=None, risk=None, conversion_eligibility="ELIGIBLE", has_recommended=True, **more,
         )
 
@@ -820,7 +824,7 @@ def test_an_eligible_material_with_no_recommended_value_has_nothing_to_move_and_
     c = card(build(db, AFTER_Q4), "min_max_conversion")
     assert c.denominator == 2 and c.value == 1  # HAS1 and HAS2 can move; HAS1 has moved
     assert "2 more are eligible by the rule but have no recommended value yet" in c.note
-    counts = kpi_definitions.min_max_conversion(db, Q4_START, date(2027, 1, 1))
+    counts = kpi_definitions.min_max_conversion(db, Q4_START, date(2026, 12, 1))
     assert (counts.eligible, counts.without_values, counts.converted, counts.oar_material_plants) == (2, 2, 1, 4)
 
 

@@ -64,6 +64,9 @@ class RecommendationRunResult:
     held_in_approval: int = 0
     """Material-plants left untouched because their newest recommendation is in the approval chain or approved and
     waiting for SAP (``PROTECTED_STATUSES``). No row is built, explained or written for them."""
+    held_in_adoption: int = 0
+    """Only on a manual run (``protect_adoption_window=True``): material-plants also left untouched because their
+    newest recommendation was handed to SAP and its adoption is still being tracked. Not part of ``held_in_approval``."""
     status_counts: dict[str, int] = field(default_factory=dict)
     error: str | None = None
 
@@ -199,7 +202,9 @@ def _to_row(
     }
 
 
-def generate_recommendations(policy: PolicyDocument | None = None) -> RecommendationRunResult:
+def generate_recommendations(
+    policy: PolicyDocument | None = None, *, protect_adoption_window: bool = False
+) -> RecommendationRunResult:
     """Build recommendations for every material-plant from the latest
     successful upstream runs.
 
@@ -213,6 +218,10 @@ def generate_recommendations(policy: PolicyDocument | None = None) -> Recommenda
     cost rate (used by the expected-impact calculation). Production is
     unaffected -- with neither dev flag set, ``default_policy()`` returns
     exactly the ``PolicyDocument()`` this line used to construct.
+
+    ``protect_adoption_window`` is set by a MANUAL run only ("Generate new recommendations"): it also leaves alone a
+    material-plant whose newest recommendation was handed to SAP and is still inside its adoption tracking (see
+    ``repository.load_adoption_window_material_plants``). The quarterly run keeps its existing rule (False).
     """
     from app.initiatives.i7.policy.dev_fixtures import default_policy
 
@@ -255,6 +264,12 @@ def generate_recommendations(policy: PolicyDocument | None = None) -> Recommenda
             # numbers they are deciding on and the adoption notices keep reading the same row. It is released
             # when the change is executed and adopted in SAP (see PROTECTED_STATUSES).
             protected = repository.load_protected_material_plants(session, PROTECTED_STATUSES)
+            in_adoption: set[tuple[str, str]] = set()
+            if protect_adoption_window:
+                in_adoption = repository.load_adoption_window_material_plants(
+                    session, datetime.now(timezone.utc).date(), policy.adoption.monitoring_window_days
+                ) - protected
+                protected = protected | in_adoption
             held: set[tuple[str, str]] = set()
 
             def is_held(row) -> bool:
@@ -290,7 +305,8 @@ def generate_recommendations(policy: PolicyDocument | None = None) -> Recommenda
                         continue
                     built.append(builder.deferred_recommendation(row, policy))
 
-            result.held_in_approval = len(held)
+            result.held_in_adoption = len(held & in_adoption)
+            result.held_in_approval = len(held) - result.held_in_adoption
             if held:
                 logger.info(
                     "recommendation generation: %d material-plant(s) held back, already in the approval chain "
@@ -342,10 +358,12 @@ def generate_recommendations(policy: PolicyDocument | None = None) -> Recommenda
             session.commit()
 
         logger.info(
-            "recommendation generation: %d written, %d reused, %d held back in approval, statuses %s",
+            "recommendation generation: %d written, %d reused, %d held back in approval, %d held back in SAP "
+            "adoption, statuses %s",
             result.recommendations_written,
             result.reused_existing,
             result.held_in_approval,
+            result.held_in_adoption,
             result.status_counts,
         )
         return result

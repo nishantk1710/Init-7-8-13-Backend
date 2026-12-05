@@ -428,7 +428,8 @@ def reviewable(material, *, cur=None, rec=None, is_oar=False, verdict=None, stat
 
 def test_ready_for_review_has_a_total_and_the_part_that_proposes_a_change(db):
     db.add_all([
-        reviewable("CHANGE", cur=(1, 2, 10), rec=(3, 2, 10)),  # safety stock differs: something to adopt
+        reviewable("CHANGE", cur=(1, 2, 10), rec=(1, 4, 10)),  # the reorder point differs: something to adopt
+        reviewable("SAFETY_ONLY", cur=(1, 2, 10), rec=(3, 2, 10)),  # safety stock alone is not recommended: nothing to adopt
         reviewable("BLANKCUR", cur=(None, None, None), rec=(3, 5, 9)),  # a recommended value against one SAP leaves blank is a change
         reviewable("SAME", cur=(1, 2, 10), rec=(1, 2, 10)),  # SAP already holds what is recommended: nothing to adopt
         reviewable("NOVALUES"),  # nothing recommended
@@ -439,13 +440,13 @@ def test_ready_for_review_has_a_total_and_the_part_that_proposes_a_change(db):
     ])
     db.commit()
     result = summary(db)
-    assert result.ready_for_review_count == 7  # every computed, unsubmitted recommendation stays available as the total
+    assert result.ready_for_review_count == 8  # every computed, unsubmitted recommendation stays available as the total
     assert result.ready_for_review_actionable_count == 3  # CHANGE, BLANKCUR and OAR_ELIGIBLE
 
 
 def test_the_actionable_ready_for_review_count_is_the_lists_own_actionable_total(db):
     db.add_all([
-        reviewable("CHANGE", cur=(1, 2, 10), rec=(3, 2, 10)), reviewable("SAME", cur=(1, 2, 10), rec=(1, 2, 10)),
+        reviewable("CHANGE", cur=(1, 2, 10), rec=(1, 4, 10)), reviewable("SAME", cur=(1, 2, 10), rec=(1, 2, 10)),
         reviewable("OAR_ELIGIBLE", is_oar=True, verdict="ELIGIBLE", rec=(1, 2, 3)), reviewable("OAR_NO", is_oar=True, verdict="NOT_ELIGIBLE", rec=(1, 2, 3)),
     ])
     db.commit()
