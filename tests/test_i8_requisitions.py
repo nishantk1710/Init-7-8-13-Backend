@@ -41,7 +41,7 @@ def resb(banfn="2000029113", bnfpo="10", **overrides) -> dict:
     row = dict(
         rsnum="1916164", rspos="1", matnr="8000003325", werks="1300", bwart="543",
         banfn=banfn, bnfpo=bnfpo, aufnr="940000004981", xloek=None, kzear=None,
-        crdat=date(2026, 9, 10),
+        crdat=date(2026, 9, 10), usnam="KKUNDERU",
     )
     row.update(overrides)
     return row
@@ -252,6 +252,10 @@ class TestTheRequest:
             department="10305",
             created_by="6000069",
             reservation_created_on=date(2026, 9, 10),
+            # Two different users on one request, and the point of the pair:
+            # 6000069 keyed the PR in, KKUNDERU raised the reservation and so
+            # wanted the unit.
+            reservation_created_by="KKUNDERU",
             requisition_status="N",
             document_type="ZMNP",
             repair_order="940000004981",

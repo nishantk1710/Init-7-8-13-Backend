@@ -216,17 +216,31 @@ class RepairChain(I8Model):
     Deliberately NOT called `requester`: that name is taken on this model and
     means the department code (AFNAM), which is a different thing."""
 
+    raised_by_name: str | None = None
+    """That user's name, where SAP knows it (:mod:`app.shared.sap_user_names`).
+
+    Null is routine and not a fault: the map is built from the reservation
+    extract, so a user who has only ever raised requisitions is not in it, and
+    nor is a desk account. The screen then shows the ID alone -- never a
+    made-up name, the same rule the department list keeps."""
+
     reserved_by: str | None = None
-    """RKPF.USNAM: who raised the reservation, which on a repair is the person
-    who actually wanted the unit. Null on every line today -- SAP sends no
-    RKPF table (checked on prod, 2-Dec-2026) -- and null for ever on a new
-    purchase, which has no reservation. The screen shows it only where it
-    could exist, and says "Not recorded" there."""
+    """RESB.USNAM: who raised the reservation, which on a repair is the person
+    who actually wanted the unit. Sent since SAP's December 2026 transport.
+
+    Null for ever on a new purchase, which has no reservation: the screens
+    must say that differently from "we expect this and do not have it"."""
+
+    reserved_by_name: str | None = None
+    """That user's name, where SAP knows it. Same source and same rule as
+    :attr:`raised_by_name`, but much better covered -- the map is built from
+    exactly the table this ID comes from."""
 
     reservation_date: date | None = None
-    """RKPF.RSDAT, the reservation's base date. Null today for the same
-    reason, and the empty slot the reservation stage has carried since
-    19-Nov-2026."""
+    """RESB.CRDAT, when the reservation was created: RKPF-RSDAT for a manual
+    one, the maintenance order's creation date for an order component. Sent
+    since the 24-Nov-2026 export; RKPF itself is not in the feed and is not
+    coming. Null for ever on a new purchase."""
 
     reservation: str | None = None
     """RESB.RSNUM of the repair order this line's PR came from. Null is normal,

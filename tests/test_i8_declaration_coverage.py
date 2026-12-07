@@ -19,6 +19,7 @@ from app.initiatives.i8.attestation import coverage
 from app.initiatives.i8.config import get_i8_settings
 from app.initiatives.i8.declarations import build_queue
 from app.initiatives.i8.register import with_requisition_details
+from app.initiatives.i8.requisitions import ReservationRef
 from test_i8_queue_paging import repair_line, repair_request
 
 CFG = get_i8_settings().model_copy(update={"attestation_window_days": 30})
@@ -194,3 +195,42 @@ class TestRequisitionDetails:
             )
             == line
         )
+
+    def test_the_reservation_brings_its_own_date_and_user(self) -> None:
+        """Who wanted the unit, which the PR itself cannot say (7-Dec-2026).
+
+        The two users on one line are the point: ERNAM keyed the requisition
+        in, USNAM raised the reservation and so asked for the repair.
+        """
+        line = repair_line(1, pr_number="2000029101", pr_item="10")
+        eban = {("2000029101", "10"): {
+            "badat": date(2026, 8, 1), "afnam": "10305", "ernam": "6000069", "bsart": "ZMNP",
+        }}
+        reservations = {("2000029101", "10"): ReservationRef(
+            number="1916164", created_on=date(2026, 7, 28), created_by="KKUNDERU",
+        )}
+
+        [filled] = with_requisition_details([line], eban, reservations)
+
+        assert filled.reservation == "1916164"
+        assert filled.reservation_created_on == date(2026, 7, 28)
+        assert filled.reservation_created_by == "KKUNDERU"
+        assert filled.pr_created_by == "6000069"
+
+    def test_a_line_no_reservation_names_keeps_nobody(self) -> None:
+        """A new-buy line, and the normal case rather than a gap: no repair
+        order raised it, so there is no user to find. The screens say "NA"
+        rather than "Not recorded" precisely because of this."""
+        line = repair_line(1, pr_number="2000029101", pr_item="10")
+        eban = {("2000029101", "10"): {
+            "badat": date(2026, 8, 1), "afnam": "OAR", "ernam": "GINCO", "bsart": "NB",
+        }}
+
+        [filled] = with_requisition_details([line], eban, {})
+
+        assert filled.reservation is None
+        assert filled.reservation_created_on is None
+        assert filled.reservation_created_by is None
+        # ERNAM survives: every line is raised from a requisition, and on a
+        # new purchase that desk is the only name the line has.
+        assert filled.pr_created_by == "GINCO"

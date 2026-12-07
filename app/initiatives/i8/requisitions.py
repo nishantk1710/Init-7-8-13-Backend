@@ -125,13 +125,20 @@ class RepairRequest:
 
     created_by: str | None = None
     """EBAN.ERNAM: the SAP user who keyed the PR in. Not the requester -- the
-    person who wanted the unit raised the reservation, and that is RKPF.USNAM,
-    which SAP does not send us yet."""
+    person who wanted the unit raised the reservation, and that is
+    :attr:`reservation_created_by` (RESB.USNAM), which SAP has sent since its
+    December 2026 transport."""
 
     reservation_created_on: date | None = None
     """RESB.CRDAT of the reservation that raised this PR: when it was
     created. RKPF is not in the feed, so this is the answer to the reservation
     date rather than RKPF-RSDAT (ruled 2-Dec-2026)."""
+
+    reservation_created_by: str | None = None
+    """RESB.USNAM of that reservation: who raised it, and so who wanted the
+    unit. The requester, where :attr:`created_by` is only the typist. A SAP
+    user ID; the name is looked up where it is served
+    (:mod:`app.shared.sap_user_names`)."""
 
 
 @dataclass(frozen=True)
@@ -171,11 +178,31 @@ def is_reservation_line_closed(resb_row: Mapping, cfg: I8Settings) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class ReservationRef:
+    """The repair order a PR came from: its number, when it was created, and
+    who created it.
+
+    A record rather than a tuple since 7-Dec-2026, when RESB.USNAM made it
+    three fields: ``reservation[1]`` read as a date at one call site and as
+    something else at the next is how the wrong column reaches a screen.
+    """
+
+    number: str
+    """RESB.RSNUM."""
+    created_on: object = None
+    """RESB.CRDAT."""
+    created_by: str | None = None
+    """RESB.USNAM: the SAP user who raised it. On a repair this is the
+    requester -- the person who wanted the unit off the machine -- which
+    EBAN.ERNAM is not."""
+
+
 def index_reservations(
     resb_rows: Iterable[Mapping], cfg: I8Settings
-) -> dict[tuple[str, str], tuple[str, object]]:
-    """``(BANFN, BNFPO) -> (RESB.RSNUM, RESB.CRDAT)``: the repair order each PR
-    came from, and when it was created.
+) -> dict[tuple[str, str], ReservationRef]:
+    """``(BANFN, BNFPO) -> ReservationRef``: the repair order each PR came
+    from, when it was created and by whom.
 
     The register shows this beside every line (23-Nov-2026). The rows are
     already read once per build for the open-PR and new-buy checks, so this is
@@ -187,7 +214,7 @@ def index_reservations(
     across builds, which a set's iteration order would not be. The detail page
     is where several would belong if anyone asks for them.
     """
-    reservations: dict[tuple[str, str], tuple[str, object]] = {}
+    reservations: dict[tuple[str, str], ReservationRef] = {}
     for row in resb_rows:
         if not is_repair_reservation_line(row, cfg):
             continue
@@ -196,10 +223,12 @@ def index_reservations(
             continue
         key = (row["banfn"], row["bnfpo"])
         current = reservations.get(key)
-        # The date travels with the number it belongs to, so the pair can
-        # never describe two different reservations.
-        if current is None or rsnum < current[0]:
-            reservations[key] = (rsnum, row.get("crdat"))
+        # The date and the user travel with the number they belong to, so the
+        # record can never describe two different reservations.
+        if current is None or rsnum < current.number:
+            reservations[key] = ReservationRef(
+                number=rsnum, created_on=row.get("crdat"), created_by=row.get("usnam")
+            )
     return reservations
 
 
@@ -423,6 +452,7 @@ def _build_request(
         repair_order=line["aufnr"] if line else None,
         reservation=(line["rsnum"] if line else None) or pr["rsnum"],
         reservation_created_on=line["crdat"] if line else None,
+        reservation_created_by=line["usnam"] if line else None,
         days_open=days,
         aging_bucket=aging_bucket(days, cfg.aging_band_boundaries_list),
     )
@@ -439,7 +469,8 @@ _RESERVATION_SQL = """
 -- (acquisitions.repair_order_references); is_repair_reservation_line still
 -- takes only the lines that name a PR here. The line text (SGTXT) carries the
 -- assistant's R-reference since 27-Oct-2026 (repair_references.py).
-select rsnum, rspos, matnr, werks, bwart, banfn, bnfpo, aufnr, xloek, kzear, sgtxt, crdat
+select rsnum, rspos, matnr, werks, bwart, banfn, bnfpo, aufnr, xloek, kzear, sgtxt, crdat,
+       usnam
 from v_resb
 where bwart = :movement_type
 """

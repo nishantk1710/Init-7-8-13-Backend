@@ -97,7 +97,13 @@ from typing import Any
 # version-9 payload constructs -- it defaults to empty -- and would serve a
 # register that flags nothing and never raises the repair-above-new-price
 # signal, with no way to tell that from a register with nothing to say.
-CODEC_VERSION = 10
+# 11 since 7-Dec-2026: RepairLine and RepairRequest gained
+# reservation_created_by, RESB.USNAM of the reservation behind the line -- the
+# requester a repair has never been able to name. A version-10 payload
+# constructs, the field defaults to None, and that is the problem: every
+# repair row would say "Not recorded" for a requester SAP has been sending
+# since its December transport, until the source data next changed.
+CODEC_VERSION = 11
 _ALLOWED = "app.initiatives.i8."
 
 
