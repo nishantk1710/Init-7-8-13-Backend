@@ -175,6 +175,10 @@ class ReservationLedgerEntryResponse(BaseModel):
     #: RKPF-USNAM: the SAP user who created the reservation -- the requester the
     #: Ledger shows for a Non-AI one. None until SAP's extract carries it.
     created_by: str | None = None
+    #: The name SAP gives that user (RESB NAME_TEXT), taken from any reservation
+    #: the same user created -- see app.shared.sap_user_names. None when SAP
+    #: sends no name for the user; the screen then shows ``created_by`` alone.
+    created_by_name: str | None = None
     #: RESB.SGTXT as loaded (or as the UAT overlay says).
     sgtxt: str | None = None
     #: A reservation that exists only in the UAT overlay (simulated).
