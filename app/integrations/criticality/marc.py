@@ -26,6 +26,11 @@ silently given a service level.
 not deliver to NULL, which row by row looks exactly like "blank in SAP". So MARC criticality counts as loaded only
 when at least one row carries an MAABC or TMABC value; until then every answer is "no tier" with :data:`NOT_LOADED`.
 
+**Read once, never filtered in SQL.** On Azure SQL ``n_marc`` is a view that normalises the material number, so a
+``WHERE material IN (...)`` cannot use an index: each batch scanned the whole view, and the I07 pipeline's ~68 batches
+(67k materials) stalled for over an hour on non-prod (7 Dec 2026). MARC is therefore read whole in one plain query --
+the Materials list's approach -- held for :data:`CACHE_SECONDS`, and every lookup is answered from memory.
+
 Reads ``n_marc`` -- the normalise view -- so both the CSV delivery and the workbook load work.
 If the delivery has no ``MAABC`` column the view has none either; that is reported as
 "not loaded", never as an outage.
@@ -53,17 +58,13 @@ from app.core.criticality import (
 from app.core.db import DatabaseNotConfiguredError, get_sessionmaker
 from app.core.logging import get_logger
 from app.integrations.criticality.report_parser import material_key
-from app.shared.plant_scope import sql_predicate
+from app.shared.plant_scope import IN_SCOPE_PLANTS
 
 logger = get_logger(__name__)
 
 SOURCE_NAME = "marc"
 
 NOT_LOADED = "MARC criticality (MAABC) not loaded"
-
-#: Materials per round trip; SQL Server refuses a statement with more than 2,100 parameters.
-_MANY_CHUNK = 1000
-
 
 def _has_columns(session) -> bool:
     """Whether MARC criticality is loaded: ``n_marc`` has the ABC indicator columns *and* at least one row carries
@@ -92,16 +93,29 @@ def _has_columns(session) -> bool:
         return False
 
 
-# --- Every material-plant at once (the Criticality page) -------------------------------------------------------
+# --- One whole read of MARC, shared by every lookup -----------------------------------------------------------
 
 #: How long a whole read of MARC's criticality is served before it is read again (the Materials list's interval).
 CACHE_SECONDS = 10 * 60
 
-_ALL_QUERY = f"""
+#: A plain read of the whole view -- no filter on the material, which the view cannot index.
+_ALL_QUERY = """
     SELECT material, plant, abc_indicator, abc_indicator_text
     FROM n_marc
-    WHERE material <> '' AND plant <> '' AND {sql_predicate("plant")}
+    WHERE material <> '' AND plant <> ''
 """
+
+_Pair = tuple[str | None, str | None]
+
+
+@dataclass(frozen=True)
+class _MarcRead:
+    """MARC's code and text per material-plant, as read once."""
+
+    #: ``(material as stored, plant) -> (code, text)``.
+    by_material_plant: dict[tuple[str, str], _Pair]
+    #: ``material_key(material) -> {plant: (code, text)}``, for lookups by any spelling of the number.
+    by_key: dict[str, dict[str, _Pair]]
 
 
 @dataclass(frozen=True)
@@ -117,42 +131,64 @@ class MarcEntry:
 
 
 _lock = threading.Lock()
-_cached: dict[tuple[str, str], MarcEntry] | None = None
+_read_cache: _MarcRead | None = None
+_entries_cache: dict[tuple[str, str], MarcEntry] | None = None
 _expires_at = 0.0
+
+
+def _marc(session: Session) -> _MarcRead | None:
+    """The whole of MARC's criticality, read once per :data:`CACHE_SECONDS`. ``None`` when MARC carries none."""
+    global _read_cache, _entries_cache, _expires_at
+    with _lock:
+        if _read_cache is not None and time.monotonic() < _expires_at:
+            return _read_cache
+        if not _has_columns(session):
+            return None
+        try:
+            rows = session.execute(text(_ALL_QUERY)).all()
+        except DBAPIError as exc:
+            session.rollback()
+            raise CriticalityNotConfiguredError(f"MARC criticality unreadable: {exc}") from exc
+        by_material_plant: dict[tuple[str, str], _Pair] = {}
+        by_key: dict[str, dict[str, _Pair]] = {}
+        for material, plant, code, label in rows:
+            stored, plant_code = (material or "").strip(), (plant or "").strip()
+            pair = ((code or "").strip().upper() or None, (label or "").strip() or None)
+            by_material_plant.setdefault((stored, plant_code), pair)
+            by_key.setdefault(material_key(stored), {}).setdefault(plant_code, pair)
+        _read_cache = _MarcRead(by_material_plant=by_material_plant, by_key=by_key)
+        _entries_cache, _expires_at = None, time.monotonic() + CACHE_SECONDS
+        logger.info("MARC criticality read: %d material-plants", len(by_material_plant))
+        return _read_cache
+
+
+def _entry(pair: _Pair) -> MarcEntry:
+    code, label = pair
+    return MarcEntry(tier=parse_abc_indicator(code, label), code=code, blank_in_sap=code is None and label is None)
 
 
 def all_entries(db: Session) -> dict[tuple[str, str], MarcEntry]:
     """``(material, plant) -> MarcEntry`` for every MARC row at the platform's plants, by the same rule as
-    :class:`MarcCriticalitySource`. One plain query, held for :data:`CACHE_SECONDS`.
+    :class:`MarcCriticalitySource` and from the same single read.
 
     Raises :class:`CriticalityNotLoadedError` when MARC carries no criticality at all.
     """
-    global _cached, _expires_at
+    global _entries_cache
+    read = _marc(db)
+    if read is None:
+        raise CriticalityNotLoadedError(NOT_LOADED)
     with _lock:
-        if _cached is not None and time.monotonic() < _expires_at:
-            return _cached
-        if not _has_columns(db):
-            raise CriticalityNotLoadedError(NOT_LOADED)
-        found: dict[tuple[str, str], MarcEntry] = {}
-        for material, plant, code, label in db.execute(text(_ALL_QUERY)).all():
-            clean_code = (code or "").strip().upper() or None
-            clean_label = (label or "").strip() or None
-            found.setdefault(
-                ((material or "").strip(), (plant or "").strip()),
-                MarcEntry(
-                    tier=parse_abc_indicator(clean_code, clean_label),
-                    code=clean_code,
-                    blank_in_sap=clean_code is None and clean_label is None,
-                ),
-            )
-        _cached, _expires_at = found, time.monotonic() + CACHE_SECONDS
-        return found
+        if _entries_cache is None or _read_cache is not read:
+            _entries_cache = {
+                key: _entry(pair) for key, pair in read.by_material_plant.items() if key[1] in IN_SCOPE_PLANTS
+            }
+        return _entries_cache
 
 
 def clear_cache() -> None:
-    global _cached, _expires_at
+    global _read_cache, _entries_cache, _expires_at
     with _lock:
-        _cached, _expires_at = None, 0.0
+        _read_cache, _entries_cache, _expires_at = None, None, 0.0
 
 
 class MarcCriticalitySource(CriticalitySource):
@@ -171,32 +207,11 @@ class MarcCriticalitySource(CriticalitySource):
         if not wanted:
             return {}
 
-        materials = sorted({material_key(key[0]) for key in wanted if (key[0] or "").strip()})
-        # (material, plant) -> (code, text) of that plant's MARC row; and every distinct pair per material for the
-        # plant-less ambiguity rule.
-        by_material_plant: dict[tuple[str, str], tuple[str | None, str | None]] = {}
-        by_material: dict[str, set[tuple[str | None, str | None]]] = {}
-        loaded = True
-        if materials:
+        read: _MarcRead | None = None
+        if any((key[0] or "").strip() for key in wanted):
             with self._session() as session:
-                loaded = _has_columns(session)
-                if loaded:
-                    for start in range(0, len(materials), _MANY_CHUNK):
-                        chunk = materials[start : start + _MANY_CHUNK]
-                        names = {f"m{i}": value for i, value in enumerate(chunk)}
-                        statement = text(
-                            "SELECT material, plant, abc_indicator, abc_indicator_text FROM n_marc "
-                            f"WHERE material IN ({', '.join(':' + name for name in names)})"
-                        )
-                        try:
-                            rows = session.execute(statement, names).all()
-                        except DBAPIError as exc:
-                            session.rollback()
-                            raise CriticalityNotConfiguredError(f"MARC criticality unreadable: {exc}") from exc
-                        for stored, plant_code, code, label in rows:
-                            pair = ((code or "").strip() or None, (label or "").strip() or None)
-                            by_material_plant.setdefault((stored, (plant_code or "").strip()), pair)
-                            by_material.setdefault(stored, set()).add(pair)
+                read = _marc(session)
+        loaded = read is not None
 
         results: dict[tuple[str, str | None], CriticalityResult] = {}
         for key in wanted:
@@ -217,10 +232,10 @@ class MarcCriticalitySource(CriticalitySource):
             if not loaded:
                 reason: str | None = NOT_LOADED
             elif plant is not None:
-                pair = by_material_plant.get((stored, plant))
+                pair = read.by_key.get(stored, {}).get(plant)
                 reason = None if pair is not None else f"{material} not present at plant {plant} in MARC"
             else:
-                pairs = by_material.get(stored, set())
+                pairs = set(read.by_key.get(stored, {}).values())
                 tiers = {parse_abc_indicator(*p) for p in pairs}
                 if not pairs:
                     reason = f"{material} not present in MARC"

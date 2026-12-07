@@ -37,6 +37,16 @@ def _factory(columns: bool = True, rows=ROWS):
     return sessionmaker(bind=engine)
 
 
+@pytest.fixture(autouse=True)
+def fresh_read():
+    """The reader keeps one whole read of MARC for ten minutes; every test starts without it."""
+    from app.integrations.criticality import marc
+
+    marc.clear_cache()
+    yield
+    marc.clear_cache()
+
+
 @pytest.fixture
 def source(monkeypatch):
     monkeypatch.setattr("app.integrations.criticality.marc.get_sessionmaker", lambda: _factory())
@@ -111,3 +121,25 @@ def test_the_factory_builds_marc_alone_with_no_zmm065_fallback(monkeypatch) -> N
     built = build_criticality_source(Settings(criticality_source="marc", database_url="mssql+pyodbc://x"))
     assert isinstance(built, MarcCriticalitySource)
     assert not isinstance(built, FallbackCriticalitySource)
+
+
+def test_many_keys_cost_one_read_and_a_repeat_costs_none(monkeypatch) -> None:
+    """The pipeline asks for ~67k materials. n_marc is a view that cannot be filtered by material efficiently, so
+    the reader must read it whole once -- never one query per batch -- and answer repeats from memory."""
+    from sqlalchemy import event
+
+    factory = _factory()
+    statements: list[str] = []
+    event.listen(factory.kw["bind"], "before_cursor_execute", lambda *a: statements.append(a[2]))
+    monkeypatch.setattr("app.integrations.criticality.marc.get_sessionmaker", lambda: factory)
+    source = MarcCriticalitySource()
+
+    keys = [(row[0], row[1]) for row in ROWS] + [(str(n), "1300") for n in range(5000)]
+    first = source.get_many(keys)
+    reads = [s for s in statements if "abc_indicator, abc_indicator_text" in s and "LIMIT" not in s.upper()]
+    assert len(reads) == 1 and "IN (" not in reads[0]
+    assert first[("101", "1300")].tier is CriticalityTier.DORMANT
+
+    statements.clear()
+    assert source.get_many(keys)[("102", "1300")].tier is CriticalityTier.CAPITAL
+    assert not [s for s in statements if "abc_indicator, abc_indicator_text" in s and "LIMIT" not in s.upper()]
