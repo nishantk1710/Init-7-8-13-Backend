@@ -50,6 +50,16 @@ KNOWN_EMPTY: frozenset[str] = frozenset()
 # ChangeDocItemSet, BatchStockSet).
 NO_COUNT: frozenset[str] = frozenset()
 
+# Sets SAP serves without reliable $skip paging, ordered or not. Measured on QA,
+# 4 Dec 2026: 60,000 rows of ReservationRequestDetailsSet paged in 5,000s came
+# back as 47,864 distinct requests ordered by Resreqnr and 44,064 unordered;
+# ReservationRequestItemSet the same (55,000 read, 41,690 distinct). They are
+# only ever read in single requests of at most fetch.SINGLE_PAGE_TOP rows, and
+# a full one is refused: a delta window in one request, or one request per day
+# when it would not fit; children by key, fifty keys to a request; whole only by
+# ``--first-load`` (first_load.READ_BY), never by a full pull.
+UNPAGEABLE: frozenset[str] = frozenset({"ReservationRequestDetailsSet", "ReservationRequestItemSet"})
+
 # Key fields SAP leaves blank on purpose, where blank is a value to match on.
 #
 # MBEW's valuation type (BWTAR) is empty for every material valued as a whole
@@ -437,6 +447,11 @@ class IngestSpec:
     @property
     def expects_rows(self) -> bool:
         return self.entity_set.name not in KNOWN_EMPTY
+
+    @property
+    def pageable(self) -> bool:
+        """Whether SAP pages this set reliably with ``$skip`` (``UNPAGEABLE``)."""
+        return self.entity_set.name not in UNPAGEABLE
 
     @property
     def countable(self) -> bool:

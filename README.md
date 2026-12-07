@@ -579,9 +579,9 @@ HTTP 400.
 ### Large OData-only tables: the first load
 
 ```bash
-python -m app.ingest --first-load --set ReservationRequestDetailsSet
-python -m app.ingest --first-load --set ReservationRequestItemSet
-python -m app.ingest --first-load --set ReservationRequestItemSet --start-at 340000   # resume
+python -m app.ingest --first-load --set ReservationRequestDetailsSet   # one request per day
+python -m app.ingest --first-load --set ReservationRequestItemSet      # by the headers' request numbers
+python -m app.ingest --first-load --set RequestApprovalSet             # paged
 ```
 
 The reservation requests (SAP's December 2026 transport: ZMM_RESREQ,
@@ -590,10 +590,14 @@ builds `raw_zmm_resreq` and `raw_zmm_resreq_itm` (`app/ingest/odata_tables.py`).
 At 230,080 and 568,018 rows on QA they are too big for the usual "empty table,
 so pull it whole" baseline, which holds the set in memory and merges it in one
 transaction. So the hourly delta leaves them out, and says so every cycle,
-until `--first-load` has filled their tables: it pages the set in key order,
-merges every `--block` rows (20,000 by default), holds the delta's lock while
-it runs, and compares the keys read with SAP's `$count` at the end. It can be
-re-run; a failed run prints the row to resume from. After it, the headers go
+until `--first-load` has filled their tables. SAP does not page these two
+sets (`$skip` repeats rows, ordered or not; a `Crdat` date range answers the
+whole set -- measured on QA, 4 Dec 2026), so the headers are read one
+`Crdat eq <day>` request at a time and the items by their headers' `Resreqnr`,
+fifty to a request, each in a single page. Every other set is paged in key
+order (`--start-at` resumes one). Rows are merged every `--block` rows (20,000
+by default) under the delta's lock, and the keys read are compared with SAP's
+`$count` at the end. Any load can be re-run. After it, the headers go
 by `Crdat` with a 30-day look-back, the items through their headers'
 `Resreqnr`, and open requests are re-read by key with the open documents
 (`OPEN_DOCS_SETS`). The approval matrix (`RequestApprovalSet`) and the
