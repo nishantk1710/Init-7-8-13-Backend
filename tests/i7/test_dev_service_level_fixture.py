@@ -47,6 +47,13 @@ def test_loading_the_mock_produces_a_configured_policy():
         assert 0.0 < level <= 1.0
 
 
+def test_mock_defines_dormant_and_capital():
+    """MARC's two extra tiers: Dormant like Normal, Capital like Impact (proposed, pending Vedanta sign-off)."""
+    mock = load_mock_service_level_policy()
+    assert mock.service_level_for(Criticality.DORMANT) == mock.service_level_for(Criticality.NORMAL) == 0.85
+    assert mock.service_level_for(Criticality.CAPITAL) == mock.service_level_for(Criticality.IMPACT) == 0.95
+
+
 def test_mock_never_defines_obsolete():
     """OBSOLETE never reaches a safety-stock calculation (inventory/service.py's
     OBSOLETE_TIER short-circuit), so the mock correctly has nothing for it --

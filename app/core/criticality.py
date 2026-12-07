@@ -73,10 +73,10 @@ class UnknownCriticalitySourceError(CriticalityError):
 
 
 class CriticalityTier(str, Enum):
-    """The five ZMM065 criticality tiers.
+    """The criticality tiers: ZMM065's five, plus MARC's DORMANT and CAPITAL.
 
-    These are the exact values carried in the delivered extracts -- verified
-    across both plants, where they are the *only* five that occur:
+    The first five are the exact values carried in the delivered ZMM065 extracts -- verified
+    across both plants, where they are the *only* five that occur there:
 
         NORMAL      7301 (BMM) + 5392 (GB)
         OBSOLETE    2802       +  326
@@ -95,6 +95,39 @@ class CriticalityTier(str, Enum):
     INSURANCE = "INSURANCE"
     NORMAL = "NORMAL"
     OBSOLETE = "OBSOLETE"
+    # The two added by SAP's December 2026 transport, carried only by MARC (MAABC ``D`` / ``K``). The ZMM065
+    # reports never contain them. See :func:`parse_abc_indicator`.
+    DORMANT = "DORMANT"
+    CAPITAL = "CAPITAL"
+
+
+#: MARC's ABC indicator (``MAABC``) as VZI uses it for criticality; ``TMABC`` carries the text.
+ABC_CODES: dict[str, CriticalityTier] = {
+    "A": CriticalityTier.CRITICAL,
+    "B": CriticalityTier.IMPACT,
+    "C": CriticalityTier.NORMAL,
+    "D": CriticalityTier.DORMANT,
+    "I": CriticalityTier.INSURANCE,
+    "K": CriticalityTier.CAPITAL,
+    "O": CriticalityTier.OBSOLETE,
+}
+
+
+def parse_abc_indicator(code: str | None, text: str | None = None) -> CriticalityTier | None:
+    """The tier MARC's ``MAABC`` code / ``TMABC`` text states.
+
+    The code is authoritative; the text is read only when the code is blank. Both blank is
+    SAP saying nothing, which VZI treats as NORMAL. A code or text that is present but is not one
+    of the seven (``Z``, ``G``, ``X``, ``Y`` in the 2026-12 delivery) is *not* coerced: it returns
+    ``None``, like every other provider, because criticality drives the service level.
+    """
+    cleaned_code = (code or "").strip().upper()
+    if cleaned_code:
+        return ABC_CODES.get(cleaned_code)
+    cleaned_text = (text or "").strip()
+    if cleaned_text:
+        return parse_tier(cleaned_text)
+    return CriticalityTier.NORMAL
 
 
 #: Severity ranking, most severe first. Used only where a caller must break a
@@ -104,7 +137,9 @@ SEVERITY_ORDER: tuple[CriticalityTier, ...] = (
     CriticalityTier.CRITICAL,
     CriticalityTier.IMPACT,
     CriticalityTier.INSURANCE,
+    CriticalityTier.CAPITAL,
     CriticalityTier.NORMAL,
+    CriticalityTier.DORMANT,
     CriticalityTier.OBSOLETE,
 )
 
@@ -316,7 +351,7 @@ class FallbackCriticalitySource(CriticalitySource):
 
 # --- Factory --------------------------------------------------------------
 
-SOURCES = ("zmm065", "zzcritic")
+SOURCES = ("zmm065", "zzcritic", "marc")
 
 
 def build_criticality_source(settings: Settings | None = None) -> CriticalitySource:
@@ -326,13 +361,21 @@ def build_criticality_source(settings: Settings | None = None) -> CriticalitySou
     process-wide settings, the same way ``build_storage`` is.
     """
     settings = settings or get_settings()
-    choice = (settings.criticality_source or "zmm065").strip().lower()
+    choice = (settings.criticality_source or "marc").strip().lower()
 
     if choice == "zmm065":
         from app.integrations.criticality.zmm065 import Zmm065CriticalitySource
 
         logger.info("Criticality source: zmm065 (local ZMM065 extracts).")
         return Zmm065CriticalitySource()
+
+    if choice == "marc":
+        from app.integrations.criticality.marc import MarcCriticalitySource
+
+        # MARC (MAABC / TMABC) is the only source: no fallback to the ZMM065 reports. A material-plant MARC
+        # does not carry answers "no tier" with the reason.
+        logger.info("Criticality source: marc.")
+        return MarcCriticalitySource()
 
     if choice == "zzcritic":
         from app.integrations.criticality.zmm065 import Zmm065CriticalitySource

@@ -19,9 +19,9 @@
 # Replace this file's values (never this file's *shape*) the moment Vedanta
 # signs the real matrix, and delete the dev flag once that lands.
 #
-# Keys are the five ZMM065 tiers as they actually occur in the data
+# Keys are the criticality tiers (five ZMM065 tiers plus MARC's DORMANT and CAPITAL) as they occur in the data
 # (app.core.criticality.CriticalityTier) -- CRITICAL, IMPACT, INSURANCE,
-# NORMAL, OBSOLETE. OBSOLETE is present in the shared enum but deliberately
+# NORMAL, DORMANT, CAPITAL, OBSOLETE. OBSOLETE is present in the shared enum but deliberately
 # has no entry here: I07 never recommends safety stock for OBSOLETE
 # materials (inventory/service.py's OBSOLETE_TIER short-circuit), so a
 # service level for it would never be looked up and including one here
@@ -38,3 +38,8 @@ service_level_by_criticality:
   IMPACT: 0.95
   INSURANCE: 0.90
   NORMAL: 0.85
+  # Added with MARC's MAABC/TMABC (SAP December 2026 transport). PROPOSED, not Vedanta-signed:
+  # DORMANT rarely moves, so a high level only ties up capital (same as NORMAL); CAPITAL is
+  # expensive and long-lead, so a stockout costs more than carrying it (same as IMPACT).
+  DORMANT: 0.85
+  CAPITAL: 0.95

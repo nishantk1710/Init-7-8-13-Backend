@@ -725,17 +725,18 @@ class Settings(BaseSettings):
     # --- Criticality (W3.4) -----------------------------------------------
     #
     # Where material criticality is read from. I07, I08 and I13 never read this
-    # -- they call get_criticality_source(). Defaults to the delivered ZMM065
-    # extracts, which are the only confirmed source today.
+    # -- they call get_criticality_source(). Defaults to MARC: VZI keeps the
+    # criticality on MARC's ABC indicator, so nobody uploads a monthly report.
     #
-    #   zmm065   the delivered ZMM065 aging reports (default)
+    #   marc     MARC MAABC (code) / TMABC (text) via n_marc, no fallback (default)
+    #   zmm065   the uploaded ZMM065 reports -- only if named explicitly
     #   zzcritic MARC-ZZCRITIC, falling back to zmm065
     #
     # ZZCRITIC is the preferred source in principle, but the CPI service does
     # not expose it and its contents are unconfirmed, so selecting it today
     # resolves every lookup through the fallback -- visibly. See
     # app/integrations/criticality/zzcritic.py for what would change that.
-    criticality_source: str = "zmm065"
+    criticality_source: str = "marc"
 
     @property
     def criticality_configured(self) -> bool:
@@ -744,8 +745,8 @@ class Settings(BaseSettings):
         ZMM065 reads the seeded raw tables, so it needs the database; ZZCRITIC
         falls back to ZMM065 and therefore needs the same.
         """
-        choice = (self.criticality_source or "zmm065").strip().lower()
-        if choice in ("zmm065", "zzcritic"):
+        choice = (self.criticality_source or "marc").strip().lower()
+        if choice in ("zmm065", "zzcritic", "marc"):
             return bool(self.database_url)
         return False
 

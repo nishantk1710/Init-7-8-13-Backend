@@ -271,6 +271,9 @@ def test_criticality_uses_sap_taxonomy_not_the_ui_scale():
         "INSURANCE",
         "NORMAL",
         "OBSOLETE",
+        # MARC's ABC indicator (SAP December 2026 transport): D and K.
+        "DORMANT",
+        "CAPITAL",
     }
 
 
