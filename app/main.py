@@ -117,6 +117,12 @@ def _warm_on_startup(settings: Settings) -> None:
 
             material_facts.start_loading()
 
+            # SAP user ID -> name (RESB-USNAM -> NAME_TEXT) for the Reservations
+            # tab's requester: one GROUP BY over n_resb, not waited for.
+            from app.shared import sap_user_names
+
+            sap_user_names.start_loading()
+
             # I08 now, when a stored snapshot is ready: it is a load (see the
             # docstring), and no I08 route reads what the two loaders below
             # produce -- the I13 ledger takes the delivery dates, the assistant's

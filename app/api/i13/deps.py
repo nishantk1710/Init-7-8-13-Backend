@@ -18,6 +18,7 @@ from app.initiatives.i13.snapshot_store.reader import SqlSnapshot
 from app.initiatives.i13.expected_delivery import attach_expected_delivery
 from app.shared.material_facts import attach_material_facts
 from app.shared.material_names import attach_material_names
+from app.shared.sap_user_names import attach_sap_user_names
 
 T = TypeVar("T")
 
@@ -125,6 +126,23 @@ def with_expected_delivery() -> Callable[[Callable[..., Any]], Callable[..., Any
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             result = route(*args, **kwargs)
             attach_expected_delivery(result if isinstance(result, list) else [result])
+            return result
+
+        return wrapper
+
+    return decorate
+
+
+def with_sap_user_names() -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Fill ``created_by_name`` from ``created_by`` (RESB-USNAM) on a route's
+    rows: the name SAP gives that user (RESB NAME_TEXT). Reads the in-memory
+    map only (see ``app.shared.sap_user_names``): no query on the route."""
+
+    def decorate(route: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(route)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            result = route(*args, **kwargs)
+            attach_sap_user_names(result if isinstance(result, list) else [result])
             return result
 
         return wrapper
