@@ -95,7 +95,7 @@ from app.initiatives.i8.service import (
     peek_unscreened_count,
 )
 from app.initiatives.i8.universe import UniverseRow
-from app.initiatives.i13.session_link import session_references
+from app.initiatives.i13.session_link import session_references, session_requesters, session_signed_in_users
 from app.shared import get_criticality_source
 
 router = APIRouter(prefix="/i8", tags=["i8 - refurbishable spares"])
@@ -194,10 +194,15 @@ def _sorted_rows(
     share a day keep a fixed sequence, and a page boundary falls in the same
     place on every request. Without it two rows with equal days could swap
     between pages and one would be served twice while another vanished.
+
+    **A closed line sorts after every open one** (7-Dec-2026): the register
+    shows it as Received or Closed rather than a count of days, so it is not
+    "open" for any number of days to sort by.
     """
     def key(row: RepairLine | RepairRequest):
-        value = getattr(row, "days_open", None)
-        return (value is None, -value if (descending and value is not None) else value or 0, row.key)
+        closed = getattr(row, "line_status", None) == CLOSED
+        value = None if closed else getattr(row, "days_open", None)
+        return (closed, value is None, -value if (descending and value is not None) else value or 0, row.key)
 
     return tuple(sorted(rows, key=key))
 
@@ -286,21 +291,31 @@ def _request_chain(
 
 
 def _with_session_references(db: Session, chains: list[RepairChain]) -> list[RepairChain]:
-    """The rows, each with how its declaration's session is quoted on screen.
+    """The rows, each with how its declaration's session is quoted on screen,
+    and -- for a line raised through the assistant -- that session's typed
+    Requester and who was signed in (the register's Requester and Created by,
+    7-Dec-2026).
 
     A request line's session ID is internal: the requester only ever saw
-    ``R.../n``. One query for the page; the ID stands in for a session that is
-    no longer on record.
+    ``R.../n``. One query each for the page; the ID stands in for a session
+    that is no longer on record.
     """
-    refs = session_references(
-        db, {c.declaration_session_id for c in chains if c.declaration_session_id}
-    )
+    ids = {c.declaration_session_id for c in chains if c.declaration_session_id}
+    refs = session_references(db, ids)
+    typed = session_requesters(db, ids)
+    signed_in = session_signed_in_users(db, ids)
+
+    def update(sid: str) -> dict:
+        name, email = signed_in.get(sid, (None, None))
+        return {
+            "declaration_session_reference": refs.get(sid, sid),
+            "requested_for": typed.get(sid),
+            "created_by_user": name,
+            "created_by_user_email": email or None,
+        }
+
     return [
-        c.model_copy(
-            update={"declaration_session_reference": refs.get(c.declaration_session_id, c.declaration_session_id)}
-        )
-        if c.declaration_session_id
-        else c
+        c.model_copy(update=update(c.declaration_session_id)) if c.declaration_session_id else c
         for c in chains
     ]
 

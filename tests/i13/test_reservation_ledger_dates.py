@@ -85,3 +85,56 @@ def test_the_response_carries_created_by_beside_the_typed_requester() -> None:
     response = route._to_response(entry)
     assert response.created_by == "VZI1234"
     assert response.requester_name is None  # Non-AI: nothing typed in the assistant
+
+
+def test_the_response_carries_the_goods_recipient_beside_who_created_it() -> None:
+    """7 Dec 2026: Requester = RESB-WEMPF (as typed), Created by = RKPF-USNAM."""
+    entry = dataclasses.replace(
+        _ledger_entry(reservation_number="2041345", reservation_item="1"),
+        created_by="KKUNDERU", goods_recipient="Leon Boyce",
+    )
+    response = route._to_response(entry)
+    assert response.goods_recipient == "Leon Boyce"
+    assert response.created_by == "KKUNDERU"
+
+
+def test_an_assistant_reservation_is_created_by_whoever_was_signed_in() -> None:
+    """7 Dec 2026: Created by of an assistant reservation is the signed-in user
+    (name + e-mail); a Non-AI one, or a session with no real sign-in, has none."""
+    linked = _ledger_entry(reservation_number="2041345", reservation_item="1")
+    other = _ledger_entry(ledger_id="L2", reservation_number="219937", reservation_item="2")
+    sessions = {("2041345", "1"): "S1N8AXM48P"}
+    signed_in = {"S1N8AXM48P": ("Mike Smith", "mike.smith@example.com")}
+
+    mine = route._to_response(linked, sessions, signed_in=signed_in)
+    assert (mine.created_by_user, mine.created_by_user_email) == ("Mike Smith", "mike.smith@example.com")
+    theirs = route._to_response(other, sessions, signed_in=signed_in)
+    assert (theirs.created_by_user, theirs.created_by_user_email) == (None, None)
+
+
+def test_only_a_real_signed_in_person_counts(monkeypatch) -> None:
+    """With sign-in off a session records a test login or a placeholder; the
+    sign-in directory does not know it, so that session is left out."""
+    from app.core import user_directory
+    from app.initiatives.i13.session_link import session_signed_in_users
+
+    class _Db:
+        def execute(self, _statement):
+            return self
+
+        def all(self):
+            return [("S1", "oid-mike"), ("S2", "simone"), ("S3", "UNAUTHENTICATED_LOCAL_USER"), ("S4", "oid-ann")]
+
+    asked = []
+
+    def names_for(db, oids):
+        asked.append(set(oids))
+        return {"oid-mike": ("Mike Smith", "mike.smith@example.com"), "oid-ann": ("", "ann@example.com")}
+
+    monkeypatch.setattr(user_directory, "names_for", names_for)
+    assert session_signed_in_users(_Db(), ["S1", "S2", "S3", "S4"]) == {
+        "S1": ("Mike Smith", "mike.smith@example.com"),
+        "S4": ("ann@example.com", "ann@example.com"),
+    }
+    assert asked == [{"oid-mike", "simone", "UNAUTHENTICATED_LOCAL_USER", "oid-ann"}]
+    assert session_signed_in_users(_Db(), []) == {}

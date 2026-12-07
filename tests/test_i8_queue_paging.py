@@ -1267,6 +1267,17 @@ class TestSortingTheRegister:
         assert [i["daysOpen"] for i in listing(queues, sort="daysOpen")["items"]] == [5, None]
         assert [i["daysOpen"] for i in listing(queues, sort="-daysOpen")["items"]] == [5, None]
 
+    def test_a_closed_line_sorts_after_every_open_one_either_way(self, queues) -> None:
+        """7-Dec-2026: a closed line shows Received or Closed, not a count of
+        days, so sorting by Days open puts it after the open lines."""
+        queues.lines = (
+            repair_line(1, days_open=400, line_status="CLOSED"),
+            repair_line(2, days_open=10),
+            repair_line(3, days_open=90),
+        )
+        assert [i["daysOpen"] for i in listing(queues, sort="daysOpen", lineStatus="all")["items"]] == [10, 90, 400]
+        assert [i["daysOpen"] for i in listing(queues, sort="-daysOpen", lineStatus="all")["items"]] == [90, 10, 400]
+
     def test_sorting_spans_pages_not_just_one(self, queues) -> None:
         """The bug this guards: sorting after paging. Page 2 must hold the
         rows that really come second, not the second page re-ordered."""

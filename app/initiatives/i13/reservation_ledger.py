@@ -167,6 +167,7 @@ def _attach_reservation(
                 requirement_date=requirement_date,
                 created_on=reservation.get("Crdat"),
                 created_by=reservation.get("Usnam"),
+                goods_recipient=(reservation.get("Wempf") or "").strip() or None,
                 pr_number=banfn,
                 pr_item=bnfpo,
                 po_number=po_number,

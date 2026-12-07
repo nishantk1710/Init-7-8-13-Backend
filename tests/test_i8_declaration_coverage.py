@@ -208,6 +208,7 @@ class TestRequisitionDetails:
         }}
         reservations = {("2000029101", "10"): ReservationRef(
             number="1916164", created_on=date(2026, 7, 28), created_by="KKUNDERU",
+            goods_recipient="Leon Boyce",
         )}
 
         [filled] = with_requisition_details([line], eban, reservations)
@@ -215,6 +216,7 @@ class TestRequisitionDetails:
         assert filled.reservation == "1916164"
         assert filled.reservation_created_on == date(2026, 7, 28)
         assert filled.reservation_created_by == "KKUNDERU"
+        assert filled.reservation_goods_recipient == "Leon Boyce"
         assert filled.pr_created_by == "6000069"
 
     def test_a_line_no_reservation_names_keeps_nobody(self) -> None:
@@ -231,6 +233,7 @@ class TestRequisitionDetails:
         assert filled.reservation is None
         assert filled.reservation_created_on is None
         assert filled.reservation_created_by is None
+        assert filled.reservation_goods_recipient is None
         # ERNAM survives: every line is raised from a requisition, and on a
         # new purchase that desk is the only name the line has.
         assert filled.pr_created_by == "GINCO"

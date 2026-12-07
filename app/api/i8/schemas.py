@@ -216,25 +216,32 @@ class RepairChain(I8Model):
     Deliberately NOT called `requester`: that name is taken on this model and
     means the department code (AFNAM), which is a different thing."""
 
-    raised_by_name: str | None = None
-    """That user's name, where SAP knows it (:mod:`app.shared.sap_user_names`).
-
-    Null is routine and not a fault: the map is built from the reservation
-    extract, so a user who has only ever raised requisitions is not in it, and
-    nor is a desk account. The screen then shows the ID alone -- never a
-    made-up name, the same rule the department list keeps."""
+    # No name beside raised_by (7-Dec-2026): the register shows EBAN.ERNAM as
+    # SAP holds it. The user-name map is built from the reservation extract,
+    # so it named only the PR users who had also raised a reservation; SAP is
+    # to send ERNAM's own name, and that is what the register will show.
 
     reserved_by: str | None = None
-    """RESB.USNAM: who raised the reservation, which on a repair is the person
-    who actually wanted the unit. Sent since SAP's December 2026 transport.
+    """RESB.USNAM: the SAP user who created the reservation -- the register's
+    Created by on a repair raised directly in SAP (7-Dec-2026). Sent since
+    SAP's December 2026 transport.
 
     Null for ever on a new purchase, which has no reservation: the screens
     must say that differently from "we expect this and do not have it"."""
 
     reserved_by_name: str | None = None
-    """That user's name, where SAP knows it. Same source and same rule as
-    :attr:`raised_by_name`, but much better covered -- the map is built from
-    exactly the table this ID comes from."""
+    """That user's name, where SAP knows it (:mod:`app.shared.sap_user_names`,
+    built from exactly the table this ID comes from). Null when SAP sends no
+    name: the screen then shows the ID alone."""
+
+    goods_recipient: str | None = None
+    """RESB.WEMPF of the same reservation, exactly as typed in SAP: the
+    register's Requester on a repair raised directly in SAP (7-Dec-2026). Free
+    text -- a name, a user ID, a role or a place. Null on a new purchase (no
+    reservation) and where it was left blank.
+
+    Not called ``requester``: that name is taken on this model by the
+    department code (AFNAM)."""
 
     reservation_date: date | None = None
     """RESB.CRDAT, when the reservation was created: RKPF-RSDAT for a manual
@@ -397,6 +404,20 @@ class RepairChain(I8Model):
     """How that session is quoted on screen (4-Nov-2026): ``R.../n`` for a line
     of a request, the session ID for an older single-material session. Null
     exactly when ``declaration_session_id`` is."""
+
+    requested_for: str | None = None
+    """The name typed in that assistant session's Requester box: the
+    register's Requester on a line raised through the assistant (7-Dec-2026).
+    Typed, not identity. Null with no session, or nothing typed."""
+
+    created_by_user: str | None = None
+    """Who was signed in when that assistant session ran, by the name they
+    signed in with: the register's Created by on a line raised through the
+    assistant. Real sign-in only -- null with sign-in off, and the screen then
+    falls back to :attr:`reserved_by`."""
+
+    created_by_user_email: str | None = None
+    """That signed-in user's e-mail, shown beneath the name."""
 
 
 class RegisterMeta(I8Model):

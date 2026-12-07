@@ -172,9 +172,18 @@ class ReservationLedgerEntryResponse(BaseModel):
     #: The name in the assistant's Requester box, for a reservation linked to a
     #: session. None for a reservation raised directly in SAP (Non-AI).
     requester_name: str | None = None
-    #: RKPF-USNAM: the SAP user who created the reservation -- the requester the
-    #: Ledger shows for a Non-AI one. None until SAP's extract carries it.
+    #: RKPF-USNAM: the SAP user who created the reservation (Created by). None
+    #: where SAP sends none (MII interface rows, SAP-generated reservations).
     created_by: str | None = None
+    #: RESB-WEMPF, the goods recipient: free text typed in SAP (a name, a user
+    #: ID, a role or a place). The Requester of a Non-AI reservation.
+    goods_recipient: str | None = None
+    #: Assistant reservations: who was signed in when the assistant ran, by
+    #: the name and e-mail they signed in with. Only for a real sign-in (None
+    #: with sign-in off); the screen's Created by then falls back to
+    #: ``created_by`` (the SAP user who keyed it into SAP).
+    created_by_user: str | None = None
+    created_by_user_email: str | None = None
     #: The name SAP gives that user (RESB NAME_TEXT), taken from any reservation
     #: the same user created -- see app.shared.sap_user_names. None when SAP
     #: sends no name for the user; the screen then shows ``created_by`` alone.

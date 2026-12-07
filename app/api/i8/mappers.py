@@ -174,11 +174,11 @@ def repair_chain(
         sap_doc_type=getattr(line, "pr_doc_type", None),
         flagged=flagged,
         raised_by=getattr(line, "pr_created_by", None),
-        raised_by_name=sap_user_names.name_for(getattr(line, "pr_created_by", None)),
         reserved_by=getattr(line, "reservation_created_by", None),
         reserved_by_name=sap_user_names.name_for(
             getattr(line, "reservation_created_by", None)
         ),
+        goods_recipient=getattr(line, "reservation_goods_recipient", None),
         reservation_date=getattr(line, "reservation_created_on", None),
         reservation=line.reservation,
         vendor=line.vendor,
@@ -276,11 +276,11 @@ def request_chain(
         sap_doc_type=getattr(request, "document_type", None),
         flagged=flagged,
         raised_by=getattr(request, "created_by", None),
-        raised_by_name=sap_user_names.name_for(getattr(request, "created_by", None)),
         reserved_by=getattr(request, "reservation_created_by", None),
         reserved_by_name=sap_user_names.name_for(
             getattr(request, "reservation_created_by", None)
         ),
+        goods_recipient=getattr(request, "reservation_goods_recipient", None),
         reservation_date=getattr(request, "reservation_created_on", None),
         reservation=request.reservation,
         vendor=None,

@@ -103,7 +103,10 @@ from typing import Any
 # constructs, the field defaults to None, and that is the problem: every
 # repair row would say "Not recorded" for a requester SAP has been sending
 # since its December transport, until the source data next changed.
-CODEC_VERSION = 11
+# 12 since 7-Dec-2026: RepairLine and RepairRequest gained
+# reservation_goods_recipient (RESB.WEMPF, the register's Requester). Same
+# reason as 11: a version-11 payload would say "Not recorded" on every row.
+CODEC_VERSION = 12
 _ALLOWED = "app.initiatives.i8."
 
 

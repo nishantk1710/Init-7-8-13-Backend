@@ -135,10 +135,13 @@ class RepairRequest:
     date rather than RKPF-RSDAT (ruled 2-Dec-2026)."""
 
     reservation_created_by: str | None = None
-    """RESB.USNAM of that reservation: who raised it, and so who wanted the
-    unit. The requester, where :attr:`created_by` is only the typist. A SAP
-    user ID; the name is looked up where it is served
-    (:mod:`app.shared.sap_user_names`)."""
+    """RESB.USNAM of that reservation: the SAP user who created it -- the
+    register's Created by. A SAP user ID; the name is looked up where it is
+    served (:mod:`app.shared.sap_user_names`)."""
+
+    reservation_goods_recipient: str | None = None
+    """RESB.WEMPF of that reservation, as typed: the register's Requester
+    (7-Dec-2026). Free text -- a name, a user ID, a role or a place."""
 
 
 @dataclass(frozen=True)
@@ -193,9 +196,15 @@ class ReservationRef:
     created_on: object = None
     """RESB.CRDAT."""
     created_by: str | None = None
-    """RESB.USNAM: the SAP user who raised it. On a repair this is the
-    requester -- the person who wanted the unit off the machine -- which
-    EBAN.ERNAM is not."""
+    """RESB.USNAM: the SAP user who raised it -- the register's Created by."""
+    goods_recipient: str | None = None
+    """RESB.WEMPF, the goods recipient, as typed: the register's Requester
+    on a repair raised directly in SAP (7-Dec-2026)."""
+
+
+def _typed(value: object) -> str | None:
+    """Free text as typed in SAP, or None when blank (RESB.WEMPF)."""
+    return (str(value).strip() or None) if value is not None else None
 
 
 def index_reservations(
@@ -227,7 +236,10 @@ def index_reservations(
         # record can never describe two different reservations.
         if current is None or rsnum < current.number:
             reservations[key] = ReservationRef(
-                number=rsnum, created_on=row.get("crdat"), created_by=row.get("usnam")
+                number=rsnum,
+                created_on=row.get("crdat"),
+                created_by=row.get("usnam"),
+                goods_recipient=_typed(row.get("wempf")),
             )
     return reservations
 
@@ -453,6 +465,7 @@ def _build_request(
         reservation=(line["rsnum"] if line else None) or pr["rsnum"],
         reservation_created_on=line["crdat"] if line else None,
         reservation_created_by=line["usnam"] if line else None,
+        reservation_goods_recipient=_typed(line.get("wempf")) if line else None,
         days_open=days,
         aging_bucket=aging_bucket(days, cfg.aging_band_boundaries_list),
     )
@@ -470,7 +483,7 @@ _RESERVATION_SQL = """
 -- takes only the lines that name a PR here. The line text (SGTXT) carries the
 -- assistant's R-reference since 27-Oct-2026 (repair_references.py).
 select rsnum, rspos, matnr, werks, bwart, banfn, bnfpo, aufnr, xloek, kzear, sgtxt, crdat,
-       usnam
+       usnam, wempf
 from v_resb
 where bwart = :movement_type
 """

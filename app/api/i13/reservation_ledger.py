@@ -29,6 +29,7 @@ from app.initiatives.i13.session_link import (
     session_plan_windows,
     session_references,
     session_requesters,
+    session_signed_in_users,
 )
 from app.initiatives.i13.snapshot import I13Snapshot
 from app.initiatives.i13.snapshot_store.reader import SqlSnapshot
@@ -83,6 +84,12 @@ def _session_links(db: Session) -> tuple[dict[tuple[str, str], str], dict[str, s
     return sessions, session_references(db, ids), session_requesters(db, ids)
 
 
+def _signed_in(db: Session, entries, sessions: Mapping[tuple[str, str], str]) -> dict[str, tuple[str, str]]:
+    """Who was signed in for each assistant session on a page (that page only)."""
+    keys = [(e.reservation_number, e.reservation_item) for e in entries]
+    return session_signed_in_users(db, {sessions[k] for k in keys if k in sessions})
+
+
 class _Dates:
     """The planned window of the assistant session each reservation on a page
     is linked to (read for that page only -- the plan table is small), and the
@@ -113,21 +120,27 @@ def _to_response(
     references: Mapping[str, str] | None = None,
     requesters: Mapping[str, str] | None = None,
     dates: _Dates | None = None,
+    signed_in: Mapping[str, tuple[str, str]] | None = None,
 ) -> ReservationLedgerEntryResponse:
     attribution = attribute_consumption(entry)
     response = ReservationLedgerEntryResponse.model_validate(entry)
     key = (entry.reservation_number, entry.reservation_item)
     session_id = (sessions or {}).get(key)
+    user = (signed_in or {}).get(session_id) if session_id else None
     return response.model_copy(
         update={
             "attribution_status": attribution.status,
             "attribution_evidence": attribution.evidence,
             "session_id": session_id,
             "session_reference": (references or {}).get(session_id, session_id) if session_id else None,
-            # The name typed in the assistant. A Non-AI reservation has none;
-            # its requester is ``created_by`` (RKPF-USNAM), copied from the
-            # entry. RESB-WEMPF is the goods recipient, not who asked.
+            # The name typed in the assistant. A Non-AI reservation has none.
+            # ``goods_recipient`` (RESB-WEMPF, the tab's Requester) and
+            # ``created_by`` (RKPF-USNAM, Created by) are copied from the entry.
             "requester_name": (requesters or {}).get(session_id) if session_id else None,
+            # Who was signed in when the assistant ran (assistant reservations,
+            # real sign-in only); the screen falls back to ``created_by``.
+            "created_by_user": user[0] if user else None,
+            "created_by_user_email": (user[1] or None) if user else None,
             "sgtxt": (sgtxt or {}).get(key),
             "uat_simulated": int(entry.reservation_number) >= SIMULATED_RANGE_START
             if entry.reservation_number.isdigit()
@@ -175,8 +188,11 @@ def list_reservation_ledger(
         response.headers["X-Total-Count"] = str(total)
         texts = {(e.reservation_number, e.reservation_item): s for e, s in rows if s}
         dates = _Dates(db, [entry for entry, _ in rows], sessions)
+        signed_in = _signed_in(db, [entry for entry, _ in rows], sessions)
         return [
-            _to_response(entry, sessions, texts, snapshot.recorded_history_start, references, requesters, dates)
+            _to_response(
+                entry, sessions, texts, snapshot.recorded_history_start, references, requesters, dates, signed_in
+            )
             for entry, _ in rows
         ]
     if snapshot is not None:
@@ -222,7 +238,11 @@ def list_reservation_ledger(
     history_start = snapshot.movement_history_start if snapshot is not None else None
     shown = page(entries, response, limit=limit, offset=offset)
     dates = _Dates(db, shown, sessions)
-    return [_to_response(entry, sessions, sgtxt, history_start, references, requesters, dates) for entry in shown]
+    signed_in = _signed_in(db, shown, sessions)
+    return [
+        _to_response(entry, sessions, sgtxt, history_start, references, requesters, dates, signed_in)
+        for entry in shown
+    ]
 
 
 @router.get("/utilisation-ledger/{reservation_number}/{reservation_item}", response_model=ReservationLedgerEntryResponse)
@@ -246,7 +266,7 @@ def get_reservation_ledger_entry(
         sessions, references, requesters = _session_links(db)
         return _to_response(
             entry, sessions, {key: text} if text else {}, snapshot.recorded_history_start, references, requesters,
-            _Dates(db, [entry], sessions),
+            _Dates(db, [entry], sessions), _signed_in(db, [entry], sessions),
         )
     if snapshot is not None:
         matching = [
@@ -279,4 +299,5 @@ def get_reservation_ledger_entry(
     return _to_response(
         matching[0], sessions, sgtxt, snapshot.movement_history_start if snapshot is not None else None, references, requesters,
         _Dates(db, [matching[0]], sessions),
+        _signed_in(db, [matching[0]], sessions),
     )

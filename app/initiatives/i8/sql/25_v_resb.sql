@@ -65,6 +65,11 @@ select
     -- has no reservation, so it has neither this nor a reservation date.
     --
     -- APPENDED AT THE END, same rule as crdat above.
-    nullif(created_by, '')                               as usnam
+    nullif(created_by, '')                               as usnam,
+    -- The goods recipient (7-Dec-2026): RESB.WEMPF, free text typed by whoever
+    -- created the reservation -- a name, a user ID, a role or a place. The
+    -- register's Requester on a repair raised directly in SAP; USNAM above is
+    -- its Created by. APPENDED AT THE END, same rule as crdat above.
+    nullif(goods_recipient, '')                          as wempf
 from n_resb
 where in_scope_plant(plant);
