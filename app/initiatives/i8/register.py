@@ -269,8 +269,10 @@ class RepairLine:
     (6000069) with desk accounts (REP, GINCO, OAR).
 
     NOT the requester on a repair. The person who wanted the unit raised the
-    RESERVATION, and who that was is RKPF.USNAM, which SAP does not send us
-    yet. This is who typed the requisition."""
+    RESERVATION, and who that was is :attr:`reservation_created_by`
+    (RESB.USNAM), sent since SAP's December 2026 transport. This is who typed
+    the requisition -- which on a new purchase is usually a desk, not a
+    person, and is the only name such a line has."""
 
     # --- the price's currency (29-Oct-2026) ------------------------------
     currency: str | None = None
@@ -299,6 +301,19 @@ class RepairLine:
     screen says so. This fills the reservation stage's empty date slot, open
     since 19-Nov-2026: RKPF itself is not in the feed and is not coming, and
     SAP started sending RESB.CRDAT with the 24-Nov-2026 export."""
+
+    # --- who raised that reservation (7-Dec-2026) -------------------------
+    reservation_created_by: str | None = None
+    """``RESB.USNAM`` of the reservation in :attr:`reservation`: who raised
+    it, and so who wanted the unit off the machine.
+
+    The requester a repair line has never been able to name. Empty on a new
+    purchase for the same reason :attr:`reservation_created_on` is -- no
+    reservation exists to have a user -- which is a fact about the line, not a
+    gap in the feed, and the screens have to say the two differently.
+
+    A SAP user ID (``KKUNDERU``, ``5121286``); the name is looked up where it
+    is served (:mod:`app.shared.sap_user_names`)."""
 
     @property
     def is_overdue(self) -> bool:
@@ -1288,12 +1303,16 @@ def with_requisition_details(
 ) -> list[RepairLine]:
     """Each line with its repair PR's date, department, user and reservation.
 
+    Two different users land here and they must not be confused: the PR's
+    ERNAM (who typed it) and the reservation's USNAM (who wanted the unit).
+
     ``requisitions`` maps (BANFN, BNFPO) to a PR row with ``badat`` and
     ``afnam`` -- the rows the requisition loader reads anyway (27-Oct-2026), so
     EBAN is not read twice. A line whose PR is not among them keeps None: the
     PR was not read, which is not the same as "no department".
 
-    ``reservations`` maps the same key to RESB.RSNUM
+    ``reservations`` maps the same key to a ``ReservationRef`` -- the repair
+    order's number, date and user
     (:func:`app.initiatives.i8.requisitions.index_reservations`). It is a
     SEPARATE lookup rather than another column on the PR row because the two
     answer differently: the PR row comes from EBAN and is absent when the PR
@@ -1318,8 +1337,9 @@ def with_requisition_details(
                 pr_department=pr["afnam"] if pr is not None else line.pr_department,
                 pr_created_by=pr["ernam"] if pr is not None else line.pr_created_by,
                 pr_doc_type=pr["bsart"] if pr is not None else line.pr_doc_type,
-                reservation=reservation[0] if reservation else None,
-                reservation_created_on=reservation[1] if reservation else None,
+                reservation=reservation.number if reservation else None,
+                reservation_created_on=reservation.created_on if reservation else None,
+                reservation_created_by=reservation.created_by if reservation else None,
             )
         )
     return out

@@ -53,6 +53,18 @@ select
     --
     -- APPENDED AT THE END, and it has to stay that way: `create or replace
     -- view` can only add columns after the existing ones. See 21_v_ekpo.sql.
-    sap_date(created_on)                                 as crdat
+    sap_date(created_on)                                 as crdat,
+    -- Who created it (7-Dec-2026). RESB.USNAM, added by SAP's December
+    -- transport along with the user's own name (n_resb.created_by_name, which
+    -- app.shared.sap_user_names turns into a user ID -> name map). The name is
+    -- NOT taken here: that map also covers a user whose own reservation
+    -- predates NAME_TEXT, and reading the column here would not.
+    --
+    -- This is the requester on a repair -- the person who wanted the unit off
+    -- the machine. EBAN.ERNAM is only whoever keyed the PR in. A new purchase
+    -- has no reservation, so it has neither this nor a reservation date.
+    --
+    -- APPENDED AT THE END, same rule as crdat above.
+    nullif(created_by, '')                               as usnam
 from n_resb
 where in_scope_plant(plant);
