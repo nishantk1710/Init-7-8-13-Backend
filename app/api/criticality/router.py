@@ -1,4 +1,8 @@
-"""Upload and list the monthly criticality reports.
+"""Criticality: the materials list (read from SAP's MARC table) and the legacy monthly-report upload.
+
+``GET /criticality/materials`` is what the Criticality page reads: every material-plant's tier from MARC's
+``MAABC`` / ``TMABC``. The report upload routes remain for the ZMM065 fallback source but the page no longer
+uses them.
 
 Errors are plain ``HTTPException(detail=<sentence>)``, not the I07 error
 envelope: the frontend's API client shows ``detail`` to the uploader, and a
@@ -8,15 +12,21 @@ sentence is what it can show.
 from __future__ import annotations
 
 from datetime import date, datetime
+from decimal import Decimal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+
+from app.core.criticality import CriticalityTier
 
 from app.api.deps import Actor, get_current_actor
 from app.core.db import get_db
 from app.integrations.criticality import reports
+from app.initiatives.i7 import criticality_list
 from app.integrations.criticality.report_parser import CriticalityReportError, parse_month, parse_report
+from app.shared import materials_list
 from app.shared.plant_scope import IN_SCOPE_PLANTS, plant_name
 
 router = APIRouter(prefix="/criticality", tags=["criticality"])
@@ -190,6 +200,154 @@ def upload_report(
         current_month=stored.current_month,
         replaced_upload_id=stored.replaced.id if stored.replaced else None,
         file_stored=storage_key is not None,
+    )
+
+
+# --- The materials list: the Materials page's rows, with the criticality MARC states --------------------------------
+
+
+class CriticalityMaterial(BaseModel):
+    material: str
+    description: str | None
+    plant: str
+    plant_name: str
+    #: One of the seven tiers, or ``None`` when MARC holds a code the platform does not recognise.
+    criticality: str | None
+    #: MARC's ``MAABC`` letter as delivered, ``None`` when blank.
+    code: str | None
+    #: Both ``MAABC`` and ``TMABC`` were blank; the tier shown is NORMAL by VZI's rule.
+    blank_in_sap: bool
+    #: Stock on hand, exactly as the Materials page shows it (MARD unrestricted summed over storage locations;
+    #: 0 where the material has no MARD row yet) and its unit (MARA base unit).
+    stock: Decimal
+    unit: str | None
+    #: ``OAR`` / ``NON_OAR`` by I07's rule (MARC DISMM in ``i7_oar_mrp_types``); ``None`` if it cannot decide.
+    classification: Literal["OAR", "NON_OAR"] | None
+
+
+class ClassificationCounts(BaseModel):
+    """The All / OAR / Non-OAR choice's counts: every filter but the classification."""
+
+    total: int
+    oar: int
+    non_oar: int
+
+
+class TierCount(BaseModel):
+    criticality: str | None
+    count: int
+
+
+class CriticalityMaterialsResponse(BaseModel):
+    items: list[CriticalityMaterial]
+    total: int
+    page: int
+    page_size: int
+    #: Counts per tier under every filter but the criticality one.
+    by_tier: list[TierCount]
+    classification_counts: ClassificationCounts
+
+
+#: Seconds a client is told to wait before asking again while the materials list loads (the Materials page's value).
+RETRY_AFTER_SECONDS = 30
+
+
+@router.get("/materials", response_model=CriticalityMaterialsResponse)
+def get_materials(
+    db: Session = Depends(get_db),
+    search: Annotated[str | None, Query(description="Material number or description")] = None,
+    plant: Annotated[str | None, Query(description="1300 or 1500")] = None,
+    criticality: Annotated[str | None, Query(description="One tier, e.g. DORMANT")] = None,
+    classification: Annotated[
+        Literal["OAR", "NON_OAR"] | None, Query(description="OAR or NON_OAR, by I07's OAR rule")
+    ] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> CriticalityMaterialsResponse:
+    """The same material-plants as the Materials page -- with the same stock on hand, unit and description -- and
+    for each the criticality SAP holds on MARC and whether it is OAR by I07's rule."""
+    tier_filter = None
+    if criticality and criticality.strip():
+        tier_filter = criticality.strip().upper()
+        if tier_filter not in {tier.value for tier in CriticalityTier}:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Unknown criticality {criticality!r}; expected one of {', '.join(t.value for t in CriticalityTier)}.",
+            )
+    plant_filter = _require_plant(plant) if plant and plant.strip() else None
+
+    try:
+        loaded = materials_list.current()
+    except materials_list.NotLoaded as not_loaded:
+        detail = (
+            "The materials list could not be read from SAP. It is tried again in a minute."
+            if not_loaded.failed
+            else "The materials list is still loading from SAP. Try again in a minute."
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail, headers={"Retry-After": str(RETRY_AFTER_SECONDS)}
+        ) from None
+    try:
+        known = criticality_list.entries(db)
+    except criticality_list.CriticalityNotLoaded:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Criticality is not loaded yet: the MARC data has no MAABC / TMABC columns.",
+        ) from None
+
+    rows = materials_list.matching(loaded.rows, materials_list.Filters(search=search, plant=plant_filter))
+    unknown = criticality_list.Entry(tier=None, code=None, blank_in_sap=False)
+
+    def entry(row: materials_list.MaterialStock) -> criticality_list.Entry:
+        return known.get((row.material.strip(), row.plant.strip()), unknown)
+
+    def tier_of(row: materials_list.MaterialStock) -> str | None:
+        tier = entry(row).tier
+        return tier.value if tier else None
+
+    def class_of(row: materials_list.MaterialStock) -> str | None:
+        oar = entry(row).oar
+        return None if oar is None else ("OAR" if oar else "NON_OAR")
+
+    # Each count follows every filter but its own, so picking a tier never zeroes the other tiers, and the same for
+    # the OAR / Non-OAR choice.
+    by_class = [r for r in rows if classification is None or class_of(r) == classification]
+    by_tier_rows = [r for r in rows if tier_filter is None or tier_of(r) == tier_filter]
+
+    counts: dict[str | None, int] = {}
+    for row in by_class:
+        counts[tier_of(row)] = counts.get(tier_of(row), 0) + 1
+    by_tier = sorted(
+        (TierCount(criticality=key, count=count) for key, count in counts.items()),
+        key=lambda item: (item.criticality is None, item.criticality or ""),
+    )
+    oar_count = sum(1 for r in by_tier_rows if class_of(r) == "OAR")
+    non_oar_count = sum(1 for r in by_tier_rows if class_of(r) == "NON_OAR")
+
+    rows = [r for r in by_class if tier_filter is None or tier_of(r) == tier_filter]
+    shown = rows[(page - 1) * page_size : page * page_size]
+    names = materials_list.descriptions(shown)
+    return CriticalityMaterialsResponse(
+        items=[
+            CriticalityMaterial(
+                material=row.material,
+                description=materials_list.description_of(row, names),
+                plant=row.plant,
+                plant_name=plant_name(row.plant),
+                criticality=entry(row).tier.value if entry(row).tier else None,
+                code=entry(row).code,
+                blank_in_sap=entry(row).blank_in_sap,
+                stock=row.stock_on_hand,
+                unit=row.unit,
+                classification=class_of(row),
+            )
+            for row in shown
+        ],
+        total=len(rows),
+        page=page,
+        page_size=page_size,
+        by_tier=by_tier,
+        classification_counts=ClassificationCounts(total=len(by_tier_rows), oar=oar_count, non_oar=non_oar_count),
     )
 
 

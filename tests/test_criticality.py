@@ -181,14 +181,41 @@ class TestCriticalityConformance:
 
 
 class TestTiers:
-    def test_the_taxonomy_is_the_five_zmm065_values(self) -> None:
+    def test_the_taxonomy_is_zmm065_s_five_plus_marc_s_two(self) -> None:
         assert {t.value for t in CriticalityTier} == {
             "CRITICAL",
             "IMPACT",
             "INSURANCE",
             "NORMAL",
             "OBSOLETE",
+            "DORMANT",
+            "CAPITAL",
         }
+
+    @pytest.mark.parametrize(
+        "code,label,expected",
+        [
+            ("A", "Critical", CriticalityTier.CRITICAL),
+            ("B", "Impact", CriticalityTier.IMPACT),
+            ("C", "Normal", CriticalityTier.NORMAL),
+            ("D", "Dormant", CriticalityTier.DORMANT),
+            ("I", "Insurance", CriticalityTier.INSURANCE),
+            ("K", "Capital", CriticalityTier.CAPITAL),
+            ("O", "Obsolete", CriticalityTier.OBSOLETE),
+            (" d ", None, CriticalityTier.DORMANT),  # the code is trimmed and case-insensitive
+            ("", "Dormant", CriticalityTier.DORMANT),  # the text is read only when the code is blank
+            ("C", "Dormant", CriticalityTier.NORMAL),  # the code wins over the text
+            ("", "", CriticalityTier.NORMAL),  # both blank: SAP said nothing, VZI reads Normal
+            (None, None, CriticalityTier.NORMAL),
+            ("Z", "", None),  # present but unrecognised: never coerced
+            ("G", None, None),
+            ("", "Whatever", None),
+        ],
+    )
+    def test_parse_abc_indicator(self, code, label, expected) -> None:
+        from app.core.criticality import parse_abc_indicator
+
+        assert parse_abc_indicator(code, label) is expected
 
     @pytest.mark.parametrize(
         "raw,expected",
@@ -219,8 +246,13 @@ class TestTiers:
 
 
 class TestConfiguration:
-    def test_default_source_is_zmm065(self) -> None:
-        assert Settings(_env_file=None).criticality_source == "zmm065"
+    def test_default_source_is_marc_with_no_fallback(self) -> None:
+        from app.integrations.criticality.marc import MarcCriticalitySource
+
+        assert Settings(_env_file=None).criticality_source == "marc"
+        built = build_criticality_source(Settings(_env_file=None))
+        assert isinstance(built, MarcCriticalitySource)
+        assert not isinstance(built, FallbackCriticalitySource)
 
     def test_configuration_selects_zmm065(self) -> None:
         built = build_criticality_source(
@@ -238,7 +270,12 @@ class TestConfiguration:
         assert isinstance(built.primary, ZzcriticCriticalitySource)
         assert isinstance(built.fallback, Zmm065CriticalitySource)
 
-    @pytest.mark.parametrize("value", ["ZMM065", "  zmm065  ", ""])
+    def test_blank_choice_means_marc(self) -> None:
+        from app.integrations.criticality.marc import MarcCriticalitySource
+
+        assert isinstance(build_criticality_source(Settings(criticality_source="", _env_file=None)), MarcCriticalitySource)
+
+    @pytest.mark.parametrize("value", ["ZMM065", "  zmm065  "])
     def test_choice_is_normalised(self, value: str) -> None:
         built = build_criticality_source(
             Settings(criticality_source=value, _env_file=None)
