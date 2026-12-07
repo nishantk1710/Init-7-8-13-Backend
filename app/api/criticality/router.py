@@ -19,12 +19,13 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.core.criticality import CriticalityTier
+from app.core.criticality import CriticalityNotLoadedError, CriticalityTier
 
 from app.api.deps import Actor, get_current_actor
 from app.core.db import get_db
 from app.integrations.criticality import reports
-from app.initiatives.i7 import criticality_list
+from app.initiatives.i7 import oar_flags
+from app.integrations.criticality import marc
 from app.integrations.criticality.report_parser import CriticalityReportError, parse_month, parse_report
 from app.shared import materials_list
 from app.shared.plant_scope import IN_SCOPE_PLANTS, plant_name
@@ -288,17 +289,18 @@ def get_materials(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail, headers={"Retry-After": str(RETRY_AFTER_SECONDS)}
         ) from None
     try:
-        known = criticality_list.entries(db)
-    except criticality_list.CriticalityNotLoaded:
+        known = marc.all_entries(db)
+    except CriticalityNotLoadedError:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Criticality is not loaded yet: the MARC data has no MAABC / TMABC columns.",
+            detail="Criticality is not loaded yet: no MARC row carries MAABC / TMABC.",
         ) from None
+    oar = oar_flags.oar_flags(db)
 
     rows = materials_list.matching(loaded.rows, materials_list.Filters(search=search, plant=plant_filter))
-    unknown = criticality_list.Entry(tier=None, code=None, blank_in_sap=False)
+    unknown = marc.MarcEntry(tier=None, code=None, blank_in_sap=False)
 
-    def entry(row: materials_list.MaterialStock) -> criticality_list.Entry:
+    def entry(row: materials_list.MaterialStock) -> marc.MarcEntry:
         return known.get((row.material.strip(), row.plant.strip()), unknown)
 
     def tier_of(row: materials_list.MaterialStock) -> str | None:
@@ -306,8 +308,8 @@ def get_materials(
         return tier.value if tier else None
 
     def class_of(row: materials_list.MaterialStock) -> str | None:
-        oar = entry(row).oar
-        return None if oar is None else ("OAR" if oar else "NON_OAR")
+        flag = oar.get((row.material.strip(), row.plant.strip()))
+        return None if flag is None else ("OAR" if flag else "NON_OAR")
 
     # Each count follows every filter but its own, so picking a tier never zeroes the other tiers, and the same for
     # the OAR / Non-OAR choice.

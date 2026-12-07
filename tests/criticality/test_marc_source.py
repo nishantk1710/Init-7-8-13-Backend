@@ -23,14 +23,14 @@ ROWS = [
 ]
 
 
-def _factory(columns: bool = True):
+def _factory(columns: bool = True, rows=ROWS):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     with engine.begin() as connection:
         if columns:
             connection.execute(
                 text("CREATE TABLE n_marc (material TEXT, plant TEXT, abc_indicator TEXT, abc_indicator_text TEXT)")
             )
-            for row in ROWS:
+            for row in rows:
                 connection.execute(text("INSERT INTO n_marc VALUES (:m, :p, :c, :t)"), dict(zip("mpct", row)))
         else:
             connection.execute(text("CREATE TABLE n_marc (material TEXT, plant TEXT)"))
@@ -89,6 +89,17 @@ def test_no_abc_columns_reads_as_not_loaded(monkeypatch) -> None:
     monkeypatch.setattr("app.integrations.criticality.marc.get_sessionmaker", lambda: _factory(columns=False))
     source = MarcCriticalitySource()
     assert source.get("100", "1300").reason == NOT_LOADED
+    with pytest.raises(CriticalityNotLoadedError):
+        source.check_connection()
+
+
+def test_an_undelivered_field_is_not_loaded_not_all_normal(monkeypatch) -> None:
+    """The n_marc view turns an undelivered column into NULL, so every row looks blank. That must read as
+    "not loaded" (no tier), never as every material being Normal."""
+    undelivered = [("100", "1300", None, None), ("101", "1500", None, None)]
+    monkeypatch.setattr("app.integrations.criticality.marc.get_sessionmaker", lambda: _factory(rows=undelivered))
+    source = MarcCriticalitySource()
+    assert source.get("100", "1300").tier is None and source.get("100", "1300").reason == NOT_LOADED
     with pytest.raises(CriticalityNotLoadedError):
         source.check_connection()
 

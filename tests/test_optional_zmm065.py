@@ -23,6 +23,19 @@ pytestmark = pytest.mark.skipif(not get_settings().database_url, reason="DATABAS
 COLUMNS = ("material", "material_raw", "plant", "criticality", "description", "mattyp", "mrp_type")
 
 
+@pytest.fixture(autouse=True)
+def zmm065_selected(monkeypatch):
+    """These tests are about the ZMM065 provider, which is no longer the default (MARC is): select it explicitly."""
+    from app.core.criticality import reset_criticality_cache
+
+    monkeypatch.setenv("CRITICALITY_SOURCE", "zmm065")
+    get_settings.cache_clear()
+    reset_criticality_cache()
+    yield
+    get_settings.cache_clear()
+    reset_criticality_cache()
+
+
 @pytest.fixture()
 def engine():
     from app.core.db import get_engine

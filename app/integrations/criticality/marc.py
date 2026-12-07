@@ -22,6 +22,10 @@ the reason. There is no fallback to the ZMM065 reports.
 Absent answers "no tier", so a material the extract never delivered is never
 silently given a service level.
 
+**A delivery without the field is "not loaded", not "all Normal".** The ``n_marc`` view resolves a column SAP did
+not deliver to NULL, which row by row looks exactly like "blank in SAP". So MARC criticality counts as loaded only
+when at least one row carries an MAABC or TMABC value; until then every answer is "no tier" with :data:`NOT_LOADED`.
+
 Reads ``n_marc`` -- the normalise view -- so both the CSV delivery and the workbook load work.
 If the delivery has no ``MAABC`` column the view has none either; that is reported as
 "not loaded", never as an outage.
@@ -29,21 +33,27 @@ If the delivery has no ``MAABC`` column the view has none either; that is report
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Iterable
+from dataclasses import dataclass
 
-from sqlalchemy import inspect, text
+from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from app.core.criticality import (
     CriticalityNotConfiguredError,
     CriticalityNotLoadedError,
     CriticalityResult,
     CriticalitySource,
+    CriticalityTier,
     parse_abc_indicator,
 )
 from app.core.db import DatabaseNotConfiguredError, get_sessionmaker
 from app.core.logging import get_logger
 from app.integrations.criticality.report_parser import material_key
+from app.shared.plant_scope import sql_predicate
 
 logger = get_logger(__name__)
 
@@ -56,12 +66,93 @@ _MANY_CHUNK = 1000
 
 
 def _has_columns(session) -> bool:
-    """Whether ``n_marc`` carries the ABC indicator at all. A missing view or column reads as not loaded."""
+    """Whether MARC criticality is loaded: ``n_marc`` has the ABC indicator columns *and* at least one row carries
+    a value in them. The view turns an undelivered column into NULL, so the columns existing proves nothing."""
     try:
         columns = {column["name"] for column in inspect(session.get_bind()).get_columns("n_marc")}
     except SQLAlchemyError:
         return False
-    return {"abc_indicator", "abc_indicator_text"} <= columns
+    if not {"abc_indicator", "abc_indicator_text"} <= columns:
+        return False
+    statement = (
+        select(text("1"))
+        .select_from(text("n_marc"))
+        .where(
+            text(
+                "LTRIM(RTRIM(COALESCE(abc_indicator, ''))) <> '' "
+                "OR LTRIM(RTRIM(COALESCE(abc_indicator_text, ''))) <> ''"
+            )
+        )
+        .limit(1)
+    )
+    try:
+        return session.execute(statement).first() is not None
+    except DBAPIError:
+        session.rollback()
+        return False
+
+
+# --- Every material-plant at once (the Criticality page) -------------------------------------------------------
+
+#: How long a whole read of MARC's criticality is served before it is read again (the Materials list's interval).
+CACHE_SECONDS = 10 * 60
+
+_ALL_QUERY = f"""
+    SELECT material, plant, abc_indicator, abc_indicator_text
+    FROM n_marc
+    WHERE material <> '' AND plant <> '' AND {sql_predicate("plant")}
+"""
+
+
+@dataclass(frozen=True)
+class MarcEntry:
+    """One material-plant's criticality as MARC states it."""
+
+    #: ``None`` when MARC carries a code the platform does not recognise.
+    tier: CriticalityTier | None
+    #: MAABC as delivered, ``None`` when blank.
+    code: str | None
+    #: Both MAABC and TMABC were blank, so the tier is NORMAL by VZI's rule.
+    blank_in_sap: bool
+
+
+_lock = threading.Lock()
+_cached: dict[tuple[str, str], MarcEntry] | None = None
+_expires_at = 0.0
+
+
+def all_entries(db: Session) -> dict[tuple[str, str], MarcEntry]:
+    """``(material, plant) -> MarcEntry`` for every MARC row at the platform's plants, by the same rule as
+    :class:`MarcCriticalitySource`. One plain query, held for :data:`CACHE_SECONDS`.
+
+    Raises :class:`CriticalityNotLoadedError` when MARC carries no criticality at all.
+    """
+    global _cached, _expires_at
+    with _lock:
+        if _cached is not None and time.monotonic() < _expires_at:
+            return _cached
+        if not _has_columns(db):
+            raise CriticalityNotLoadedError(NOT_LOADED)
+        found: dict[tuple[str, str], MarcEntry] = {}
+        for material, plant, code, label in db.execute(text(_ALL_QUERY)).all():
+            clean_code = (code or "").strip().upper() or None
+            clean_label = (label or "").strip() or None
+            found.setdefault(
+                ((material or "").strip(), (plant or "").strip()),
+                MarcEntry(
+                    tier=parse_abc_indicator(clean_code, clean_label),
+                    code=clean_code,
+                    blank_in_sap=clean_code is None and clean_label is None,
+                ),
+            )
+        _cached, _expires_at = found, time.monotonic() + CACHE_SECONDS
+        return found
+
+
+def clear_cache() -> None:
+    global _cached, _expires_at
+    with _lock:
+        _cached, _expires_at = None, 0.0
 
 
 class MarcCriticalitySource(CriticalitySource):
@@ -162,8 +253,8 @@ class MarcCriticalitySource(CriticalitySource):
         with self._session() as session:
             if not _has_columns(session):
                 raise CriticalityNotLoadedError(
-                    "MARC criticality is not loaded: n_marc has no abc_indicator / abc_indicator_text. "
-                    "The MARC delivery must include MAABC and TMABC."
+                    "MARC criticality is not loaded: no MARC row carries MAABC / TMABC. "
+                    "The MARC delivery must include them."
                 )
 
     def _session(self):
