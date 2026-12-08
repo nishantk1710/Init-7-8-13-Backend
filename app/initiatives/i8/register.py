@@ -315,6 +315,15 @@ class RepairLine:
     A SAP user ID (``KKUNDERU``, ``5121286``); the name is looked up where it
     is served (:mod:`app.shared.sap_user_names`). The register's Created by."""
 
+    reservation_item: str | None = None
+    """``RESB.RSPOS``: the item of :attr:`reservation` that names this line's
+    PR, so the screens show RSNUM/RSPOS (8-Dec-2026)."""
+
+    po_created_by: str | None = None
+    """``EKKO.ERNAM``: the SAP user who created the purchase order, as the
+    code SAP holds (8-Dec-2026). None where the extract has no header for the
+    PO -- EKKO starts at 07-Jan-2025."""
+
     reservation_goods_recipient: str | None = None
     """``RESB.WEMPF`` of the same reservation, as typed: the register's
     Requester (7-Dec-2026). Free text -- a name, a user ID, a role or a place.
@@ -723,7 +732,7 @@ _HEADER_SQL = """
 -- WAERS: the currency EKPO.NETPR is in. A PO is priced in the vendor's
 -- currency, not always the rand: plants 1300 and 1500 carry USD, EUR, INR and
 -- NAD lines (15-Oct-2026 export), and one repair line was priced in USD.
-select ebeln, bsart, lifnr, aedat, waers
+select ebeln, bsart, lifnr, aedat, waers, ernam
 from v_ekko
 where ebeln in :documents
 """
@@ -882,6 +891,8 @@ def _build_line(
     vendor = header["lifnr"] if header else None
     po_date = header["aedat"] if header else None
     currency = header["waers"] if header else None
+    # EKKO.ERNAM (8-Dec-2026). .get: a header row from before the column.
+    po_created_by = header.get("ernam") if header else None
 
     # ERDAT is the line's own creation date and is populated on every repair
     # line; the header date is a fallback for a shape where it is not.
@@ -924,6 +935,7 @@ def _build_line(
         vendor_name=vendor_names.get(vendor) if vendor else None,
         raised_at=raised_at,
         po_date=po_date,
+        po_created_by=po_created_by,
         due_date=due_date,
         schedule_lines=schedule_lines,
         dispatched_at=dispatched_at,
@@ -1343,6 +1355,7 @@ def with_requisition_details(
                 pr_created_by=pr["ernam"] if pr is not None else line.pr_created_by,
                 pr_doc_type=pr["bsart"] if pr is not None else line.pr_doc_type,
                 reservation=reservation.number if reservation else None,
+                reservation_item=reservation.item if reservation else None,
                 reservation_created_on=reservation.created_on if reservation else None,
                 reservation_created_by=reservation.created_by if reservation else None,
                 reservation_goods_recipient=reservation.goods_recipient if reservation else None,

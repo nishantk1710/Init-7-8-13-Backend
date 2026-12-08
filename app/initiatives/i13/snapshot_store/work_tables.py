@@ -138,9 +138,13 @@ def _statements(w: WorkTables) -> list[tuple[str, str, list[str]]]:
             w.po,
             (f"SELECT {_key('purchasing_document')}, {_key('item')}, {_key('purchase_requisition')}, "
             f"item_of_requisition, {_key('material')}, {_key('plant')}, order_quantity, "
-            f"delivery_completed, deletion_indicator, doc_type INTO {w.po} "
+            # po_created_by / po_created_on (EKKO-ERNAM / AEDAT) since 8 Dec
+            # 2026, read only at the route (SqlSnapshot.po_details_for): a
+            # re-age or refresh reuses an older version's copy without them.
+            f"delivery_completed, deletion_indicator, doc_type, po_created_by, po_created_on INTO {w.po} "
             "FROM n_ekpo LEFT JOIN ("
-            "SELECT purchasing_document AS header_document, MAX(purchasing_doc_type) AS doc_type "
+            "SELECT purchasing_document AS header_document, MAX(purchasing_doc_type) AS doc_type, "
+            "MAX(created_by) AS po_created_by, MAX(created_on) AS po_created_on "
             "FROM n_ekko GROUP BY purchasing_document"
             ") ekko ON ekko.header_document = n_ekpo.purchasing_document "
             f"WHERE purchasing_document <> '' AND material <> '' AND plant <> '' AND {plant}"),

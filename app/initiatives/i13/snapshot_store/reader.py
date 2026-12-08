@@ -33,6 +33,7 @@ from app.initiatives.i13.config import get_i13_config
 from app.initiatives.i13.exceptions import exception_queue_from
 from app.initiatives.i13.ledger_compat import (
     LegacyLedgerEntry,
+    PoDetails,
     PrDetails,
     document_numbers,
     legacy_ledger_id,
@@ -840,6 +841,35 @@ class SqlSnapshot:
                 if key in lines:
                     found[key] = PrDetails(
                         _date_or_none(r.get("requisition_date")), _text_or_none(r.get("created_by"))
+                    )
+        return found
+
+    def po_details_for(self, lines: Iterable[Key]) -> dict[Key, PoDetails]:
+        """(PO, item) -> EKKO-AEDAT and EKKO-ERNAM, for these lines (8 Dec
+        2026): the PO step of a procurement line's tracker.
+
+        From the PO work table, as :meth:`ordered_quantities_for` reads it.
+        ``SELECT *`` because a version built before 8 Dec has neither column:
+        its lines get nothing until the next build.
+        """
+        from sqlalchemy import bindparam, text
+
+        from app.integrations.sap.postgres_procurement import _date_or_none, _text_or_none
+
+        lines = set(lines)
+        documents = sorted({po for po, _ in lines if po})
+        found: dict[Key, PoDetails] = {}
+        stmt = text(f"SELECT * FROM {self._work().po} WHERE purchasing_document IN :docs").bindparams(
+            bindparam("docs", expanding=True)
+        )
+        for start in range(0, len(documents), 500):
+            for r in self.db.execute(stmt, {"docs": documents[start : start + 500]}).mappings():
+                key = ((r["purchasing_document"] or "").strip(), (r["item"] or "").strip())
+                if key in lines:
+                    created_on = r.get("po_created_on")
+                    found[key] = PoDetails(
+                        created_on if isinstance(created_on, date) else _date_or_none(created_on),
+                        _text_or_none(r.get("po_created_by")),
                     )
         return found
 

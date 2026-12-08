@@ -147,6 +147,26 @@ def _with_pr_details(
     return rows
 
 
+def _with_po_details(
+    rows: list[UtilisationLedgerEntryResponse], snapshot: I13Snapshot | SqlSnapshot | None
+) -> list[UtilisationLedgerEntryResponse]:
+    """Fill ``po_created_on`` (EKKO-AEDAT) and ``po_created_by`` (EKKO-ERNAM).
+    Same rules as :func:`_with_pr_details`."""
+    lines = [(r.po_number, r.po_item) for r in rows if r.po_number and r.po_item]
+    if snapshot is None or not lines:
+        return rows
+    try:
+        details = snapshot.po_details_for(lines)
+    except Exception:  # noqa: BLE001 -- see _with_pr_details
+        logger.warning("I13 ledger: could not read PO dates and creators", exc_info=True)
+        return rows
+    for row in rows:
+        found = details.get((row.po_number, row.po_item)) if row.po_number and row.po_item else None
+        if found is not None:
+            row.po_created_on, row.po_created_by = found.created_on, found.created_by
+    return rows
+
+
 def _with_reservation_dates(
     rows: list[UtilisationLedgerEntryResponse], snapshot: I13Snapshot | SqlSnapshot | None
 ) -> list[UtilisationLedgerEntryResponse]:
@@ -170,10 +190,9 @@ def _with_line_details(
     rows: list[UtilisationLedgerEntryResponse], snapshot: I13Snapshot | SqlSnapshot | None
 ) -> list[UtilisationLedgerEntryResponse]:
     """Everything a procurement line gets at the route: what its PO line
-    ordered, its PR's date and creator, and its reservation's date."""
-    return _with_reservation_dates(
-        _with_pr_details(_with_ordered_quantity(rows, snapshot), snapshot), snapshot
-    )
+    ordered, its PR's and PO's date and creator, and its reservation's date."""
+    rows = _with_pr_details(_with_ordered_quantity(rows, snapshot), snapshot)
+    return _with_reservation_dates(_with_po_details(rows, snapshot), snapshot)
 
 
 def _unstored_entries(

@@ -512,6 +512,24 @@ class TestTheLeadTimeReachesTheLine:
         )
         assert line.po_date == date(2026, 5, 20)
         assert line.raised_at == date(2026, 5, 20)
+        # No ERNAM on a header read before 8-Dec-2026: no creator, no error.
+        assert line.po_created_by is None
+
+    def test_the_po_creator_is_ekko_ernam(self) -> None:
+        """PO created by on the repair page (8-Dec-2026): the code SAP holds."""
+        from app.initiatives.i8.register import _build_line
+
+        line = _build_line(
+            _row(erdat=None),
+            schedule=None,
+            dispatch=None,
+            header={"bsart": "ZREP", "lifnr": "V1", "aedat": date(2026, 5, 20), "waers": "ZAR", "ernam": "BINCO"},
+            vendor_names={},
+            lead_time=None,
+            today=TODAY,
+            cfg=I8Settings(_env_file=None),
+        )
+        assert line.po_created_by == "BINCO"
 
 
 class TestRepairCostAndItsCurrency:

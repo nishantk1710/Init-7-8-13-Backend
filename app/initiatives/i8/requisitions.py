@@ -143,6 +143,11 @@ class RepairRequest:
     """RESB.WEMPF of that reservation, as typed: the register's Requester
     (7-Dec-2026). Free text -- a name, a user ID, a role or a place."""
 
+    reservation_item: str | None = None
+    """RESB.RSPOS of the line that names this PR: the register shows the
+    reservation as RSNUM/RSPOS (8-Dec-2026). None when only the PR's own
+    RSNUM is known."""
+
 
 @dataclass(frozen=True)
 class RequestStats:
@@ -200,6 +205,9 @@ class ReservationRef:
     goods_recipient: str | None = None
     """RESB.WEMPF, the goods recipient, as typed: the register's Requester
     on a repair raised directly in SAP (7-Dec-2026)."""
+    item: str | None = None
+    """RESB.RSPOS: the reservation item that names the PR, shown as
+    RSNUM/RSPOS (8-Dec-2026)."""
 
 
 def _typed(value: object) -> str | None:
@@ -230,16 +238,20 @@ def index_reservations(
         rsnum = (row["rsnum"] or "").strip()
         if not rsnum:
             continue
+        rspos = (row.get("rspos") or "").strip() or None
         key = (row["banfn"], row["bnfpo"])
         current = reservations.get(key)
         # The date and the user travel with the number they belong to, so the
-        # record can never describe two different reservations.
-        if current is None or rsnum < current.number:
+        # record can never describe two different reservations. The lowest
+        # (RSNUM, RSPOS) wins: two items of one reservation naming one PR
+        # resolve the same way two reservations do.
+        if current is None or (rsnum, rspos or "") < (current.number, current.item or ""):
             reservations[key] = ReservationRef(
                 number=rsnum,
                 created_on=row.get("crdat"),
                 created_by=row.get("usnam"),
                 goods_recipient=_typed(row.get("wempf")),
+                item=rspos,
             )
     return reservations
 
@@ -466,6 +478,7 @@ def _build_request(
         reservation_created_on=line["crdat"] if line else None,
         reservation_created_by=line["usnam"] if line else None,
         reservation_goods_recipient=_typed(line.get("wempf")) if line else None,
+        reservation_item=((line.get("rspos") or "").strip() or None) if line else None,
         days_open=days,
         aging_bucket=aging_bucket(days, cfg.aging_band_boundaries_list),
     )
