@@ -163,6 +163,26 @@ def test_mrp_consolidation_is_reported_unresolved_not_split() -> None:
         assert entry.procurement_issued_quantity is None
 
 
+def test_a_row_with_no_reservation_number_is_skipped_and_does_not_share_the_pr() -> None:
+    """8 Dec 2026, non-prod: a RESB row with no reservation number named the
+    same PR item as a real reservation. It is not a reservation -- skipped --
+    so the real one links to its PO and receipt instead of "PR shared"."""
+    entries = _build(
+        reservations=[
+            _reservation("879961", "1", "MAT1", "1300", "1", banfn="2000021238", bnfpo="10"),
+            _reservation(None, "1", "MAT1", "1300", "1", banfn="2000021238", bnfpo="10"),
+            _reservation("  ", "2", "MAT1", "1300", "1", banfn="2000021238", bnfpo="10"),
+        ],
+        prs=[_pr("2000021238", "10", "MAT1", "1300", "1")],
+        po_items=[_po("4500000253", "10", "MAT1", "1300", "1", banfn="2000021238", bnfpo="10")],
+        gr_rows=[_gr("4500000253", "10", "101", "1", 1)],
+    )
+    assert [e.reservation_number for e in entries] == ["879961"]
+    assert entries[0].reservation_pr_link_status is ReservationPrLinkStatus.LINKED
+    assert entries[0].po_number == "4500000253"
+    assert entries[0].received_quantity == Decimal("1")
+
+
 def test_reservation_split_across_multiple_pos_produces_multiple_entries() -> None:
     """Reuses W6.1's own multi-sourcing finding: one PR split across two
     POs must surface as two entries under the same reservation, not one."""

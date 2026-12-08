@@ -172,7 +172,9 @@ def _statements(w: WorkTables) -> list[tuple[str, str, list[str]]]:
             'item_of_requisition, "order", movement_type, receiving_plant, receiving_stor_loc, goods_recipient, text, '
             "created_on, created_by "
             f"INTO {w.resb} "
-            f"FROM n_resb WHERE material <> '' AND plant <> '' AND {plant}"),
+            # No reservation number: not a reservation (8 Dec 2026). The cast
+            # also drops NULL, whatever the column's type.
+            f"FROM n_resb WHERE material <> '' AND plant <> '' AND CAST(reservation AS {_K}) <> '' AND {plant}"),
             ["material, plant", "reservation", "purchase_requisition"],
         ),
     ]
