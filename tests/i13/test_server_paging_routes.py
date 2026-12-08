@@ -268,3 +268,37 @@ def test_the_in_memory_snapshot_answers_the_same_reservation_dates() -> None:
     snapshot = SimpleNamespace(reservation_created_by_line={("R1", "1"): date(2026, 11, 3), ("R2", "1"): None})
     found = I13Snapshot.reservation_dates_for.__get__(snapshot)
     assert found([("R1", "1"), ("R2", "1"), ("RX", "1")]) == {("R1", "1"): date(2026, 11, 3), ("R2", "1"): None}
+
+
+def test_a_procurement_line_carries_its_po_date_and_creator(client, stored):  # noqa: F811
+    """8 Dec 2026: the tracker's PO step shows EKKO-AEDAT and EKKO-ERNAM."""
+    from sqlalchemy import text
+
+    stored.db.execute(text(
+        "CREATE TABLE i13_w1_po (purchasing_document TEXT, item TEXT, order_quantity TEXT, "
+        "po_created_by TEXT, po_created_on TEXT)"
+    ))
+    stored.db.execute(text("INSERT INTO i13_w1_po VALUES ('POP1', '10', '6.000', 'BINCO', '2026-11-20')"))
+    detail = client.get(f"{API}/ledger/P1").json()
+    assert (detail["po_created_on"], detail["po_created_by"]) == ("2026-11-20", "BINCO")
+    assert detail["ordered_quantity"] == "6.000"
+
+
+def test_a_build_from_before_the_po_creator_columns_gives_none(client, stored):  # noqa: F811
+    _work_po(stored, [("POP1", "10", "6.000")])
+    detail = client.get(f"{API}/ledger/P1").json()
+    assert (detail["po_created_on"], detail["po_created_by"]) == (None, None)
+    assert detail["ordered_quantity"] == "6.000"
+
+
+def test_the_in_memory_snapshot_answers_the_same_po_details() -> None:
+    from datetime import date
+    from types import SimpleNamespace
+
+    from app.initiatives.i13.ledger_compat import PoDetails, po_details_by_line
+    from app.initiatives.i13.snapshot import I13Snapshot
+
+    rows = [{"Ebeln": "PO1", "Ebelp": "10", "PoAedat": date(2026, 11, 20), "PoErnam": "BINCO"}]
+    snapshot = SimpleNamespace(po_details_by_line=po_details_by_line(rows))
+    found = I13Snapshot.po_details_for.__get__(snapshot)
+    assert found([("PO1", "10"), ("PO2", "10")]) == {("PO1", "10"): PoDetails(date(2026, 11, 20), "BINCO")}

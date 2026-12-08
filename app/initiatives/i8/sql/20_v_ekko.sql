@@ -16,5 +16,8 @@ select
     sap_date(created_on)             as aedat,
     nullif(purchasing_group, '')     as ekgrp,
     nullif(company_code, '')         as bukrs,
-    nullif(currency, '')             as waers
+    nullif(currency, '')             as waers,
+    -- ERNAM, who created the PO (8-Dec-2026). Appended last: a view's
+    -- columns can only be added at the end.
+    nullif(created_by, '')           as ernam
 from n_ekko;

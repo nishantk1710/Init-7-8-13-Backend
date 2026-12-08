@@ -106,7 +106,11 @@ from typing import Any
 # 12 since 7-Dec-2026: RepairLine and RepairRequest gained
 # reservation_goods_recipient (RESB.WEMPF, the register's Requester). Same
 # reason as 11: a version-11 payload would say "Not recorded" on every row.
-CODEC_VERSION = 12
+# 13 since 8-Dec-2026: RepairLine and RepairRequest gained reservation_item
+# (RESB.RSPOS) and RepairLine po_created_by (EKKO.ERNAM). A version-12 payload
+# would show every reservation without its item and every PO without a
+# creator, until the source data next changed.
+CODEC_VERSION = 13
 _ALLOWED = "app.initiatives.i8."
 
 

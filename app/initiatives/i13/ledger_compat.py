@@ -140,6 +140,24 @@ def pr_details_by_line(pr_rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, 
     }
 
 
+class PoDetails(NamedTuple):
+    """A purchase order as the procurement lines' tracker shows it (8 Dec 2026)."""
+
+    created_on: date | None
+    """EKKO-AEDAT, the day the PO was created."""
+    created_by: str | None
+    """EKKO-ERNAM, the SAP user who created it -- a code, as SAP holds it."""
+
+
+def po_details_by_line(po_rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], PoDetails]:
+    """(PO, item) -> :class:`PoDetails`, from procurement-repository PO rows."""
+    return {
+        (row["Ebeln"], row["Ebelp"]): PoDetails(row.get("PoAedat"), row.get("PoErnam"))
+        for row in po_rows
+        if row.get("Ebeln") and row.get("Ebelp")
+    }
+
+
 DELIVERY_STATES = ("DELIVERED", "PARTIAL", "NOT_DELIVERED", "CLOSED", "NOT_AN_ORDER", "NO_PO")
 """The procurement view's delivery filter -- the frontend's
 ``deliveryStatusFromProcurement``, decided here so it can be filtered on in

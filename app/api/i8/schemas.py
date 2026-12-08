@@ -253,6 +253,12 @@ class RepairChain(I8Model):
     """RESB.RSNUM of the repair order this line's PR came from. Null is normal,
     not a gap: a new-buy PR names no reservation, and nor does a repair raised
     outside the reservation flow."""
+    reservation_item: str | None = None
+    """RESB.RSPOS: the item of that reservation which names the PR. The
+    screens show the reservation as RSNUM/RSPOS (8-Dec-2026)."""
+    po_created_by: str | None = None
+    """EKKO.ERNAM: the SAP user who created the purchase order, as the code
+    SAP holds (8-Dec-2026). Null with no PO, or no EKKO header for it."""
 
     vendor: str | None = None
     vendor_name: str | None = None

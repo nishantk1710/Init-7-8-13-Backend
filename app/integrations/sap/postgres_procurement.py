@@ -169,10 +169,12 @@ def fetch_purchase_requisitions(
 # stay unambiguous.
 _PO_ITEM_QUERY = """
     SELECT purchasing_document, item, purchase_requisition, item_of_requisition,
-           material, plant, order_quantity, delivery_completed, deletion_indicator, doc_type
+           material, plant, order_quantity, delivery_completed, deletion_indicator, doc_type,
+           po_created_by, po_created_on
     FROM n_ekpo
     LEFT JOIN (
-        SELECT purchasing_document AS header_document, MAX(purchasing_doc_type) AS doc_type
+        SELECT purchasing_document AS header_document, MAX(purchasing_doc_type) AS doc_type,
+               MAX(created_by) AS po_created_by, MAX(created_on) AS po_created_on
         FROM n_ekko GROUP BY purchasing_document
     ) ekko ON ekko.header_document = n_ekpo.purchasing_document
     WHERE purchasing_document <> '' AND material <> '' AND plant <> '' AND {plant_scope}
@@ -209,6 +211,10 @@ def _to_po_item_row(record: Any) -> Row:
         "Elikz": (record.delivery_completed or "").strip().upper(),
         "Loekz": (record.deletion_indicator or "").strip().upper(),
         "Bsart": (record.doc_type or "").strip().upper(),
+        # EKKO-ERNAM / AEDAT, who created the PO and when (8 Dec 2026). Absent
+        # from the stored build's batch read, hence getattr.
+        "PoErnam": _text_or_none(getattr(record, "po_created_by", None)),
+        "PoAedat": _date_or_none(getattr(record, "po_created_on", None)),
     }
 
 

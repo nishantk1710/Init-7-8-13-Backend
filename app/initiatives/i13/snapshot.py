@@ -74,9 +74,11 @@ from app.initiatives.i13.consumption_attribution import ConsumptionAttributionSe
 from app.initiatives.i13.exceptions import exception_queue_from
 from app.initiatives.i13.ledger_compat import (
     LegacyLedgerEntry,
+    PoDetails,
     PrDetails,
     build_legacy_ledger,
     grni_lines,
+    po_details_by_line,
     pr_details_by_line,
 )
 from app.initiatives.i13.models import (
@@ -229,6 +231,8 @@ class I13Snapshot:
     #: (RSNUM, RSPOS) -> RESB-CRDAT, for the Reservation step of a
     #: procurement line's tracker (8 Dec 2026).
     reservation_created_by_line: Mapping[Key, date | None] = field(default_factory=dict)
+    #: (PO, item) -> EKKO-AEDAT and EKKO-ERNAM, for the PO step (8 Dec 2026).
+    po_details_by_line: Mapping[Key, PoDetails] = field(default_factory=dict)
 
     notes: tuple[str, ...] = field(default=())
 
@@ -269,6 +273,12 @@ class I13Snapshot:
         """(PR, item) -> EBAN-BADAT and EBAN-ERNAM --
         ``SqlSnapshot.pr_details_for``'s answer, from the PR rows read at build."""
         details = self.pr_details_by_line
+        return {line: details[line] for line in set(lines) if line in details}
+
+    def po_details_for(self, lines: Iterable[tuple[str, str]]) -> dict[tuple[str, str], PoDetails]:
+        """(PO, item) -> EKKO-AEDAT and EKKO-ERNAM -- ``SqlSnapshot.po_details_for``'s
+        answer, from the PO rows read at build."""
+        details = self.po_details_by_line
         return {line: details[line] for line in set(lines) if line in details}
 
     def reservation_dates_for(self, lines: Iterable[tuple[str, str]]) -> dict[tuple[str, str], date | None]:
@@ -594,6 +604,7 @@ def build_i13_snapshot(
         receipt_dates_by_po_line=receipt_dates,
         # The same memoized PR rows the chain was built from: no extra read.
         pr_details_by_line=pr_details_by_line(procurement_repo.get_purchase_requisitions()),
+        po_details_by_line=po_details_by_line(procurement_repo.get_purchase_order_items()),
         reservation_created_by_line={
             (r["Rsnum"], r["Rspos"]): r.get("Crdat") for r in reservation_rows if r.get("Rsnum") and r.get("Rspos")
         },

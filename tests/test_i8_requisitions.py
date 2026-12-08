@@ -262,6 +262,8 @@ class TestTheRequest:
             document_type="ZMNP",
             repair_order="940000004981",
             reservation="1916164",
+            # RESB.RSPOS of the line naming the PR: shown as 1916164/1 (8-Dec-2026).
+            reservation_item="1",
             days_open=30,
             aging_bucket="16-30",
         )
@@ -517,3 +519,22 @@ class TestRecognisingARepairByItsDocumentType:
         found, stats = self.by_type([resb(kzear="X")], [eban()])
         assert found == ()
         assert stats.requisitions_excluded_reservation_closed == 1
+
+
+class TestTheReservationItem:
+    """RSNUM/RSPOS on screen (8-Dec-2026): the item travels with its number."""
+
+    def test_the_index_keeps_the_item_and_the_lowest_wins(self) -> None:
+        from app.initiatives.i8.requisitions import index_reservations
+
+        index = index_reservations(
+            [resb(rspos="0003", usnam="LATER"), resb(rspos="0002", usnam="FIRST"), resb(rsnum="1999999", rspos="0001")],
+            CFG,
+        )
+        ref = index[("2000029113", "10")]
+        assert (ref.number, ref.item, ref.created_by) == ("1916164", "0002", "FIRST")
+
+    def test_a_blank_item_is_none(self) -> None:
+        from app.initiatives.i8.requisitions import index_reservations
+
+        assert index_reservations([resb(rspos=" ")], CFG)[("2000029113", "10")].item is None

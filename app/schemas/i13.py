@@ -247,6 +247,13 @@ class UtilisationLedgerEntryResponse(BaseModel):
 
     po_number: str | None
     po_item: str | None
+    po_created_on: date | None = None
+    """EKKO-AEDAT: when the PO was created. Null with no PO, no EKKO header
+    for it (the extract starts 07 Jan 2025), or until the first build after
+    this field was added. Attached at the route (``SqlSnapshot.po_details_for``)."""
+    po_created_by: str | None = None
+    """EKKO-ERNAM: the SAP user who created the PO, as the code SAP holds
+    (8 Dec 2026). Null in the same cases as ``po_created_on``."""
 
     received_quantity: Decimal
     issued_quantity: Decimal

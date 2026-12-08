@@ -208,12 +208,14 @@ class TestRequisitionDetails:
         }}
         reservations = {("2000029101", "10"): ReservationRef(
             number="1916164", created_on=date(2026, 7, 28), created_by="KKUNDERU",
-            goods_recipient="Leon Boyce",
+            goods_recipient="Leon Boyce", item="0001",
         )}
 
         [filled] = with_requisition_details([line], eban, reservations)
 
         assert filled.reservation == "1916164"
+        # RSNUM/RSPOS on screen (8-Dec-2026).
+        assert filled.reservation_item == "0001"
         assert filled.reservation_created_on == date(2026, 7, 28)
         assert filled.reservation_created_by == "KKUNDERU"
         assert filled.reservation_goods_recipient == "Leon Boyce"
@@ -231,6 +233,7 @@ class TestRequisitionDetails:
         [filled] = with_requisition_details([line], eban, {})
 
         assert filled.reservation is None
+        assert filled.reservation_item is None
         assert filled.reservation_created_on is None
         assert filled.reservation_created_by is None
         assert filled.reservation_goods_recipient is None
