@@ -80,6 +80,18 @@ class I8Settings(BaseSettings):
     # open-PO count leaves RFQs out too.
     rfq_doc_type: str = "AN"
 
+    # EKKO.BSART of the documents that look like purchase orders but never
+    # supply anything: a request for quotation and the two contract types. They
+    # matter to the verdict rules (assistant_verdict/), which ask what was
+    # already on order on a past day -- counting a contract as supply makes
+    # every buyer who called one off look like they bought a duplicate.
+    #
+    # Measured on the 2-Dec-2026 export, 80-series EKPO lines by header type:
+    # WK 2,476, AN 1,100, MK 245 -- and NOT ONE of the 3,821 is ever marked
+    # delivery-completed, which is the signature of a document nothing is
+    # delivered against. ZREP, ZDOM, ZIMP and ZEMD all complete normally.
+    non_order_doc_types: str = "AN,WK,MK"
+
     # EKPO.LOEKZ. A line carrying the deleted value is not a repair anybody is
     # waiting on, so it is left out of the register entirely. Before this was
     # read, 44 deleted repair lines sat in the register as open, and most of
@@ -564,6 +576,12 @@ class I8Settings(BaseSettings):
     def damaged_stock_condition_list(self) -> tuple[str, ...]:
         """The damaged conditions, upper-cased, de-duplicated, in order."""
         return _conditions(self.damaged_stock_conditions)
+
+    @property
+    def non_order_doc_type_set(self) -> frozenset[str]:
+        """The header types that never supply anything, upper-cased. A set
+        rather than a tuple: this is only ever asked "is this one of them"."""
+        return frozenset(_conditions(self.non_order_doc_types))
 
     @property
     def coding_candidate_source_list(self) -> tuple[str, ...]:
