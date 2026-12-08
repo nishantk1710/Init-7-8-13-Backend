@@ -252,7 +252,11 @@ class ReservationPrLinkStatus(str, Enum):
     PR_DELETED = "PR_DELETED"
 
 
-@dataclass(frozen=True)
+# slots: one entry per reservation item, held by the hundred thousand during a
+# build. Without slots each entry carries an attribute dict, and past 29 fields
+# CPython stops sharing its keys between instances: adding goods_recipient
+# (the 30th) took a 5 % giant-reservations batch from 23 MB to 40 MB.
+@dataclass(frozen=True, slots=True)
 class ReservationLedgerEntry:
     """W6.2: Reservation -> PR -> PO -> GR -> GI, anchored on
     (reservation_number, reservation_item) -- never material+plant, since
@@ -314,9 +318,15 @@ class ReservationLedgerEntry:
     # requirement date (27-Nov-2026). None where SAP sends none.
     created_on: date | None = None
 
-    # RKPF-USNAM: the SAP user who created the reservation. The Ledger's
-    # requester for a Non-AI reservation. None until SAP's extract carries it.
+    # RKPF-USNAM: the SAP user who created the reservation (the Reservations
+    # tab's Created by). None where SAP sends none (MII interface rows,
+    # reservations SAP generated itself).
     created_by: str | None = None
+
+    # RESB-WEMPF: the goods recipient, free text typed by whoever created the
+    # reservation -- a name, a user ID, a role or a place. The Reservations
+    # tab's Requester (user, 7 Dec 2026). None where blank.
+    goods_recipient: str | None = None
 
 
 @dataclass(frozen=True)

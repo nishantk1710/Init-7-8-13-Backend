@@ -41,7 +41,7 @@ def resb(banfn="2000029113", bnfpo="10", **overrides) -> dict:
     row = dict(
         rsnum="1916164", rspos="1", matnr="8000003325", werks="1300", bwart="543",
         banfn=banfn, bnfpo=bnfpo, aufnr="940000004981", xloek=None, kzear=None,
-        crdat=date(2026, 9, 10), usnam="KKUNDERU",
+        crdat=date(2026, 9, 10), usnam="KKUNDERU", wempf=" PLANT FITTER ",
     )
     row.update(overrides)
     return row
@@ -256,6 +256,8 @@ class TestTheRequest:
             # 6000069 keyed the PR in, KKUNDERU raised the reservation and so
             # wanted the unit.
             reservation_created_by="KKUNDERU",
+            # RESB.WEMPF as typed, trimmed: the register's Requester (7-Dec-2026).
+            reservation_goods_recipient="PLANT FITTER",
             requisition_status="N",
             document_type="ZMNP",
             repair_order="940000004981",

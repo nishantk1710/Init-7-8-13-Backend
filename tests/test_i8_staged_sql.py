@@ -77,7 +77,7 @@ def test_the_new_views_are_managed_and_staged_in_order() -> None:
     [
         ("v_resb", ["rsnum", "rspos", "matnr", "matnr_raw", "werks", "lgort", "bwart", "banfn", "bnfpo",
                     "aufnr", "xloek", "kzear", "bdter", "bdmng", "meins", "enmng", "sgtxt",
-                    "crdat", "usnam"]),
+                    "crdat", "usnam", "wempf"]),
         ("v_mchb", ["matnr", "matnr_raw", "werks", "lgort", "charg", "clabs"]),
     ],
 )

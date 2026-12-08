@@ -72,7 +72,9 @@ from app.initiatives.i13.snapshot_store import codec
 #: build time instead of from the n_resb view on every Ledger page.
 #: 11 (3 Dec 2026): rledger payloads carry created_by (RKPF-USNAM), the
 #: Ledger's requester for a Non-AI reservation.
-RECORD_LAYOUT = 11
+#: 12 (7 Dec 2026): rledger payloads carry goods_recipient (RESB-WEMPF), the
+#: Reservations tab's Requester; created_by becomes its Created by.
+RECORD_LAYOUT = 12
 
 WATCH = "watch"
 MOVEMENT = "movement"

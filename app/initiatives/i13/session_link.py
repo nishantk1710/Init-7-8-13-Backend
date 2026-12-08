@@ -283,6 +283,37 @@ def session_requesters(db: Session, session_ids: Iterable[str]) -> dict[str, str
     }
 
 
+def session_signed_in_users(db: Session, session_ids: Iterable[str]) -> dict[str, tuple[str, str]]:
+    """Who was signed in when each session ran the assistant
+    (``AssistantSession.requester``), as ``(name, e-mail)`` from the sign-in
+    directory (``app.core.user_directory``), by session ID -- the Reservations
+    tab's Created by for an assistant reservation (user, 7 Dec 2026).
+
+    Only real signed-in people: with sign-in off, a session records a test
+    login or a placeholder, which the directory does not know, so the session
+    is left out and the screen falls back to the SAP user (RKPF-USNAM)."""
+    from app.assistant.models import AssistantSession
+    from app.core.user_directory import names_for
+
+    wanted = list(session_ids)
+    if not wanted:
+        return {}
+    operators = {
+        sid: (oid or "").strip()
+        for sid, oid in db.execute(
+            select(AssistantSession.id, AssistantSession.requester).where(AssistantSession.id.in_(wanted))
+        ).all()
+    }
+    known = names_for(db, {oid for oid in operators.values() if oid})
+    users: dict[str, tuple[str, str]] = {}
+    for sid, oid in operators.items():
+        name, email = known.get(oid, ("", ""))
+        name, email = (name or "").strip(), (email or "").strip()
+        if name or email:
+            users[sid] = (name or email, email)
+    return users
+
+
 def session_plan_windows(db: Session, session_ids: Iterable[str]) -> dict[str, tuple[date | None, date | None]]:
     """The consumption plan's window (start, end) by session ID -- when the
     part is needed, as the requester said in the assistant. The latest plan

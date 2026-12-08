@@ -415,3 +415,18 @@ def test_lifecycle_filter_reads_one_or_several_statuses() -> None:
     assert lifecycle_filter("ISSUED, partially_issued") == {"ISSUED", "PARTIALLY_ISSUED"}
     assert lifecycle_filter("RESERVED,nonsense") == {"RESERVED"}, "an unknown value is dropped"
     assert lifecycle_filter("nonsense") == frozenset(), "only unknown values: matches nothing"
+
+
+# --- Requester (RESB-WEMPF) and Created by (RKPF-USNAM), 7 Dec 2026 ------
+
+
+def test_reservation_carries_the_goods_recipient_as_typed_and_who_created_it() -> None:
+    typed = {**_reservation("50101", "1", "MAT1", "1300", "5"), "Wempf": " PLANT FITTER ", "Usnam": "KKUNDERU"}
+    blank = {**_reservation("50102", "1", "MAT1", "1300", "5"), "Wempf": "   "}
+    missing = _reservation("50103", "1", "MAT1", "1300", "5")
+    entries = {e.reservation_number: e for e in _build(reservations=[typed, blank, missing])}
+    assert entries["50101"].goods_recipient == "PLANT FITTER"
+    assert entries["50101"].created_by == "KKUNDERU"
+    assert entries["50102"].goods_recipient is None
+    assert entries["50103"].goods_recipient is None
+    assert entries["50103"].created_by is None

@@ -313,7 +313,12 @@ class RepairLine:
     gap in the feed, and the screens have to say the two differently.
 
     A SAP user ID (``KKUNDERU``, ``5121286``); the name is looked up where it
-    is served (:mod:`app.shared.sap_user_names`)."""
+    is served (:mod:`app.shared.sap_user_names`). The register's Created by."""
+
+    reservation_goods_recipient: str | None = None
+    """``RESB.WEMPF`` of the same reservation, as typed: the register's
+    Requester (7-Dec-2026). Free text -- a name, a user ID, a role or a place.
+    Empty on a new purchase, which has no reservation."""
 
     @property
     def is_overdue(self) -> bool:
@@ -1340,6 +1345,7 @@ def with_requisition_details(
                 reservation=reservation.number if reservation else None,
                 reservation_created_on=reservation.created_on if reservation else None,
                 reservation_created_by=reservation.created_by if reservation else None,
+                reservation_goods_recipient=reservation.goods_recipient if reservation else None,
             )
         )
     return out
