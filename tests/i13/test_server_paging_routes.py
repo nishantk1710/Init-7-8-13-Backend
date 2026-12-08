@@ -224,3 +224,47 @@ def test_the_in_memory_snapshot_answers_the_same_pr_details() -> None:
         ("P1", "10"): PrDetails(date(2026, 11, 3), "KKUNDERU"),
         ("P2", "10"): PrDetails(None, None),
     }
+
+
+def test_the_reservation_step_gets_its_date(stored):  # noqa: F811
+    """8 Dec 2026: a procurement line a reservation raised shows the
+    reservation's RESB-CRDAT on its tracker's Reservation step."""
+    from datetime import date
+    from types import SimpleNamespace
+
+    from sqlalchemy import text
+
+    from app.api.i13.ledger import _with_reservation_dates
+    from app.schemas.i13 import UtilisationLedgerEntryResponse
+    from tests.i13.test_server_paging import _legacy
+
+    stored.db.execute(
+        text("CREATE TABLE i13_w1_resb (reservation TEXT, item_no_stock_transfer_reserv TEXT, created_on TEXT)")
+    )
+    for row in [("R1", "1", "2026-11-03"), ("R1", "2", "2026-11-05"), ("R2", "1", None)]:
+        stored.db.execute(text("INSERT INTO i13_w1_resb VALUES (:r, :i, :d)"), dict(zip("rid", row)))
+    assert stored.reservation_dates_for([("R1", "1"), ("R2", "1"), ("RX", "1")]) == {
+        ("R1", "1"): date(2026, 11, 3),
+        ("R2", "1"): None,
+    }
+
+    rows = [
+        UtilisationLedgerEntryResponse.model_validate(_legacy("A", reservation_number="R1", reservation_item="1")),
+        UtilisationLedgerEntryResponse.model_validate(_legacy("B")),
+    ]
+    filled = _with_reservation_dates(rows, stored)
+    assert [r.reservation_created_on for r in filled] == [date(2026, 11, 3), None]
+    # A failed read leaves the page as it is.
+    broken = SimpleNamespace(reservation_dates_for=lambda lines: 1 / 0)
+    assert _with_reservation_dates(rows[:1], broken)[0].reservation_created_on == date(2026, 11, 3)
+
+
+def test_the_in_memory_snapshot_answers_the_same_reservation_dates() -> None:
+    from datetime import date
+    from types import SimpleNamespace
+
+    from app.initiatives.i13.snapshot import I13Snapshot
+
+    snapshot = SimpleNamespace(reservation_created_by_line={("R1", "1"): date(2026, 11, 3), ("R2", "1"): None})
+    found = I13Snapshot.reservation_dates_for.__get__(snapshot)
+    assert found([("R1", "1"), ("R2", "1"), ("RX", "1")]) == {("R1", "1"): date(2026, 11, 3), ("R2", "1"): None}

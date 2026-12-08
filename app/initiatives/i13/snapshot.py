@@ -226,6 +226,9 @@ class I13Snapshot:
     #: (PR, item) -> EBAN-BADAT and EBAN-ERNAM, for the procurement lines'
     #: PR created on / PR created by (8 Dec 2026).
     pr_details_by_line: Mapping[Key, PrDetails] = field(default_factory=dict)
+    #: (RSNUM, RSPOS) -> RESB-CRDAT, for the Reservation step of a
+    #: procurement line's tracker (8 Dec 2026).
+    reservation_created_by_line: Mapping[Key, date | None] = field(default_factory=dict)
 
     notes: tuple[str, ...] = field(default=())
 
@@ -267,6 +270,12 @@ class I13Snapshot:
         ``SqlSnapshot.pr_details_for``'s answer, from the PR rows read at build."""
         details = self.pr_details_by_line
         return {line: details[line] for line in set(lines) if line in details}
+
+    def reservation_dates_for(self, lines: Iterable[tuple[str, str]]) -> dict[tuple[str, str], date | None]:
+        """(RSNUM, RSPOS) -> RESB-CRDAT -- ``SqlSnapshot.reservation_dates_for``'s
+        answer, from the reservation rows read at build."""
+        created = self.reservation_created_by_line
+        return {line: created[line] for line in set(lines) if line in created}
 
     @cached_property
     def legacy_ledger_oar(self) -> tuple[LegacyLedgerEntry, ...]:
@@ -585,6 +594,9 @@ def build_i13_snapshot(
         receipt_dates_by_po_line=receipt_dates,
         # The same memoized PR rows the chain was built from: no extra read.
         pr_details_by_line=pr_details_by_line(procurement_repo.get_purchase_requisitions()),
+        reservation_created_by_line={
+            (r["Rsnum"], r["Rspos"]): r.get("Crdat") for r in reservation_rows if r.get("Rsnum") and r.get("Rspos")
+        },
         oar_position_count=len(oar_keys),
         band_counts=band_counts,
     )

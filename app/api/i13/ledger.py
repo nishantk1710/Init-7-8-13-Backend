@@ -147,12 +147,33 @@ def _with_pr_details(
     return rows
 
 
+def _with_reservation_dates(
+    rows: list[UtilisationLedgerEntryResponse], snapshot: I13Snapshot | SqlSnapshot | None
+) -> list[UtilisationLedgerEntryResponse]:
+    """Fill ``reservation_created_on`` (RESB-CRDAT) on the lines a
+    reservation raised. Same rules as :func:`_with_pr_details`."""
+    lines = [(r.reservation_number, r.reservation_item) for r in rows if r.reservation_number and r.reservation_item]
+    if snapshot is None or not lines:
+        return rows
+    try:
+        created = snapshot.reservation_dates_for(lines)
+    except Exception:  # noqa: BLE001 -- see _with_pr_details
+        logger.warning("I13 ledger: could not read reservation dates", exc_info=True)
+        return rows
+    for row in rows:
+        if row.reservation_number and row.reservation_item:
+            row.reservation_created_on = created.get((row.reservation_number, row.reservation_item))
+    return rows
+
+
 def _with_line_details(
     rows: list[UtilisationLedgerEntryResponse], snapshot: I13Snapshot | SqlSnapshot | None
 ) -> list[UtilisationLedgerEntryResponse]:
     """Everything a procurement line gets at the route: what its PO line
-    ordered, and its PR's date and creator."""
-    return _with_pr_details(_with_ordered_quantity(rows, snapshot), snapshot)
+    ordered, its PR's date and creator, and its reservation's date."""
+    return _with_reservation_dates(
+        _with_pr_details(_with_ordered_quantity(rows, snapshot), snapshot), snapshot
+    )
 
 
 def _unstored_entries(

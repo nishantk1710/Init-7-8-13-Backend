@@ -221,6 +221,10 @@ class UtilisationLedgerEntryResponse(BaseModel):
 
     reservation_number: str | None
     reservation_item: str | None
+    reservation_created_on: date | None = None
+    """RESB-CRDAT of the reservation that raised the line: the date on its
+    tracker's Reservation step (8 Dec 2026). Null with no reservation.
+    Attached at the route (``SqlSnapshot.reservation_dates_for``)."""
 
     pr_number: str | None
     pr_item: str | None
