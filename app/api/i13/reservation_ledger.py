@@ -167,6 +167,13 @@ def list_reservation_ledger(
     ),
     include_out_of_scope: bool = Query(False, description="Include non-OAR (Min-Max/Excluded) materials."),
     session_id: str | None = Query(None, description="Only reservations whose SGTXT names this session."),
+    ai: bool | None = Query(
+        None,
+        description=(
+            "true: only reservations made through the assistant (their item text names a session); "
+            "false: only those raised directly in SAP (Non-AI). Unset: both."
+        ),
+    ),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
@@ -175,14 +182,22 @@ def list_reservation_ledger(
     sessions, references, requesters = _session_links(db)
     sgtxt: Mapping[tuple[str, str], str] | None = None
     wanted_statuses = lifecycle_filter(lifecycle_status)
+    # AI / Non-AI (8 Dec 2026): a reservation is AI when its item text names
+    # an assistant session -- exactly what the Session column shows.
+    ai_keys = set(sessions)
     if isinstance(snapshot, SqlSnapshot):
         keys = None
         if session_id:
             wanted_session = session_id.strip().upper()
             keys = {key for key, sid in sessions.items() if sid == wanted_session}
+        if ai is True:
+            keys = ai_keys if keys is None else keys & ai_keys
+        elif ai is False and keys is not None:
+            keys = keys - ai_keys
         rows, total = snapshot.reservation_ledger(
             material=material, plant=plant, reservation_number=reservation_number, pr_number=pr_number,
             lifecycle_status=wanted_statuses, oar_only=not include_out_of_scope, reservation_keys=keys,
+            excluded_keys=ai_keys if ai is False and keys is None else None,
             limit=limit, offset=offset,
         )
         response.headers["X-Total-Count"] = str(total)
@@ -232,6 +247,8 @@ def list_reservation_ledger(
         wanted = session_id.strip().upper()
         linked = {key for key, sid in sessions.items() if sid == wanted}
         entries = [e for e in entries if (e.reservation_number, e.reservation_item) in linked]
+    if ai is not None:
+        entries = [e for e in entries if ((e.reservation_number, e.reservation_item) in ai_keys) is ai]
     # Newest requirement date first, as the stored snapshot orders it.
     entries = newest_requirement_first(entries)
     # The in-memory snapshot holds the same history start; the live path does not know it.
