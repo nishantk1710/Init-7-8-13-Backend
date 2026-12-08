@@ -1,28 +1,28 @@
-# VZI CPI OData status, 2026-12-04T06:24:53Z
+# VZI CPI OData status, 2026-12-08T09:42:25Z
 
-Run mode: --skip-probes --skip-profiles --env-file .env --label QA --out data-generator\discovery_qa
+Run mode: --out data-generator/discovery_qa --label QA --env-file .env --skip-probes --skip-profiles
 
-Calls: 549  |  failures: 285  |  total elapsed: 394s
+Calls: 568  |  failures: 293  |  total elapsed: 425s
 
 ## Services
-- ZMM_KPI02_ADD_SRV: reachable, 16 entity sets in $metadata.
-- ZMM_KPI02_TAB_SRV: reachable, 10 entity sets in $metadata.
+- ZMM_KPI02_ADD_SRV: reachable, 17 entity sets in $metadata.
+- ZMM_KPI02_TAB_SRV: reachable, 11 entity sets in $metadata.
 - ZMM_KPI02_GP_SRV: reachable, 3 entity sets in $metadata.
 
 ## Defects
 - B1: /$count succeeded on every reachable set - the defect appears FIXED.
-- F1: 6 of 229 tested properties silently ignore $filter. Previously 85 of 230.
+- F1: 8 of 238 tested properties silently ignore $filter. Previously 85 of 230.
 - R1 (ReservationItemSet priority fix): 1 ignored propert(ies) - usnam
 
 ## Field exposure
 - 2 FRS-required field(s) absent from the projection; 7 newly exposed since the FRS; 0 regression(s).
 
 ## Slowest calls (W8.1 performance baseline)
-- 59.5s  /sap/opu/odata/sap/ZMM_KPI02_ADD_SRV/POHistorySet/$count  
-- 28.8s  /sap/opu/odata/sap/ZMM_KPI02_ADD_SRV/MaterialDocumentHeaderSet/$count  
-- 21.4s  /sap/opu/odata/sap/ZMM_KPI02_TAB_SRV/ReservationItemSet/$count  
-- 20.1s  /sap/opu/odata/sap/ZMM_KPI02_ADD_SRV/PurchaseRequisitionSet/$count  
-- 17.3s  /sap/opu/odata/sap/ZMM_KPI02_TAB_SRV/ReservationRequestItemSet/$count  
+- 59.4s  /sap/opu/odata/sap/ZMM_KPI02_ADD_SRV/POHistorySet/$count  
+- 28.5s  /sap/opu/odata/sap/ZMM_KPI02_ADD_SRV/MaterialDocumentHeaderSet/$count  
+- 21.3s  /sap/opu/odata/sap/ZMM_KPI02_TAB_SRV/ReservationItemSet/$count  
+- 20.0s  /sap/opu/odata/sap/ZMM_KPI02_ADD_SRV/PurchaseRequisitionSet/$count  
+- 17.4s  /sap/opu/odata/sap/ZMM_KPI02_TAB_SRV/ReservationRequestItemSet/$count  
 
 ## Confirmed defect register
 

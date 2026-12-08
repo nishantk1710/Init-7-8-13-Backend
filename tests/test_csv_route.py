@@ -480,7 +480,8 @@ class TestLoadAllCoversTheOdataOnlyTables:
         """And the other small reference sets; never the reservation requests,
         which only --first-load reads whole."""
         assert self._run(monkeypatch, ["--csv-load", "--all"]) == [
-            ["DepartmentCodeSet", "RequestApprovalSet", "ReleaseCodeDescriptionSet"]]
+            ["DepartmentCodeSet", "RequestApprovalSet", "ReleaseCodeDescriptionSet",
+             "UserDetailsSet", "DOAApprovalSet"]]
 
     def test_one_table_does_not(self, monkeypatch) -> None:
         assert self._run(monkeypatch, ["--csv-load", "--table", "MARA"]) == []

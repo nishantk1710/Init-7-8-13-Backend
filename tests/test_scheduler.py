@@ -142,8 +142,10 @@ def test_the_cycle_runs_sweep_then_load_then_enrichment(monkeypatch) -> None:
         "fetch DepartmentCodeSet full advance=False", "load DepartmentCodeSet",
         "fetch RequestApprovalSet full advance=False", "load RequestApprovalSet",
         "fetch ReleaseCodeDescriptionSet full advance=False", "load ReleaseCodeDescriptionSet",
+        "fetch UserDetailsSet full advance=False", "load UserDetailsSet",
+        "fetch DOAApprovalSet full advance=False", "load DOAApprovalSet",
     ]
-    assert summary["pulled"] == 1 and summary["loaded"] == 1 and summary["enriched"] == 4
+    assert summary["pulled"] == 1 and summary["loaded"] == 1 and summary["enriched"] == 6
     assert summary["rows"] == 2040
     # EKKO's timeout is reported, not hidden, and does not stop the rest.
     assert summary["failed"] == 1 and any("EKKO" in e for e in summary["errors"])

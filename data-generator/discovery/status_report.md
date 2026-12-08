@@ -1,28 +1,28 @@
-# VZI CPI OData status, 2026-12-04T06:32:07Z
+# VZI CPI OData status, 2026-12-08T09:45:07Z
 
-Run mode: --skip-probes --skip-profiles --env-file .env --label DEV --out data-generator\discovery
+Run mode: --out data-generator/discovery --label DEV --env-file .env --skip-probes --skip-profiles
 
-Calls: 549  |  failures: 285  |  total elapsed: 144s
+Calls: 568  |  failures: 293  |  total elapsed: 156s
 
 ## Services
-- ZMM_KPI02_ADD_SRV: reachable, 16 entity sets in $metadata.
-- ZMM_KPI02_TAB_SRV: reachable, 10 entity sets in $metadata.
+- ZMM_KPI02_ADD_SRV: reachable, 17 entity sets in $metadata.
+- ZMM_KPI02_TAB_SRV: reachable, 11 entity sets in $metadata.
 - ZMM_KPI02_GP_SRV: reachable, 3 entity sets in $metadata.
 
 ## Defects
 - B1: /$count succeeded on every reachable set - the defect appears FIXED.
-- F1: 5 of 229 tested properties silently ignore $filter. Previously 85 of 230.
+- F1: 7 of 238 tested properties silently ignore $filter. Previously 85 of 230.
 - R1 (ReservationItemSet priority fix): 1 ignored propert(ies) - usnam
 
 ## Field exposure
 - 2 FRS-required field(s) absent from the projection; 7 newly exposed since the FRS; 0 regression(s).
 
 ## Slowest calls (W8.1 performance baseline)
-- 1.0s  /sap/opu/odata/sap/ZMM_KPI02_TAB_SRV/ReservationRequestDetailsSet  $filter=Umlgo eq 'ZZ~NOPE'&$inlinecount=allpages&$top=1&$format=json
-- 0.7s  /sap/opu/odata/sap/ZMM_KPI02_ADD_SRV/MaterialPlantSet  $filter=tmabc eq 'ZZ~NOPE'&$inlinecount=allpages&$top=1&$format=json
-- 0.6s  /sap/opu/odata/sap/ZMM_KPI02_ADD_SRV/PurchaseRequisitionSet/$count  $filter=Menge eq 'ZZ~NOPE'
-- 0.6s  /sap/opu/odata/sap/ZMM_KPI02_ADD_SRV/PurchaseRequisitionSet  $filter=Menge eq 'ZZ~NOPE'&$inlinecount=allpages&$top=1&$format=json
-- 0.5s  /sap/opu/odata/sap/ZMM_KPI02_ADD_SRV/PurchaseOrderSet  $filter=frgc2 eq 'ZZ~NOPE'&$inlinecount=allpages&$top=1&$format=json
+- 0.9s  /sap/opu/odata/sap/ZMM_KPI02_TAB_SRV/ReservationRequestItemSet  $filter=Apprbstat eq 'ZZ~NOPE'&$inlinecount=allpages&$top=1&$format=json
+- 0.8s  /sap/opu/odata/sap/ZMM_KPI02_ADD_SRV/PurchaseRequisitionSet  $filter=frgco eq 'ZZ~NOPE'&$inlinecount=allpages&$top=1&$format=json
+- 0.7s  /sap/opu/odata/sap/ZMM_KPI02_ADD_SRV/PurchaseOrderSet  $filter=frgc3 eq 'ZZ~NOPE'&$inlinecount=allpages&$top=1&$format=json
+- 0.6s  /sap/opu/odata/sap/ZMM_KPI02_ADD_SRV/PurchaseRequisitionSet  $filter=frgsx eq 'ZZ~NOPE'&$inlinecount=allpages&$top=1&$format=json
+- 0.6s  /sap/opu/odata/sap/ZMM_KPI02_ADD_SRV/PurchaseRequisitionSet  $filter=frgc3 eq 'ZZ~NOPE'&$inlinecount=allpages&$top=1&$format=json
 
 ## Confirmed defect register
 

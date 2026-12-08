@@ -111,6 +111,7 @@ ZMM_KPI02_ADD_SRV,PurchaseOrderSet,frgco,Edm.String,false,,2,,,false,false,Relea
 ZMM_KPI02_ADD_SRV,PurchaseOrderSet,frgwf,Edm.String,false,,1,,,false,false,Role resolution for workflow
 ZMM_KPI02_ADD_SRV,PurchaseOrderSet,spras,Edm.String,false,,1,,,false,false,Language Key
 ZMM_KPI02_ADD_SRV,PurchaseOrderSet,frgct,Edm.String,false,,20,,,false,false,Description of release code
+ZMM_KPI02_ADD_SRV,PurchaseOrderSet,ernam,Edm.String,false,,12,,,false,false,createdby
 ZMM_KPI02_ADD_SRV,PurchaseOrderItemSet,Ebeln,Edm.String,false,K,10,,,false,false,Purchasing Doc.
 ZMM_KPI02_ADD_SRV,PurchaseOrderItemSet,Ebelp,Edm.String,false,K,5,,,false,false,Item
 ZMM_KPI02_ADD_SRV,PurchaseOrderItemSet,Loekz,Edm.String,false,,1,,,false,false,Deletion Ind.
@@ -211,6 +212,15 @@ ZMM_KPI02_ADD_SRV,ReleaseCodeDescriptionSet,Spras,Edm.String,false,K,2,,,false,f
 ZMM_KPI02_ADD_SRV,ReleaseCodeDescriptionSet,Frggr,Edm.String,false,K,2,,,false,false,Release group
 ZMM_KPI02_ADD_SRV,ReleaseCodeDescriptionSet,Frgco,Edm.String,false,K,2,,,false,false,Release code
 ZMM_KPI02_ADD_SRV,ReleaseCodeDescriptionSet,Frgct,Edm.String,false,,20,,,false,false,Description
+ZMM_KPI02_ADD_SRV,DOAApprovalSet,Mandt,Edm.String,false,,3,,,false,false,Client
+ZMM_KPI02_ADD_SRV,DOAApprovalSet,LocCode,Edm.String,false,K,2,,,false,false,Location code
+ZMM_KPI02_ADD_SRV,DOAApprovalSet,UnitCode,Edm.String,false,K,10,,,false,false,Unit code
+ZMM_KPI02_ADD_SRV,DOAApprovalSet,Department,Edm.String,false,K,50,,,false,false,Department
+ZMM_KPI02_ADD_SRV,DOAApprovalSet,SectionName,Edm.String,false,K,80,,,false,false,Section name
+ZMM_KPI02_ADD_SRV,DOAApprovalSet,EmpGrade,Edm.String,false,K,10,,,false,false,Employee grade
+ZMM_KPI02_ADD_SRV,DOAApprovalSet,ApprId,Edm.String,false,K,12,,,false,false,Approver ID
+ZMM_KPI02_ADD_SRV,DOAApprovalSet,IsPrimaryuser,Edm.Boolean,false,,,,,false,false,Primary User
+ZMM_KPI02_ADD_SRV,DOAApprovalSet,ApprName,Edm.String,false,,80,,,false,false,Approver Name
 ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Resreqnr,Edm.String,false,K,10,,,false,false,Res. Req. No.
 ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Bwart,Edm.String,false,,3,,,false,false,Movement Type
 ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,Werks,Edm.String,false,,4,,,false,false,Plant
@@ -377,6 +387,11 @@ ZMM_KPI02_TAB_SRV,StockMovementStatisticSet,Letztabg,Edm.String,true,,,,,false,f
 ZMM_KPI02_TAB_SRV,StockMovementStatisticSet,Letztver,Edm.String,true,,,,,false,false,Last consumptn.
 ZMM_KPI02_TAB_SRV,StockMovementStatisticSet,Letztbew,Edm.String,true,,,,,false,false,Last gds mvmt.
 ZMM_KPI02_TAB_SRV,StockMovementStatisticSet,Eisbe,Edm.String,false,,20,,,false,false,Safety Stck
+ZMM_KPI02_TAB_SRV,UserDetailsSet,Bname,Edm.String,false,K,12,,,false,false,username
+ZMM_KPI02_TAB_SRV,UserDetailsSet,name_first,Edm.String,false,,40,,,false,false,name first
+ZMM_KPI02_TAB_SRV,UserDetailsSet,name_last,Edm.String,false,,40,,,false,false,name last
+ZMM_KPI02_TAB_SRV,UserDetailsSet,name_text,Edm.String,false,,80,,,false,false,name text
+ZMM_KPI02_TAB_SRV,UserDetailsSet,smpt_addr,Edm.String,false,,241,,,false,false,E-Mail Address
 ZMM_KPI02_GP_SRV,GatePassHeaderSet,ZzgpNo,Edm.String,false,K,10,,,false,false,Gate Pass Numbers
 ZMM_KPI02_GP_SRV,GatePassHeaderSet,Zzyear,Edm.String,false,K,4,,,false,false,Year of creation
 ZMM_KPI02_GP_SRV,GatePassHeaderSet,ZzgpType,Edm.String,false,,1,,,false,false,Gate Pass Type

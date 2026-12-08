@@ -113,6 +113,26 @@ ODATA_TABLES: tuple[OdataTable, ...] = (
         "ReleaseCodeDescriptionSet", "t16fd",
         note="release code descriptions (T16FD)",
     ),
+    # --- SAP's second December 2026 transport (QA 8 Dec 2026) ---------------
+    #
+    # Who a user ID is: SAP joins USR21 -> ADRP (names) -> ADR6 (default
+    # e-mail) itself and sends one row per user, keyed on the user ID (BNAME)
+    # that ERNAM, USNAM, CRNAM, APPR1-4NAM and APPRNAM all hold. 2,165 users on
+    # QA. Some users carry an SAP placeholder address (x@blackmountain.co.za
+    # and the like): a reader treats those as no e-mail. Read whole weekly.
+    OdataTable(
+        "UserDetailsSet", "user_details",
+        note="SAP user names and e-mail (USR21 / ADRP / ADR6)",
+    ),
+    # The DOA approver matrix (ZGNT_VZI_APRDOA): approver by location, unit,
+    # department, section and employee grade, with a primary-user flag. No
+    # plant: location BM is plant 1300 and GB is 1500 (SAP, 8 Dec 2026).
+    # Departments come from ZMM_RESAPPR, not from here. 236 rows on QA; read
+    # whole weekly.
+    OdataTable(
+        "DOAApprovalSet", "doa_approval",
+        note="DOA approver matrix (ZGNT_VZI_APRDOA)",
+    ),
 )
 
 BY_ENTITY_SET: dict[str, OdataTable] = {t.entity_set: t for t in ODATA_TABLES}

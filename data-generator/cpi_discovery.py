@@ -123,13 +123,17 @@ SERVICES = {
               "MaterialDocumentHeaderSet", "MaterialPlantSet", "MaterialSet", "POHistorySet",
               "POScheduleLineSet", "PurchaseOrderItemSet", "PurchaseOrderSet", "PurchaseRequisitionSet",
               "StorageLocationStockSet", "VendorSet",
-              # Added by SAP: department codes (Oct 2026), release-code names (Dec 2026).
-              "DepartmentCodeSet", "ReleaseCodeDescriptionSet"],
+              # Added by SAP: department codes (Oct 2026), release-code names (Dec 2026),
+              # the DOA approver matrix (second December 2026 transport, QA 8 Dec).
+              "DepartmentCodeSet", "ReleaseCodeDescriptionSet", "DOAApprovalSet"],
     TAB_SRV: ["BatchStockSet", "ChangeDocHeaderSet", "ChangeDocItemSet", "MaterialValuationSet",
               "MonthlyMovementStatisticSet", "ReservationItemSet", "StockMovementStatisticSet",
               # Added by SAP in the December 2026 transport: reservation requests
               # (ZMM_RESREQ, ZMM_RESREQ_ITM) and their approval matrix (ZMM_RESAPPR).
-              "ReservationRequestDetailsSet", "ReservationRequestItemSet", "RequestApprovalSet"],
+              "ReservationRequestDetailsSet", "ReservationRequestItemSet", "RequestApprovalSet",
+              # Second December 2026 transport (QA 8 Dec): user ID -> name and e-mail
+              # (USR21 / ADRP / ADR6 joined by SAP, one row per user).
+              "UserDetailsSet"],
     GP_SRV: ["GatePassHeaderSet", "GatePassItemSet", "GatePassReturnSet"],
 }
 

@@ -747,7 +747,8 @@ class TestDepartmentCodes:
 
         default = Settings.model_fields["odata_full_pull_sets"].default
         assert [s.strip() for s in default.split(",")] == [
-            "MaterialValuationSet", "DepartmentCodeSet", "RequestApprovalSet", "ReleaseCodeDescriptionSet"]
+            "MaterialValuationSet", "DepartmentCodeSet", "RequestApprovalSet", "ReleaseCodeDescriptionSet",
+            "DOAApprovalSet", "UserDetailsSet"]
 
     def test_the_first_pull_creates_the_table_in_sap_field_names(self, engine) -> None:
         result = raw_merge.merge(DEPT, [dept_row("1300", "10100", "FINANCE"), dept_row("1500", "10701", "MINING"),

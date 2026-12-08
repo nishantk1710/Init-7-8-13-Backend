@@ -573,6 +573,33 @@ TABLES: dict[str, tuple[Col, ...]] = {
         _c("release_code", "FRGCO"),
         _c("description", "FRGCT"),
     ),
+    # UserDetailsSet: an SAP user ID and the person behind it, one row per
+    # user. The ID is kept exactly as SAP sends it (text, not a stripped key):
+    # it is matched against ERNAM / USNAM / CRNAM / APPRxNAM as written. The
+    # e-mail is SAP's default address (ADR6); placeholder addresses such as
+    # x@blackmountain.co.za are passed through here and treated as "no e-mail"
+    # by whoever reads them. SAP spells the field smpt_addr.
+    "user_details": (
+        _c("user_id", "BNAME"),
+        _c("first_name", "NAME_FIRST"),
+        _c("last_name", "NAME_LAST"),
+        _c("full_name", "NAME_TEXT"),
+        _c("email", "SMPT_ADDR"),
+    ),
+    # DOAApprovalSet: the DOA approver matrix. '*' means any. Location BM is
+    # plant 1300, GB is plant 1500. SAP's guidance (8 Dec 2026): use primary
+    # approvers only, and take departments from ZMM_RESAPPR, not from here.
+    "doa_approval": (
+        _c("client", "MANDT"),
+        _c("location_code", "LOC_CODE"),
+        _c("unit_code", "UNIT_CODE"),
+        _c("department", "DEPARTMENT"),
+        _c("section_name", "SECTION_NAME"),
+        _c("employee_grade", "EMP_GRADE"),
+        _c("approver", "APPR_ID"),
+        _c("is_primary_user", "IS_PRIMARYUSER"),
+        _c("approver_name", "APPR_NAME"),
+    ),
 }
 
 VIEWS: tuple[str, ...] = tuple(f"n_{table}" for table in TABLES)

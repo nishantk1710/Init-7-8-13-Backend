@@ -1,4 +1,4 @@
-Objectclas eq 'MATERIAL'                                -> 5119103
+Objectclas eq 'MATERIAL'                                -> 5119139
 Objectclas eq 'MATERIAL' and Tabname eq 'MARC'          -> 2661919
 Objectclas eq 'BANF'                                    -> 2222242
 
