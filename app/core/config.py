@@ -261,13 +261,17 @@ class Settings(BaseSettings):
     # ZMM_RESAPPR, 409 rows on QA) and ReleaseCodeDescriptionSet (release-code
     # names, T16FD, 495) came with SAP's December 2026 transport; on a system
     # whose snapshot predates it they are reported as unknown sets and the
-    # rest of the pull runs. Small sets only -- a full OData read of a large
-    # one is refused at the read ceiling. Off by default, like the other timers.
+    # rest of the pull runs. DOAApprovalSet (the DOA approver matrix, 236 rows
+    # on QA) and UserDetailsSet (user names and e-mail, 2,165) came with the
+    # second transport (QA 8 Dec 2026), the same way. Small sets only -- a
+    # full OData read of a large one is refused at the read ceiling. Off by
+    # default, like the other timers.
     odata_full_pull_enabled: bool = False
 
     # Comma-separated entity sets.
     odata_full_pull_sets: str = (
-        "MaterialValuationSet,DepartmentCodeSet,RequestApprovalSet,ReleaseCodeDescriptionSet"
+        "MaterialValuationSet,DepartmentCodeSet,RequestApprovalSet,ReleaseCodeDescriptionSet,"
+        "DOAApprovalSet,UserDetailsSet"
     )
 
     # Day of the week (0 = Monday ... 6 = Sunday) and hour, UTC. Sunday

@@ -150,7 +150,7 @@ def test_every_discovered_set_has_a_spec() -> None:
     """Derived, not written down -- a set added to discovery appears here
     (DepartmentCodeSet did, on 23 Oct 2026; the reservation request sets, the
     approval matrix and the release-code names on 4 Dec 2026)."""
-    assert len(specs()) == 29
+    assert len(specs()) == 31
     assert {s.service for s in specs()} == {
         "ZMM_KPI02_ADD_SRV",
         "ZMM_KPI02_TAB_SRV",
@@ -1358,6 +1358,8 @@ def test_only_deltas_that_can_run_are_runnable(monkeypatch, request) -> None:
     assert spec_for("MaterialValuationSet").runnable_delta is None
     assert spec_for("RequestApprovalSet").runnable_delta is None
     assert spec_for("ReleaseCodeDescriptionSet").runnable_delta is None
+    assert spec_for("UserDetailsSet").runnable_delta is None
+    assert spec_for("DOAApprovalSet").runnable_delta is None
 
 
 def test_a_declared_parent_with_no_window_makes_the_child_unrunnable(monkeypatch) -> None:

@@ -3,7 +3,7 @@ ZMM_KPI02_ADD_SRV,PurchaseRequisitionSet,PurchaseRequisition,Banfn;Bnfpo,47,fals
 ZMM_KPI02_ADD_SRV,GoodsMovementItemSet,GoodsMovementItem,Mblnr;Mjahr;Zeile,26,false
 ZMM_KPI02_ADD_SRV,InfoRecordSet,InfoRecord,Infnr,5,false
 ZMM_KPI02_ADD_SRV,InfoRecordOrgSet,InfoRecordOrg,Ekorg;Esokz;Infnr;Werks,11,false
-ZMM_KPI02_ADD_SRV,PurchaseOrderSet,PurchaseOrder,Ebeln,23,false
+ZMM_KPI02_ADD_SRV,PurchaseOrderSet,PurchaseOrder,Ebeln,24,false
 ZMM_KPI02_ADD_SRV,PurchaseOrderItemSet,PurchaseOrderItem,Ebeln;Ebelp,20,false
 ZMM_KPI02_ADD_SRV,VendorSet,Vendor,Lifnr,6,false
 ZMM_KPI02_ADD_SRV,MaterialDescriptionSet,MaterialDescription,Matnr;Spras,4,false
@@ -15,6 +15,7 @@ ZMM_KPI02_ADD_SRV,POScheduleLineSet,POScheduleLine,Ebeln;Ebelp;Etenr,6,false
 ZMM_KPI02_ADD_SRV,POHistorySet,POHistory,Belnr;Buzei;Ebeln;Ebelp;Gjahr;Vgabe;Zekkn,16,false
 ZMM_KPI02_ADD_SRV,DepartmentCodeSet,DepartmentCode,DeptCode;Werks,3,
 ZMM_KPI02_ADD_SRV,ReleaseCodeDescriptionSet,ReleaseCodeDescription,Frgco;Frggr;Mandt;Spras,5,false
+ZMM_KPI02_ADD_SRV,DOAApprovalSet,DOAApproval,ApprId;Department;EmpGrade;LocCode;SectionName;UnitCode,9,false
 ZMM_KPI02_TAB_SRV,ReservationRequestDetailsSet,ReservationRequestDetails,Resreqnr,20,false
 ZMM_KPI02_TAB_SRV,ReservationRequestItemSet,ReservationRequestItem,Resreqitm;Resreqnr,35,false
 ZMM_KPI02_TAB_SRV,RequestApprovalSet,RequestApproval,Apprlevel;Apprnam;Bukrs;DeptCode,7,false
@@ -25,6 +26,7 @@ ZMM_KPI02_TAB_SRV,ChangeDocItemSet,ChangeDocItem,Changenr;Chngind;Fname;Objectcl
 ZMM_KPI02_TAB_SRV,BatchStockSet,BatchStock,Charg;Lgort;Matnr;Werks,6,false
 ZMM_KPI02_TAB_SRV,MonthlyMovementStatisticSet,MonthlyMovementStatistic,Lgort;Matnr;Spmon;Ssour;Vrsio;Werks,15,false
 ZMM_KPI02_TAB_SRV,StockMovementStatisticSet,StockMovementStatistic,Lgort;Matnr;Werks,14,false
+ZMM_KPI02_TAB_SRV,UserDetailsSet,UserDetails,Bname,5,false
 ZMM_KPI02_GP_SRV,GatePassHeaderSet,GatePassHeader,ZzgpNo;Zzyear,21,false
 ZMM_KPI02_GP_SRV,GatePassItemSet,GatePassItem,ZzgpNo;Zzposnr;Zzyear,22,false
 ZMM_KPI02_GP_SRV,GatePassReturnSet,GatePassReturn,Zcount;ZzgpNo;Zzposnr;Zzyear,12,false
