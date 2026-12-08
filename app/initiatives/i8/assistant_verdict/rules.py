@@ -347,8 +347,16 @@ def _repair_findings(facts: LineFacts) -> list[Finding]:
     return found
 
 
-def judge(facts: LineFacts) -> Judgement:
-    """The outcome for one line, with every rule that fired and its working."""
+def judge(facts: LineFacts, *, carried: Sequence[Finding] = ()) -> Judgement:
+    """The outcome for one line, with every rule that fired and its working.
+
+    ``carried`` are findings raised in an EARLIER sitting and handed back in.
+    A repair is judged twice: once when it is raised, against the shelf and the
+    other lines in flight, and again when its purchase order finally brings a
+    price. The second sitting has no peers to look at -- they are long past --
+    so what the first found travels forward rather than being re-derived from
+    a world that has moved on.
+    """
     if facts.session_id:
         return Judgement(VIA_ASSISTANT, (), "Raised through the reservation assistant")
 
@@ -357,14 +365,17 @@ def judge(facts: LineFacts) -> Judgement:
             CANNOT_TELL, (), "No date on the request, so there is no day to judge it on"
         )
 
-    findings = (
+    fresh = (
         _repair_findings(facts) if facts.line_type == REPAIR else _new_purchase_findings(facts)
     )
+    # Carried first: they are the older observation, and a reader works down
+    # the page in the order things were noticed. De-duplicated by rule, because
+    # re-running a rule that already fired must not say it twice.
+    seen = {f.code for f in carried}
+    findings = list(carried) + [f for f in fresh if f.code not in seen]
     if findings:
         return Judgement(QUESTIONED, tuple(findings), findings[0].headline)
 
-    # Nothing fired. Say so honestly: on a new purchase, "nothing against it"
-    # means something only if we could actually see the shelf and the orders.
     # Nothing fired on a new purchase. That means something only if we could
     # actually see the shelf and the open orders on the day.
     #

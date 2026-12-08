@@ -11,6 +11,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Sequence
 
 from app.api.i8.schemas import (
+    ASSISTANT_AI,
+    ASSISTANT_NON_AI,
     Attestation,
     CodingCandidateItem,
     CodingCandidateLine,
@@ -185,6 +187,9 @@ def repair_chain(
         vendor_name=line.vendor_name,
         repair_status=line.repair_status,
         declaration_status=declaration_status,
+        assistant_use=ASSISTANT_AI
+        if declaration is not None and declaration.declaration_session_id
+        else ASSISTANT_NON_AI,
         overdue_status=line.overdue_status,
         lead_time_status=line.lead_time_status,
         days_open=line.days_open,
@@ -287,6 +292,9 @@ def request_chain(
         vendor_name=None,
         repair_status=PR_RAISED,
         declaration_status=declaration.status if declaration else "Required",
+        assistant_use=ASSISTANT_AI
+        if declaration is not None and declaration.declaration_session_id
+        else ASSISTANT_NON_AI,
         declaration_id=declaration.declaration_id if declaration else None,
         declared_by=declaration.declared_by if declaration else None,
         declared_at=declaration.declared_at if declaration else None,

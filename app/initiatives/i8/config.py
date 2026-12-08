@@ -266,6 +266,41 @@ class I8Settings(BaseSettings):
     register before this branch; ``tests/test_i8_register_unified.py`` holds
     that promise."""
 
+    # --- The assistant verdict (8-Dec-2026) -------------------------------
+    #
+    # For every requisition line raised without the reservation assistant,
+    # what we make of the decision: see app/initiatives/i8/assistant_verdict.
+    # Needs the i8_assistant_verdict table (alembic, applied by hand).
+
+    assistant_verdict_enabled: bool = False
+    """Capture the shelf when a line is raised, and judge it. Off by default,
+    like every other switch in this module: the table has to exist first."""
+
+    assistant_verdict_cutover: date = date(2026, 12, 1)
+    """Lines raised BEFORE this are never judged -- they show ``Non-AI``, which
+    is true of them and claims nothing we cannot support.
+
+    Ruled 8-Dec-2026 by the TL and the I13 owner: no verdicts on past
+    reservations. Rebuilding a past day does work for recent lines (measured
+    98% of 2026 lines, 93% of 2025, 47% by 2018) but it is an inference, and a
+    verdict about somebody's decision rests better on a record than on
+    arithmetic over a movement history."""
+
+    assistant_verdict_price_wait_days: int = 60
+    """How long a repair waits for its purchase order to bring a price before
+    it is judged without one.
+
+    Only DEARER_THAN_NEW needs a price, and the price is on the order, which
+    comes after the requisition -- so a repair waits (ruled 8-Dec-2026:
+    complete rather than quick). 97% of repair requisitions do get an order,
+    so this bound is for the other 3%, which would otherwise wait for ever.
+    The row then records ``price_checked`` false rather than implying the
+    check passed."""
+
+    assistant_verdict_batch: int = 300
+    """Lines captured or judged per run, so one run stays short and the rest
+    follow on the next."""
+
     # --- Stock by condition (27-Oct-2026) ---------------------------------
     #
     # MARD says how many units a plant holds, not whether they are any use: a
