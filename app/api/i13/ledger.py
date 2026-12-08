@@ -45,6 +45,7 @@ from app.integrations.sap.postgres_movements import PostgresMovementRepository
 from app.integrations.sap.postgres_procurement import PostgresProcurementRepository
 from app.integrations.sap.postgres_reservation import PostgresReservationRepository
 from app.schemas.i13 import LedgerCountsResponse, UtilisationLedgerEntryResponse
+from app.shared import sap_user_names
 from app.shared.material_scope import MaterialScope
 
 logger = get_logger(__name__)
@@ -144,6 +145,8 @@ def _with_pr_details(
         found = details.get((row.pr_number, row.pr_item)) if row.pr_number and row.pr_item else None
         if found is not None:
             row.pr_created_on, row.pr_created_by = found.created_on, found.created_by
+        # From the in-memory map: never a query per request.
+        row.pr_created_by_name = sap_user_names.name_for(row.pr_created_by)
     return rows
 
 
@@ -164,6 +167,7 @@ def _with_po_details(
         found = details.get((row.po_number, row.po_item)) if row.po_number and row.po_item else None
         if found is not None:
             row.po_created_on, row.po_created_by = found.created_on, found.created_by
+        row.po_created_by_name = sap_user_names.name_for(row.po_created_by)
     return rows
 
 

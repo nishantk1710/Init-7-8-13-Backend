@@ -17,9 +17,15 @@ from sqlalchemy.pool import StaticPool
 from app.shared import sap_user_names as users
 
 
-def _engine():
+def _engine(*, user_details=()):
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     with engine.begin() as c:
+        c.execute(text("CREATE TABLE n_user_details (user_id TEXT, full_name TEXT, first_name TEXT, last_name TEXT)"))
+        if user_details:
+            c.execute(
+                text("INSERT INTO n_user_details VALUES (:u, :full, :first, :last)"),
+                [dict(zip(("u", "full", "first", "last"), row)) for row in user_details],
+            )
         c.execute(text("CREATE TABLE n_resb (reservation TEXT, created_by TEXT, created_by_name TEXT)"))
         c.execute(
             text("INSERT INTO n_resb VALUES (:r, :u, :n)"),
@@ -47,6 +53,36 @@ def test_load_all_maps_each_user_to_the_name_on_most_rows():
     names, complete = users.load_all(Session(_engine()))
     assert complete
     assert names == {"KKUNDERU": "K Kunderu", "SSURAPANENI": "S Surapaneni"}
+
+
+def test_user_details_name_every_user_and_the_reservation_names_fill_the_gaps():
+    """8 Dec 2026: UserDetailsSet is the source; RESB NAME_TEXT only for a
+    user it does not name."""
+    engine = _engine(user_details=[
+        ("KKUNDERU", "Kagiso Kunderu", "Kagiso", "Kunderu"),  # beats the reservation's "K Kunderu"
+        ("6038084", "", "Chardon", "Links"),  # no NAME_TEXT: first and last joined
+        ("BINCO", None, None, None),  # nothing to show
+    ])
+    names, complete = users.load_all(Session(engine))
+    assert complete
+    assert names == {"KKUNDERU": "Kagiso Kunderu", "6038084": "Chardon Links", "SSURAPANENI": "S Surapaneni"}
+
+
+def test_a_system_before_the_user_details_transport_keeps_the_reservation_names():
+    engine = create_engine("sqlite://")
+    with engine.begin() as c:
+        c.execute(text("CREATE TABLE n_resb (reservation TEXT, created_by TEXT, created_by_name TEXT)"))
+        c.execute(text("INSERT INTO n_resb VALUES ('1', 'KKUNDERU', 'K Kunderu')"))
+    names, complete = users.load_all(Session(engine))
+    assert names == {"KKUNDERU": "K Kunderu"}
+    # Tried again soon, so the names arrive once the transport has.
+    assert not complete
+
+
+def test_names_from_user_details_prefers_the_full_name_and_trims():
+    assert users.names_from_user_details(
+        [(" vzi1 ", " Vee Zed ", "V", "Z"), ("VZI2", None, " Ann ", None), ("VZI3", "", "", ""), ("", "Nobody", "", "")]
+    ) == {"VZI1": "Vee Zed", "VZI2": "Ann"}
 
 
 def test_a_view_without_the_columns_is_skipped_not_raised():

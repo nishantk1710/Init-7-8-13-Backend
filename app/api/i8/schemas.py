@@ -216,10 +216,10 @@ class RepairChain(I8Model):
     Deliberately NOT called `requester`: that name is taken on this model and
     means the department code (AFNAM), which is a different thing."""
 
-    # No name beside raised_by (7-Dec-2026): the register shows EBAN.ERNAM as
-    # SAP holds it. The user-name map is built from the reservation extract,
-    # so it named only the PR users who had also raised a reservation; SAP is
-    # to send ERNAM's own name, and that is what the register will show.
+    raised_by_name: str | None = None
+    """That user's name from SAP's user master (UserDetailsSet, through
+    :mod:`app.shared.sap_user_names`; 8-Dec-2026). Null where SAP names no
+    such user -- desk accounts often -- and the screen shows the ID alone."""
 
     reserved_by: str | None = None
     """RESB.USNAM: the SAP user who created the reservation -- the register's
@@ -230,9 +230,9 @@ class RepairChain(I8Model):
     must say that differently from "we expect this and do not have it"."""
 
     reserved_by_name: str | None = None
-    """That user's name, where SAP knows it (:mod:`app.shared.sap_user_names`,
-    built from exactly the table this ID comes from). Null when SAP sends no
-    name: the screen then shows the ID alone."""
+    """That user's name, where SAP knows it (:mod:`app.shared.sap_user_names`:
+    UserDetailsSet, else the reservation's own NAME_TEXT). Null when SAP sends
+    no name: the screen then shows the ID alone."""
 
     goods_recipient: str | None = None
     """RESB.WEMPF of the same reservation, exactly as typed in SAP: the
@@ -259,6 +259,8 @@ class RepairChain(I8Model):
     po_created_by: str | None = None
     """EKKO.ERNAM: the SAP user who created the purchase order, as the code
     SAP holds (8-Dec-2026). Null with no PO, or no EKKO header for it."""
+    po_created_by_name: str | None = None
+    """That user's name, by the same rule as ``raised_by_name``."""
 
     vendor: str | None = None
     vendor_name: str | None = None
