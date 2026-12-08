@@ -137,6 +137,10 @@ class _AdoptionView:
 def _not_started_detail(row: Recommendation, window_days: int | None) -> str:
     if row.status == LifecycleStatus.REJECTED.value:
         return "Rejected: it will not be handed over to SAP."
+    return _awaiting_handover_detail(window_days)
+
+
+def _awaiting_handover_detail(window_days: int | None) -> str:
     days = f"{window_days}-day " if window_days is not None else ""
     return f"Waiting for final approval and handover to SAP. The {days}SAP check has not started."
 
@@ -574,36 +578,118 @@ def list_adoption(
     return AdoptionListResponse(items=items, total=total, page=page, page_size=page_size)
 
 
+#: A Convert to OAR request still in the approval chain: listed as not started, the way the other two toggles list a
+#: recommendation not yet handed to SAP.
+REQUEST_IN_APPROVAL: tuple[str, ...] = (
+    LifecycleStatus.PENDING_APPROVAL.value,
+    LifecycleStatus.SENT_BACK.value,
+    LifecycleStatus.HELD.value,
+)
+
+#: What a Convert to OAR material with no request yet is waiting for.
+NOT_RAISED_DETAIL = "Not reviewed yet: no one has raised Convert to OAR for it, so nothing has been handed to SAP."
+
+
 def _list_stock_to_oar(
     session: Session, *, page: int, page_size: int, plant: str | None, material: str | None
 ) -> AdoptionListResponse:
-    """The Stock item to OAR view: every conversion request a final approval handed to SAP, newest handover first,
-    each with today's check of SAP's MRP type -- the same assessment the nightly check records. No Value change: a
-    conversion to OAR has no reorder point / max stock to value."""
-    subjects = [
-        subject
-        for subject in tracker.reverse_subjects(session, include_past=True)
-        if (plant is None or subject.plant == plant) and (material is None or material in subject.material)
-    ]
-    subjects.sort(key=lambda subject: (subject.handed_off_on, subject.key), reverse=True)
-    window = subjects[(page - 1) * page_size : page * page_size]
+    """The Stock item to OAR view, one row per material-plant, as the other two toggles list every recommendation:
+
+    * every material-plant the newest Min-Max -> OAR run puts in Convert to OAR (category Recommended for OAR), and
+    * every one whose conversion request a final approval handed to SAP, whatever run it came from.
+
+    Each row's state is its newest request's: handed to SAP -> today's check of SAP's MRP type (the assessment the
+    nightly check records); in the approval chain -> not started; rejected -> not started, and never will be; no
+    request -> not reviewed. Rows with a request come first, newest first (handover day, else the request's last
+    change); then the rest by material. No Value change: a conversion to OAR has no reorder point / max stock to value.
+    """
+    from app.initiatives.i7.reverse_conversion.snapshot import latest_run
+    from app.initiatives.i7.reverse_conversion.types import ReverseCategory
+    from app.models.i7_reverse import ReverseConversionRequest, ReverseRecommendation
+
+    def wanted(material_number: str, plant_code: str) -> bool:
+        return (plant is None or plant_code == plant) and (material is None or material in material_number)
+
+    run = latest_run(session)
+    candidates: set[tuple[str, str]] = set()
+    if run is not None:
+        candidates = {
+            (m, p)
+            for m, p in session.execute(
+                select(ReverseRecommendation.sap_material_number, ReverseRecommendation.sap_plant_code).where(
+                    ReverseRecommendation.run_id == run.id, ReverseRecommendation.category == ReverseCategory.RECOMMENDED_FOR_OAR.value
+                )
+            )
+            if wanted(m, p)
+        }
+    newest: dict[tuple[str, str], ReverseConversionRequest] = {}
+    for request in session.execute(select(ReverseConversionRequest)).scalars():
+        key = (request.sap_material_number, request.sap_plant_code)
+        if wanted(*key) and (key not in newest or request.id > newest[key].id):
+            newest[key] = request
+    handed = {subject.request_id: subject for subject in tracker.reverse_subjects(session, include_past=True)}
+
+    # A material-plant is listed when the run recommends it, or its newest request reached SAP.
+    keys = candidates | {key for key, request in newest.items() if request.id in handed}
+    with_request: list[tuple[date, str, tuple[str, str]]] = []
+    without: list[tuple[str, str]] = []
+    for key in keys:
+        request = newest.get(key)
+        if request is None:
+            without.append(key)
+            continue
+        subject = handed.get(request.id)
+        day = subject.handed_off_on if subject is not None else (request.updated_at or request.submitted_at).date()
+        with_request.append((day, f"{tracker.REVERSE_KEY_PREFIX}{request.id}", key))
+    with_request.sort(reverse=True)
+    ordered = [key for _, _, key in with_request] + sorted(without)
+    window = ordered[(page - 1) * page_size : page * page_size]
 
     policy = PolicyDocument()
     window_days = policy.adoption.monitoring_window_days
     today = datetime.now(timezone.utc).date()
     reader = PlanningValuesReader(session)
     refresh_at = tracker.latest_marc_refresh(session)
-    display = _display_fields_for(session, {subject.material for subject in window})
+    display = _display_fields_for(session, {m for m, _ in window})
     items = []
-    for subject in window:
-        if window_days is None:
-            break
+    for key in window:
+        material_number, plant_code = key
+        description, _ = display.get(material_number, (None, None))
+        request = newest.get(key)
+        subject = handed.get(request.id) if request is not None else None
+        if subject is None or window_days is None:
+            # Not handed to SAP: SAP is not read and no window has started.
+            if request is None:
+                detail = NOT_RAISED_DETAIL
+            elif request.status == LifecycleStatus.REJECTED.value:
+                detail = "Rejected: it will not be handed over to SAP."
+            else:
+                detail = _awaiting_handover_detail(window_days)
+            items.append(
+                AdoptionListItem(
+                    recommendation_id=(
+                        f"{tracker.REVERSE_KEY_PREFIX}{request.id}" if request is not None
+                        else f"{tracker.REVERSE_KEY_PREFIX}{material_number}-{plant_code}"
+                    ),
+                    sap_material_number=material_number,
+                    sap_plant_code=plant_code,
+                    description=description,
+                    recommendation_type=ev.STOCK_TO_OAR,
+                    status=AdoptionStatus.UNKNOWN.value,
+                    is_conversion_adoption=True,
+                    detail=detail,
+                    check_type="MRP type",
+                    window_open=True,
+                    pending=True,
+                    values=None,
+                )
+            )
+            continue
         assessment = tracker.assess(
             session, subject, today, window_days, reader=reader, refresh_at=refresh_at,
             summary=tracker.summary_for(session, subject.key, subject.handed_off_on),
         )
         view = _view_from(assessment, is_conversion=True)
-        description, _ = display.get(subject.material, (None, None))
         items.append(
             AdoptionListItem(
                 recommendation_id=subject.key,
@@ -627,7 +713,7 @@ def _list_stock_to_oar(
                 values=None,
             )
         )
-    return AdoptionListResponse(items=items, total=len(subjects), page=page, page_size=page_size)
+    return AdoptionListResponse(items=items, total=len(ordered), page=page, page_size=page_size)
 
 
 @dataclass(frozen=True)
