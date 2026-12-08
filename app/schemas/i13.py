@@ -242,8 +242,12 @@ class UtilisationLedgerEntryResponse(BaseModel):
     no PR. Attached at the route (``SqlSnapshot.pr_details_for``)."""
     pr_created_by: str | None = None
     """EBAN-ERNAM of the PR item: the SAP user who keyed it in, as the code
-    SAP holds (8 Dec 2026; names to follow when SAP sends them). Null with no
-    PR, or until the first build after this field was added."""
+    SAP holds (8 Dec 2026). Null with no PR, or until the first build after
+    this field was added."""
+    pr_created_by_name: str | None = None
+    """That user's name (:mod:`app.shared.sap_user_names`: UserDetailsSet,
+    else the reservation extract's NAME_TEXT). Null where SAP names no such
+    user, and the screen shows the ID alone. Attached at the route."""
 
     po_number: str | None
     po_item: str | None
@@ -254,6 +258,8 @@ class UtilisationLedgerEntryResponse(BaseModel):
     po_created_by: str | None = None
     """EKKO-ERNAM: the SAP user who created the PO, as the code SAP holds
     (8 Dec 2026). Null in the same cases as ``po_created_on``."""
+    po_created_by_name: str | None = None
+    """That user's name, by the same rule as ``pr_created_by_name``."""
 
     received_quantity: Decimal
     issued_quantity: Decimal

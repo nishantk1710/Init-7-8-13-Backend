@@ -279,8 +279,16 @@ def test_a_procurement_line_carries_its_po_date_and_creator(client, stored):  # 
         "po_created_by TEXT, po_created_on TEXT)"
     ))
     stored.db.execute(text("INSERT INTO i13_w1_po VALUES ('POP1', '10', '6.000', 'BINCO', '2026-11-20')"))
-    detail = client.get(f"{API}/ledger/P1").json()
+    from app.shared import sap_user_names
+
+    sap_user_names.set_for_tests({"BINCO": "Bin Co"})
+    try:
+        detail = client.get(f"{API}/ledger/P1").json()
+    finally:
+        sap_user_names.clear_cache()
     assert (detail["po_created_on"], detail["po_created_by"]) == ("2026-11-20", "BINCO")
+    # The name from SAP's user master (UserDetailsSet), 8 Dec 2026.
+    assert detail["po_created_by_name"] == "Bin Co"
     assert detail["ordered_quantity"] == "6.000"
 
 

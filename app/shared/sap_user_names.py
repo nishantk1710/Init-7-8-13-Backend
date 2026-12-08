@@ -1,17 +1,23 @@
-"""The person behind a SAP user ID, as SAP names them on the reservation.
+"""The person behind a SAP user ID: one map, user ID -> name, for every screen.
 
-RESB-USNAM (``n_resb.created_by``) is the SAP user who created a reservation:
-an ID such as ``KKUNDERU`` or ``5121286``, not a name. SAP's December 2026
-transport added the same user's full name to the reservation extract (RESB
-NAME_TEXT, ``n_resb.created_by_name``): SAP's own lookup of the user in its
-user master. This module collects those pairs into one map, user ID -> name,
-so a screen can show a name where it has only the ID.
+SAP holds users as IDs -- RESB-USNAM (who created a reservation), EBAN-ERNAM
+(who keyed a PR in), EKKO-ERNAM (who created a PO) -- such as ``KKUNDERU`` or
+``5121286``, not names. Every screen that shows one of them takes the name
+from here, so the same user reads the same everywhere on I08 and I13.
 
-Keyed by user, not by reservation: a reservation loaded before SAP sent
-NAME_TEXT has the ID but no name, and takes the name the same user carries on
-any other reservation. A user with more than one name (renamed in SAP) gets
-the one on the most rows. A user with no name anywhere is left out, and the
-screen keeps showing the ID.
+Two sources, in this order (user, 8 Dec 2026):
+
+1. **UserDetailsSet** (``n_user_details``, SAP's second December 2026
+   transport): SAP's own user master, one row per user -- USR21 -> ADRP, keyed
+   on the ID (BNAME) all those fields hold. NAME_TEXT, else first and last
+   name. The source for every name.
+2. **The reservation extract's NAME_TEXT** (``n_resb.created_by_name``, the
+   first December transport): only for a user UserDetailsSet does not name --
+   a system older than the second transport, or a user it left out. Keyed by
+   user, not by reservation; a user with more than one name there (renamed in
+   SAP) gets the one on the most rows.
+
+A user with no name in either is left out, and the screen keeps showing the ID.
 
 Loaded on a background thread and served from memory, like
 :mod:`app.shared.material_facts`: ``n_resb`` is a view over a large table, so
@@ -43,6 +49,14 @@ CACHE_SECONDS = 60 * 60
 #: How soon a load that could not read the view is tried again.
 RETRY_SECONDS = 10 * 60
 
+#: SAP's user master, one row per user (UserDetailsSet).
+_USER_DETAILS_QUERY = """
+    SELECT user_id, full_name, first_name, last_name
+    FROM n_user_details
+    WHERE user_id <> ''
+"""
+
+#: The fallback: names the reservation extract carries beside RESB-USNAM.
 _QUERY = """
     SELECT created_by, created_by_name, COUNT(*) AS n
     FROM n_resb
@@ -92,17 +106,41 @@ def names_from(rows) -> dict[str, str]:
     return {key: min(c, key=lambda name: (-c[name], name)) for key, c in counts.items()}
 
 
-def load_all(db: Session) -> tuple[dict[str, str], bool]:
-    """Every user ID -> name the reservation view holds, and whether it was readable."""
+def names_from_user_details(rows) -> dict[str, str]:
+    """``(user ID, full name, first name, last name)`` rows -> user ID -> name.
+
+    SAP's full name (NAME_TEXT) where it has one, else the first and last name
+    joined. A row with neither is left out. Pure, for the tests."""
+    names: dict[str, str] = {}
+    for user_id, full, first, last in rows:
+        key = _key(user_id)
+        name = (full or "").strip() or " ".join(p for p in ((first or "").strip(), (last or "").strip()) if p)
+        if key and name:
+            names[key] = name
+    return names
+
+
+def _read(db: Session, query: str, what: str) -> list | None:
+    """The rows of ``query``, or None when the view is not there to read.
+
+    A view from before a transport has no such column (or no such view) at
+    all; that is a system not caught up yet, not an outage."""
     try:
-        rows = [(r.created_by, r.created_by_name, r.n) for r in db.execute(text(_QUERY))]
+        return list(db.execute(text(query)))
     except DBAPIError as error:
-        # An extract without the columns: the view has them as NULL, but an
-        # older view (built before the transport) has no such column at all.
-        logger.info("SAP user names: n_resb not readable (%s)", error.__class__.__name__)
+        logger.info("SAP user names: %s not readable (%s)", what, error.__class__.__name__)
         db.rollback()
-        return {}, False
-    return names_from(rows), True
+        return None
+
+
+def load_all(db: Session) -> tuple[dict[str, str], bool]:
+    """Every user ID -> name, UserDetailsSet first and the reservation
+    extract's names for the users it lacks; and whether both were readable."""
+    details = _read(db, _USER_DETAILS_QUERY, "n_user_details")
+    reservations = _read(db, _QUERY, "n_resb")
+    names = names_from([(r.created_by, r.created_by_name, r.n) for r in reservations or []])
+    names.update(names_from_user_details([(r.user_id, r.full_name, r.first_name, r.last_name) for r in details or []]))
+    return names, details is not None and reservations is not None
 
 
 def start_loading() -> None:
@@ -163,7 +201,7 @@ def _load() -> None:
         retry_in = CACHE_SECONDS if complete else RETRY_SECONDS
         logger.info(
             "SAP user names: %d loaded in %.1fs%s",
-            len(names), time.monotonic() - started, "" if complete else " (n_resb unreadable)",
+            len(names), time.monotonic() - started, "" if complete else " (n_user_details or n_resb unreadable)",
         )
     except Exception:  # noqa: BLE001 -- a failed load must never reach a request
         logger.exception("SAP user names: load failed; the SAP user ID is shown alone")
