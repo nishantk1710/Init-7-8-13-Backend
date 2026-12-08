@@ -125,6 +125,57 @@ def _with_ordered_quantity(
     return rows
 
 
+def _with_pr_details(
+    rows: list[UtilisationLedgerEntryResponse], snapshot: I13Snapshot | SqlSnapshot | None
+) -> list[UtilisationLedgerEntryResponse]:
+    """Fill ``pr_created_on`` (EBAN-BADAT) and ``pr_created_by`` (EBAN-ERNAM)
+    for the page's lines -- as :func:`_with_ordered_quantity` does, and for
+    the same reasons: the live path leaves them null, and a failed read is
+    logged and the page goes out without them."""
+    lines = [(r.pr_number, r.pr_item) for r in rows if r.pr_number and r.pr_item]
+    if snapshot is None or not lines:
+        return rows
+    try:
+        details = snapshot.pr_details_for(lines)
+    except Exception:  # noqa: BLE001 -- see the docstring
+        logger.warning("I13 ledger: could not read PR dates and creators", exc_info=True)
+        return rows
+    for row in rows:
+        found = details.get((row.pr_number, row.pr_item)) if row.pr_number and row.pr_item else None
+        if found is not None:
+            row.pr_created_on, row.pr_created_by = found.created_on, found.created_by
+    return rows
+
+
+def _with_reservation_dates(
+    rows: list[UtilisationLedgerEntryResponse], snapshot: I13Snapshot | SqlSnapshot | None
+) -> list[UtilisationLedgerEntryResponse]:
+    """Fill ``reservation_created_on`` (RESB-CRDAT) on the lines a
+    reservation raised. Same rules as :func:`_with_pr_details`."""
+    lines = [(r.reservation_number, r.reservation_item) for r in rows if r.reservation_number and r.reservation_item]
+    if snapshot is None or not lines:
+        return rows
+    try:
+        created = snapshot.reservation_dates_for(lines)
+    except Exception:  # noqa: BLE001 -- see _with_pr_details
+        logger.warning("I13 ledger: could not read reservation dates", exc_info=True)
+        return rows
+    for row in rows:
+        if row.reservation_number and row.reservation_item:
+            row.reservation_created_on = created.get((row.reservation_number, row.reservation_item))
+    return rows
+
+
+def _with_line_details(
+    rows: list[UtilisationLedgerEntryResponse], snapshot: I13Snapshot | SqlSnapshot | None
+) -> list[UtilisationLedgerEntryResponse]:
+    """Everything a procurement line gets at the route: what its PO line
+    ordered, its PR's date and creator, and its reservation's date."""
+    return _with_reservation_dates(
+        _with_pr_details(_with_ordered_quantity(rows, snapshot), snapshot), snapshot
+    )
+
+
 def _unstored_entries(
     db: Session, snapshot: I13Snapshot | None, *, plant, material, include_out_of_scope
 ) -> list[LegacyLedgerEntry]:
@@ -173,14 +224,14 @@ def list_ledger_entries(
             **filters,
         )
         response.headers["X-Total-Count"] = str(total)
-        return _with_ordered_quantity(
+        return _with_line_details(
             [UtilisationLedgerEntryResponse.model_validate(procurement_view(row)) for row in rows], snapshot
         )
     entries = _matching(
         _unstored_entries(db, snapshot, plant=plant, material=material, include_out_of_scope=include_out_of_scope),
         plant=plant, material=material, **filters,
     )
-    return _with_ordered_quantity(
+    return _with_line_details(
         [
             UtilisationLedgerEntryResponse.model_validate(entry)
             for entry in page(entries, response, limit=limit, offset=offset)
@@ -234,7 +285,7 @@ def get_ledger_entry(
         found = snapshot.legacy_entry(ledger_id, oar_only=not include_out_of_scope)
         if found is None:
             raise HTTPException(status_code=404, detail="Ledger entry not found")
-        return _with_ordered_quantity(
+        return _with_line_details(
             [UtilisationLedgerEntryResponse.model_validate(procurement_view(found))], snapshot
         )[0]
     if snapshot is not None:
@@ -242,7 +293,7 @@ def get_ledger_entry(
         if entry is not None and (
             include_out_of_scope or snapshot.scope_of(entry.material, entry.plant) is MaterialScope.OAR
         ):
-            return _with_ordered_quantity(
+            return _with_line_details(
                 [UtilisationLedgerEntryResponse.model_validate(procurement_view(entry))], snapshot
             )[0]
         raise HTTPException(status_code=404, detail="Ledger entry not found")

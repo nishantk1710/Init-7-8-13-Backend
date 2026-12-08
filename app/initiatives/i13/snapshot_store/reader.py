@@ -33,6 +33,7 @@ from app.initiatives.i13.config import get_i13_config
 from app.initiatives.i13.exceptions import exception_queue_from
 from app.initiatives.i13.ledger_compat import (
     LegacyLedgerEntry,
+    PrDetails,
     document_numbers,
     legacy_ledger_id,
     matches_document,
@@ -811,6 +812,62 @@ class SqlSnapshot:
                 key = (r.purchasing_document.strip(), r.item.strip())
                 if key in lines:
                     found[key] = _decimal(r.order_quantity)
+        return found
+
+    def pr_details_for(self, lines: Iterable[Key]) -> dict[Key, PrDetails]:
+        """(PR, item) -> EBAN-BADAT and EBAN-ERNAM, for these lines -- the
+        procurement lines page's own (8 Dec 2026).
+
+        Read at the route, as :meth:`ordered_quantities_for` is, from the PR
+        work table (indexed on purchase_requisition): nothing new is stored
+        on the line, so no rebuild is forced. ``SELECT *`` because a version
+        built before 8 Dec has no ``created_by`` column; its lines get the
+        date and no user until the next build.
+        """
+        from sqlalchemy import bindparam, text
+
+        from app.integrations.sap.postgres_procurement import _date_or_none, _text_or_none
+
+        lines = set(lines)
+        documents = sorted({pr for pr, _ in lines if pr})
+        found: dict[Key, PrDetails] = {}
+        stmt = text(f"SELECT * FROM {self._work().pr} WHERE purchase_requisition IN :docs").bindparams(
+            bindparam("docs", expanding=True)
+        )
+        for start in range(0, len(documents), 500):
+            for r in self.db.execute(stmt, {"docs": documents[start : start + 500]}).mappings():
+                key = ((r["purchase_requisition"] or "").strip(), (r["item_of_requisition"] or "").strip())
+                if key in lines:
+                    found[key] = PrDetails(
+                        _date_or_none(r.get("requisition_date")), _text_or_none(r.get("created_by"))
+                    )
+        return found
+
+    def reservation_dates_for(self, lines: Iterable[Key]) -> dict[Key, date | None]:
+        """(RSNUM, RSPOS) -> RESB-CRDAT, for these lines: when the reservation
+        that raised a procurement line was created (8 Dec 2026), for the
+        Reservation step of its tracker.
+
+        Read at the route from the reservation work table (indexed on
+        reservation), as :meth:`pr_details_for` is. ``created_on`` has been in
+        that table since RECORD_LAYOUT 11, so every served version has it.
+        """
+        from sqlalchemy import bindparam, text
+
+        from app.integrations.sap.postgres_reservation import _any_date
+
+        lines = set(lines)
+        documents = sorted({rsnum for rsnum, _ in lines if rsnum})
+        found: dict[Key, date | None] = {}
+        stmt = text(
+            f"SELECT reservation, item_no_stock_transfer_reserv, created_on FROM {self._work().resb} "
+            "WHERE reservation IN :docs"
+        ).bindparams(bindparam("docs", expanding=True))
+        for start in range(0, len(documents), 500):
+            for r in self.db.execute(stmt, {"docs": documents[start : start + 500]}):
+                key = ((r.reservation or "").strip(), (r.item_no_stock_transfer_reserv or "").strip())
+                if key in lines:
+                    found[key] = _any_date(r.created_on)
         return found
 
     def current_plans(self) -> list[ConsumptionPlan]:

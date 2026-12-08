@@ -121,7 +121,12 @@ def _statements(w: WorkTables) -> list[tuple[str, str, list[str]]]:
         (
             w.pr,
             (f"SELECT {_key('purchase_requisition')}, item_of_requisition, {_key('material')}, {_key('plant')}, "
-            f"quantity_requested, requisition_date, purchase_order, purchase_order_item, deletion_indicator INTO {w.pr} "
+            # created_by (EBAN-ERNAM) since 8 Dec 2026, for the procurement
+            # lines' PR created by. Read only at the route
+            # (SqlSnapshot.pr_details_for), never by a build: a re-age or a
+            # refresh reuses an older version's copy, which has no such column.
+            f"quantity_requested, requisition_date, purchase_order, purchase_order_item, deletion_indicator, "
+            f"created_by INTO {w.pr} "
             f"FROM n_eban WHERE purchase_requisition <> '' AND material <> '' AND plant <> '' AND {plant}"),
             ["material, plant", "purchase_requisition"],
         ),
