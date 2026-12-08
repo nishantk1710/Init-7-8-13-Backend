@@ -313,3 +313,27 @@ def test_watch_counts_cover_every_row(stored):
 def test_newest_first_is_stable_and_puts_undated_last():
     items = [("a", date(2020, 1, 1)), ("b", None), ("c", date(2024, 1, 1)), ("d", date(2020, 1, 1)), ("e", None)]
     assert [k for k, _ in newest_first(items, lambda i: i[1])] == ["c", "a", "d", "b", "e"]
+
+
+def test_the_non_ai_filter_drops_ai_items_and_keeps_the_rest_of_their_reservation(stored):
+    """8 Dec 2026. R3 has a second item raised in SAP: only R3/1 came through
+    the assistant, so dropping the AI items must not drop R3/2."""
+    extra = kinds.rledger(_reservation("R3", date(2026, 7, 1), ledger_id="RESCHAIN-R3-2", reservation_item="2"), None)
+    stored.db.add(
+        I13SnapshotRecord(
+            id=1000, version=1, kind=extra.kind, seq=1000, material=extra.material, plant=extra.plant,
+            rec_key=extra.rec_key, oar=extra.oar, f1=extra.f1, f2=extra.f2, f3=extra.f3, n1=extra.n1,
+            d1=extra.d1, text1=extra.text1, payload=extra.payload,
+        )
+    )
+    stored.db.commit()
+    ai = {("R3", "1"), ("R1", "1")}
+
+    rows, total = stored.reservation_ledger(excluded_keys=ai)
+    assert total == 3
+    # Same order as unfiltered: newest requirement date first, undated last.
+    assert [(e.reservation_number, e.reservation_item) for e, _ in rows] == [("R3", "2"), ("R4", "1"), ("R2", "1")]
+    page, _ = stored.reservation_ledger(excluded_keys=ai, limit=1, offset=1)
+    assert [e.reservation_number for e, _ in page] == ["R4"]
+    # Nothing to exclude: the whole ledger.
+    assert stored.reservation_ledger(excluded_keys=set())[1] == 5

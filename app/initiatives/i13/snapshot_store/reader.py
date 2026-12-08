@@ -382,12 +382,16 @@ class SqlSnapshot:
     def reservation_ledger(
         self, *, material=None, plant=None, reservation_number=None, pr_number=None,
         lifecycle_status=None, oar_only=True, reservation_keys: set[Key] | None = None,
-        limit=None, offset=0,
+        excluded_keys: set[Key] | None = None, limit=None, offset=0,
     ) -> tuple[list[tuple[ReservationLedgerEntry, str | None]], int]:
         """Ledger entries with their SGTXT. ``reservation_keys`` keeps only
-        those (reservation, item) pairs -- the session filter.
+        those (reservation, item) pairs -- the session filter, and the AI
+        filter. ``excluded_keys`` drops those pairs -- the Non-AI filter
+        (8 Dec 2026), still paged in SQL in the same order.
         ``lifecycle_status`` is one status or a set of them (any matches)."""
         extra = []
+        if excluded_keys:
+            extra.append(self._without_reservation_keys(excluded_keys, oar_only=oar_only))
         if lifecycle_status is not None and not isinstance(lifecycle_status, str):
             extra.append(R.f1.in_(sorted(lifecycle_status)))
             lifecycle_status = None
@@ -412,6 +416,26 @@ class SqlSnapshot:
         entries = newest_requirement_first(entries, key=lambda pair: pair[0])
         end = None if limit is None else offset + limit
         return entries[offset:end], len(entries)
+
+    def _without_reservation_keys(self, keys: set[Key], *, oar_only: bool):
+        """A clause dropping these (reservation, item) pairs.
+
+        The record has the reservation number as a column but not the item.
+        So the reservations named are dropped by number, and their other
+        items -- a reservation only partly made through the assistant -- are
+        put back by record key, read from that handful of reservations only.
+        """
+        numbers = sorted({number for number, _ in keys})
+        rows = self.db.execute(
+            select(R.rec_key, R.payload).where(*self._where(kinds.RLEDGER, oar_only=oar_only, extra=[R.f2.in_(numbers)]))
+        ).all()
+        kept = []
+        for row in rows:
+            entry = codec.decode(ReservationLedgerEntry, json.loads(row.payload))
+            if (entry.reservation_number, entry.reservation_item) not in keys:
+                kept.append(row.rec_key)
+        dropped = R.f2.notin_(numbers)
+        return or_(dropped, R.rec_key.in_(kept)) if kept else dropped
 
     def reservation_entries(self, reservation_number: str, reservation_item: str, *, oar_only=True):
         rows = self.db.execute(
