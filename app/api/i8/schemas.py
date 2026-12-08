@@ -413,6 +413,52 @@ class RepairChain(I8Model):
     of a request, the session ID for an older single-material session. Null
     exactly when ``declaration_session_id`` is."""
 
+    # --- 8-Dec-2026: what we make of the decision ------------------------
+
+    assistant_use: str | None = None
+    """``AI`` where the reservation assistant raised this line, ``Non-AI``
+    where it was raised directly in SAP. Its own column since 9-Dec-2026, and a
+    filter, so the verdict column carries only the verdict.
+
+    ``Non-AI`` on every line today: nobody has raised a repair through the
+    assistant, and no reservation raises a new purchase at all. Null from a
+    backend that predates the column."""
+
+    verdict: str | None = None
+    """What the register's Verdict column shows, already decided here so the
+    screen holds no rules:
+
+    * an assistant session ID -- it was raised through the assistant;
+    * ``NA`` -- a new purchase, which no reservation raises, so no session
+      could ever name it;
+    * ``Non-AI`` -- raised without the assistant, and either before the cutover
+      or still waiting for a price, so there is no verdict to show;
+    * ``We disagree`` / ``No concern`` / ``Not enough to tell`` -- judged.
+
+    Null while ``I8_ASSISTANT_VERDICT_ENABLED`` is off, which is how every
+    caller that predates this column keeps the register it had."""
+
+    verdict_headline: str | None = None
+    """The first finding's headline, for the line under the verdict. Null
+    unless the verdict is a disagreement."""
+
+    verdict_rules: tuple[str, ...] = ()
+    """The rules that fired, so the register can filter on one without opening
+    the findings."""
+
+    verdict_findings: tuple[dict, ...] = ()
+    """Headline, detail and evidence per finding -- what the line's own page
+    shows under "what we would have said"."""
+
+    verdict_captured: str | None = None
+    """``Captured`` where the shelf was read within the hour of the line being
+    raised, ``Rebuilt`` where it was worked back from today's figures. Shown on
+    the line's page so an inference is never read as a record."""
+
+    verdict_price_checked: bool | None = None
+    """False on a repair judged without ever getting a price. The page says so
+    rather than implying the check passed."""
+
     requested_for: str | None = None
     """The name typed in that assistant session's Requester box: the
     register's Requester on a line raised through the assistant (7-Dec-2026).
@@ -593,6 +639,14 @@ class RegisterSignal(I8Model):
     headline: str
     detail: str
     evidence: list[str] = []
+
+
+#: Whether the reservation assistant raised a line. Here rather than in the
+#: router because the mapper sets it and the router filters on it, and the
+#: mapper cannot import the router.
+ASSISTANT_AI = "AI"
+ASSISTANT_NON_AI = "Non-AI"
+ASSISTANT_USES: frozenset[str] = frozenset({ASSISTANT_AI, ASSISTANT_NON_AI})
 
 
 class RepairDetail(I8Model):
