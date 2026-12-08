@@ -72,7 +72,13 @@ from app.core.logging import get_logger
 from app.initiatives.i13.config import I13Config, get_i13_config
 from app.initiatives.i13.consumption_attribution import ConsumptionAttributionService
 from app.initiatives.i13.exceptions import exception_queue_from
-from app.initiatives.i13.ledger_compat import LegacyLedgerEntry, build_legacy_ledger, grni_lines
+from app.initiatives.i13.ledger_compat import (
+    LegacyLedgerEntry,
+    PrDetails,
+    build_legacy_ledger,
+    grni_lines,
+    pr_details_by_line,
+)
 from app.initiatives.i13.models import (
     AgingBand,
     ConsumptionAttribution,
@@ -217,6 +223,9 @@ class I13Snapshot:
     #: (PO, item) -> posting dates of its goods receipts (EKBE category E, 101),
     #: for confirming the 30-Day GR Report receipt by receipt.
     receipt_dates_by_po_line: Mapping[Key, frozenset[date]] = field(default_factory=dict)
+    #: (PR, item) -> EBAN-BADAT and EBAN-ERNAM, for the procurement lines'
+    #: PR created on / PR created by (8 Dec 2026).
+    pr_details_by_line: Mapping[Key, PrDetails] = field(default_factory=dict)
 
     notes: tuple[str, ...] = field(default=())
 
@@ -252,6 +261,12 @@ class I13Snapshot:
         answer, from the chain this snapshot already holds."""
         ordered = self._ordered_by_po_line
         return {line: ordered[line] for line in set(lines) if line in ordered}
+
+    def pr_details_for(self, lines: Iterable[tuple[str, str]]) -> dict[tuple[str, str], PrDetails]:
+        """(PR, item) -> EBAN-BADAT and EBAN-ERNAM --
+        ``SqlSnapshot.pr_details_for``'s answer, from the PR rows read at build."""
+        details = self.pr_details_by_line
+        return {line: details[line] for line in set(lines) if line in details}
 
     @cached_property
     def legacy_ledger_oar(self) -> tuple[LegacyLedgerEntry, ...]:
@@ -568,6 +583,8 @@ def build_i13_snapshot(
         issue_events=issue_events,
         movement_history_start=history_start,
         receipt_dates_by_po_line=receipt_dates,
+        # The same memoized PR rows the chain was built from: no extra read.
+        pr_details_by_line=pr_details_by_line(procurement_repo.get_purchase_requisitions()),
         oar_position_count=len(oar_keys),
         band_counts=band_counts,
     )

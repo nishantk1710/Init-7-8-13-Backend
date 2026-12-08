@@ -168,3 +168,59 @@ def test_the_in_memory_snapshot_answers_the_same_ordered_quantity() -> None:
     found = I13Snapshot.ordered_quantities_for.__get__(snapshot)  # the method, on a stand-in
     snapshot._ordered_by_po_line = I13Snapshot._ordered_by_po_line.func(snapshot)
     assert found([("POP1", "10"), ("POP2", "10"), ("POX", "10")]) == {("POP1", "10"): Decimal("6.000")}
+
+
+def _work_pr(stored, rows, *, with_creator=True):  # noqa: F811
+    from sqlalchemy import text
+
+    columns = "purchase_requisition TEXT, item_of_requisition TEXT, requisition_date TEXT"
+    stored.db.execute(text(f"CREATE TABLE i13_w1_pr ({columns}{', created_by TEXT' if with_creator else ''})"))
+    for row in rows:
+        values = ":p, :i, :d" + (", :u" if with_creator else "")
+        stored.db.execute(text(f"INSERT INTO i13_w1_pr VALUES ({values})"), dict(zip("pidu", row)))
+
+
+def test_a_procurement_line_carries_its_pr_date_and_creator(client, stored):  # noqa: F811
+    """8 Dec 2026: the procurement lines show PR created on (EBAN-BADAT) and
+    PR created by (EBAN-ERNAM, the code as SAP holds it)."""
+    _work_pr(stored, [("P1", "10", "2026-11-03", "KKUNDERU"), ("P1", "20", "2026-11-04", "OTHER")])
+    response = client.get(f"{API}/ledger", params={"delivery_status": "NOT_DELIVERED"})
+    assert response.status_code == 200, response.text
+    assert [(r["ledger_id"], r["pr_created_on"], r["pr_created_by"]) for r in response.json()] == [
+        ("P1", "2026-11-03", "KKUNDERU")
+    ]
+    detail = client.get(f"{API}/ledger/P1").json()
+    assert (detail["pr_created_on"], detail["pr_created_by"]) == ("2026-11-03", "KKUNDERU")
+
+
+def test_a_build_from_before_the_creator_column_still_gives_the_date(client, stored):  # noqa: F811
+    """A version built before 8 Dec has no created_by in its PR work table:
+    the date still shows, the creator waits for the next build."""
+    _work_pr(stored, [("P1", "10", "2026-11-03")], with_creator=False)
+    detail = client.get(f"{API}/ledger/P1").json()
+    assert (detail["pr_created_on"], detail["pr_created_by"]) == ("2026-11-03", None)
+
+
+def test_the_ledger_still_answers_without_the_pr_work_table(client):
+    response = client.get(f"{API}/ledger", params={"delivery_status": "NOT_DELIVERED"})
+    assert response.status_code == 200, response.text
+    assert [(r["pr_created_on"], r["pr_created_by"]) for r in response.json()] == [(None, None)]
+
+
+def test_the_in_memory_snapshot_answers_the_same_pr_details() -> None:
+    from datetime import date
+    from types import SimpleNamespace
+
+    from app.initiatives.i13.ledger_compat import PrDetails, pr_details_by_line
+    from app.initiatives.i13.snapshot import I13Snapshot
+
+    rows = [
+        {"Banfn": "P1", "Bnfpo": "10", "Badat": date(2026, 11, 3), "Ernam": "KKUNDERU"},
+        {"Banfn": "P2", "Bnfpo": "10", "Badat": None},
+    ]
+    snapshot = SimpleNamespace(pr_details_by_line=pr_details_by_line(rows))
+    found = I13Snapshot.pr_details_for.__get__(snapshot)
+    assert found([("P1", "10"), ("P2", "10"), ("PX", "10")]) == {
+        ("P1", "10"): PrDetails(date(2026, 11, 3), "KKUNDERU"),
+        ("P2", "10"): PrDetails(None, None),
+    }

@@ -91,7 +91,8 @@ _PLANT_SCOPE_M = sql_predicate("m.plant")
 
 _PR_QUERY = """
     SELECT purchase_requisition, item_of_requisition, material, plant,
-           quantity_requested, requisition_date, purchase_order, purchase_order_item, deletion_indicator
+           quantity_requested, requisition_date, purchase_order, purchase_order_item, deletion_indicator,
+           created_by
     FROM n_eban
     WHERE purchase_requisition <> '' AND material <> '' AND plant <> '' AND {plant_scope}
       {pr_filter}
@@ -114,6 +115,10 @@ def _to_pr_row(record: Any) -> Row:
         "Werks": record.plant.strip(),
         "Menge": _decimal(record.quantity_requested),
         "Badat": _date_or_none(record.requisition_date),
+        # EBAN-ERNAM, the SAP user who keyed the requisition in. Absent from
+        # the stored build's batch read (its work table may predate the
+        # column), hence getattr.
+        "Ernam": _text_or_none(getattr(record, "created_by", None)),
         # EBAN's own PO reference -- a single-valued denormalized field that
         # cannot represent a PR split across multiple POs (see module
         # docstring). Kept for diagnostics only; procurement_chain.py's PR ->

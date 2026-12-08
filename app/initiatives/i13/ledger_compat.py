@@ -35,7 +35,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from enum import Enum
-from typing import Any
+from typing import Any, NamedTuple
 
 from app.initiatives.i13.models import AttributionStatus, PartialLedgerEntry
 from app.initiatives.i13.movements import ISSUE_TYPES, event_dates, net_standing_quantity
@@ -120,6 +120,24 @@ class LegacyLedgerEntry:
     delivery_count: int = 0
     next_planned_issue_date: date | None = None
     next_planned_issue_quantity: Decimal | None = None
+
+
+class PrDetails(NamedTuple):
+    """A requisition item as the procurement lines show it (8 Dec 2026)."""
+
+    created_on: date | None
+    """EBAN-BADAT, the requisition date."""
+    created_by: str | None
+    """EBAN-ERNAM, the SAP user who keyed it in -- a code, as SAP holds it."""
+
+
+def pr_details_by_line(pr_rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], PrDetails]:
+    """(PR, item) -> :class:`PrDetails`, from procurement-repository PR rows."""
+    return {
+        (row["Banfn"], row["Bnfpo"]): PrDetails(row.get("Badat"), row.get("Ernam"))
+        for row in pr_rows
+        if row.get("Banfn") and row.get("Bnfpo")
+    }
 
 
 DELIVERY_STATES = ("DELIVERED", "PARTIAL", "NOT_DELIVERED", "CLOSED", "NOT_AN_ORDER", "NO_PO")

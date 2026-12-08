@@ -224,6 +224,13 @@ class UtilisationLedgerEntryResponse(BaseModel):
 
     pr_number: str | None
     pr_item: str | None
+    pr_created_on: date | None = None
+    """EBAN-BADAT of the PR item: when the requisition was raised. Null with
+    no PR. Attached at the route (``SqlSnapshot.pr_details_for``)."""
+    pr_created_by: str | None = None
+    """EBAN-ERNAM of the PR item: the SAP user who keyed it in, as the code
+    SAP holds (8 Dec 2026; names to follow when SAP sends them). Null with no
+    PR, or until the first build after this field was added."""
 
     po_number: str | None
     po_item: str | None
