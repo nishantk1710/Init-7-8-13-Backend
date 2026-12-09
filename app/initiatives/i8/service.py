@@ -87,6 +87,7 @@ from app.initiatives.i8.requisitions import (
     RepairRequest,
     fetch_repair_order_lines,
     index_reservations,
+    load_new_purchase_requests,
     load_repair_requests,
 )
 from app.initiatives.i8.session_jobs import SessionJob, load_session_jobs
@@ -383,6 +384,18 @@ class Snapshot:
     declaration queue, the assistant -- means PO lines, and a repair with no
     PO yet is served only where it is asked for. Always built;
     ``I8_REPAIR_REQUESTS_ENABLED`` decides only whether it is served."""
+
+    new_purchase_requests: tuple[RepairRequest, ...] = ()
+    """New-purchase PRs with no PO yet (requisitions.py, 9-Dec-2026): 673 on
+    the 2-Dec-2026 export, which the register could not show at all because it
+    lists a new purchase only once it has become a PO line.
+
+    Kept apart from ``lines`` for the same reason ``repair_requests`` is, and
+    apart from ``repair_requests`` for a sharper one: that tuple feeds the
+    assistant's answer to "is a repair already open for this part", and a new
+    purchase must never be able to answer it. Built only while the unified
+    register is on -- with it off there are no new purchases on the register
+    for these to join."""
 
     repair_references: tuple[tuple[str, str, str, str], ...] = ()
     """(BANFN, BNFPO, session_id, reference): the assistant reference typed on
@@ -689,6 +702,18 @@ def build_snapshot(
                 requisitions_out=requisitions,
                 by_document_type=cfg.unified_register_enabled,
             )
+            # The new-purchase half of the same question (9-Dec-2026). Its
+            # own read: nothing names these PRs, so they are found by material
+            # rather than by the documents that point at them.
+            new_purchase_requests: tuple[RepairRequest, ...] = ()
+            if cfg.unified_register_enabled:
+                new_purchase_requests, _ordered = load_new_purchase_requests(
+                    db,
+                    cfg,
+                    reference_date=reference_date,
+                    candidates=candidates,
+                    sources=sources,
+                )
             reservation_index = index_reservations(reservation_lines, cfg)
             lines = with_requisition_details(lines, requisitions, reservation_index)
             # The purchase half too (2-Dec-2026). It was left out when this
@@ -779,6 +804,7 @@ def build_snapshot(
         source_tables=source.per_table,
         coverage_to=coverage,
         repair_requests=repair_requests,
+        new_purchase_requests=new_purchase_requests,
         repair_references=repair_references,
         session_jobs=session_jobs,
     )

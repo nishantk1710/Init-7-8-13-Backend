@@ -71,6 +71,11 @@ class WorkTables:
         return self.name("po")
 
     @property
+    def pohead(self) -> str:
+        # One word: _WORK_NAME (and so the clean-up) knows only i13_w<v>_<letters>.
+        return self.name("pohead")
+
+    @property
     def gr(self) -> str:
         return self.name("gr")
 
@@ -80,7 +85,7 @@ class WorkTables:
 
     @property
     def all(self) -> tuple[str, ...]:
-        return (self.marc, self.mov, self.stock, self.pr, self.po, self.gr, self.resb)
+        return (self.marc, self.mov, self.stock, self.pr, self.po, self.pohead, self.gr, self.resb)
 
 
 def _statements(w: WorkTables) -> list[tuple[str, str, list[str]]]:
@@ -138,17 +143,28 @@ def _statements(w: WorkTables) -> list[tuple[str, str, list[str]]]:
             w.po,
             (f"SELECT {_key('purchasing_document')}, {_key('item')}, {_key('purchase_requisition')}, "
             f"item_of_requisition, {_key('material')}, {_key('plant')}, order_quantity, "
-            # po_created_by / po_created_on (EKKO-ERNAM / AEDAT) since 8 Dec
-            # 2026, read only at the route (SqlSnapshot.po_details_for): a
-            # re-age or refresh reuses an older version's copy without them.
-            f"delivery_completed, deletion_indicator, doc_type, po_created_by, po_created_on INTO {w.po} "
+            # The header's creator and date are NOT read here: see w.pohead.
+            f"delivery_completed, deletion_indicator, doc_type INTO {w.po} "
             "FROM n_ekpo LEFT JOIN ("
-            "SELECT purchasing_document AS header_document, MAX(purchasing_doc_type) AS doc_type, "
-            "MAX(created_by) AS po_created_by, MAX(created_on) AS po_created_on "
+            "SELECT purchasing_document AS header_document, MAX(purchasing_doc_type) AS doc_type "
             "FROM n_ekko GROUP BY purchasing_document"
             ") ekko ON ekko.header_document = n_ekpo.purchasing_document "
             f"WHERE purchasing_document <> '' AND material <> '' AND plant <> '' AND {plant}"),
             ["material, plant", "purchasing_document, item", "purchase_requisition"],
+        ),
+        (
+            # EKKO-ERNAM / AEDAT per PO, for the tracker's PO step: read only
+            # at the route (SqlSnapshot.po_details_for), never by a build.
+            # Its own table, from EKKO alone, on purpose. Folded into the PO
+            # query above (8 Dec 2026, #372) the two extra columns turned a
+            # 4-second statement into one that never finished on non-prod (9
+            # Dec: over 5 min in isolation, 45 min to 9 h inside a build),
+            # while this aggregate alone takes about a second.
+            w.pohead,
+            (f"SELECT {_key('purchasing_document')}, MAX(created_by) AS po_created_by, "
+            f"MAX(created_on) AS po_created_on INTO {w.pohead} "
+            "FROM n_ekko WHERE purchasing_document <> '' GROUP BY purchasing_document"),
+            ["purchasing_document"],
         ),
         (
             # _GR_HISTORY_QUERY's rows, for the in-scope PO lines only -- the
@@ -172,7 +188,9 @@ def _statements(w: WorkTables) -> list[tuple[str, str, list[str]]]:
             'item_of_requisition, "order", movement_type, receiving_plant, receiving_stor_loc, goods_recipient, text, '
             "created_on, created_by "
             f"INTO {w.resb} "
-            f"FROM n_resb WHERE material <> '' AND plant <> '' AND {plant}"),
+            # No reservation number: not a reservation (8 Dec 2026). The cast
+            # also drops NULL, whatever the column's type.
+            f"FROM n_resb WHERE material <> '' AND plant <> '' AND CAST(reservation AS {_K}) <> '' AND {plant}"),
             ["material, plant", "reservation", "purchase_requisition"],
         ),
     ]

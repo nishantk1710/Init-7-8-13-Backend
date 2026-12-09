@@ -17,6 +17,7 @@ and records its own findings beside it.
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from datetime import date
 from typing import Annotated, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -45,6 +46,9 @@ from app.api.i8.mappers import (
     universe_meta,
 )
 from app.api.i8.schemas import (
+    ASSISTANT_AI,
+    ASSISTANT_NON_AI,
+    ASSISTANT_USES,
     FreshnessResponse,
     JobMovementItem,
     SessionJobRepair,
@@ -79,7 +83,15 @@ from app.initiatives.i8.coding_candidates import (
 )
 from app.initiatives.i8.config import I8Settings, get_i8_settings
 from app.initiatives.i8.material_number import is_eighty_series, normalise
-from app.initiatives.i8.register import CLOSED, LINE_TYPES, OPEN, REPAIR, RepairLine
+from app.initiatives.i8.assistant_verdict import store as verdict_store
+from app.initiatives.i8.register import (
+    CLOSED,
+    LINE_TYPES,
+    NEW_PURCHASE,
+    OPEN,
+    REPAIR,
+    RepairLine,
+)
 from app.initiatives.i8.repairable_unit import assess as assess_repairable_unit
 from app.initiatives.i8.requisitions import NOT_ORDERED, PR_RAISED, RepairRequest
 from app.initiatives.i8.service import (
@@ -96,7 +108,7 @@ from app.initiatives.i8.service import (
 )
 from app.initiatives.i8.universe import UniverseRow
 from app.initiatives.i13.session_link import session_references, session_requesters, session_signed_in_users
-from app.shared import get_criticality_source
+from app.shared import get_criticality_source, sap_user_names
 
 router = APIRouter(prefix="/i8", tags=["i8 - refurbishable spares"])
 
@@ -229,6 +241,36 @@ def _matches(needle: str, *fields: str | None) -> bool:
     return any(needle in field.lower() for field in fields if field)
 
 
+def _person_fields(*user_ids: str | None) -> tuple[str | None, ...]:
+    """Each SAP user ID, followed by the name the screens print for it.
+
+    The register shows Requester, Reservation created by and PR raised by as
+    names where SAP has one and as the raw ID where it does not, so the search
+    has to look through both -- a reader types what is in front of them.
+    """
+    fields: list[str | None] = []
+    for user_id in user_ids:
+        fields.append(user_id)
+        fields.append(sap_user_names.name_for(user_id))
+    return tuple(fields)
+
+
+def _raised_in(raised: date | None, start: date | None, end: date | None) -> bool:
+    """Whether ``raised`` falls in the window, either end open.
+
+    A row SAP gave no date cannot be placed in a window, so it is left OUT
+    rather than kept. "Raised in November" must not be answered with lines
+    nobody can date; the register says as much beside the filter.
+    """
+    if raised is None:
+        return False
+    if start is not None and raised < start:
+        return False
+    if end is not None and raised > end:
+        return False
+    return True
+
+
 def _stock_lookup(snapshot: Snapshot) -> dict[tuple[str, str | None], UniverseRow]:
     """(material, plant) -> universe row.
 
@@ -320,6 +362,95 @@ def _with_session_references(db: Session, chains: list[RepairChain]) -> list[Rep
     ]
 
 
+#: What the Verdict column reads where there is no verdict to show. Decided
+#: here rather than on the screen, so the three sources of "nothing to say" --
+#: a line type no reservation can raise, a line older than the cutover, and a
+#: repair still waiting for a price -- all arrive as a word the column prints.
+VERDICT_NOT_APPLICABLE = "NA"
+
+#: A repair that has been captured but whose purchase order has not yet brought
+#: a price. NOT ``NA``: that word says "never", and this line WILL carry a
+#: verdict -- the figures for it are already written down, only the price is
+#: missing. Ruled 9-Dec-2026, against showing NA for both.
+VERDICT_AWAITING_PRICE = "Awaiting price"
+
+#: The judged outcomes, in the words the TL chose (8-Dec-2026). "We disagree"
+#: was his wording and was taken over a softer one on his ruling.
+VERDICT_WORDS = {
+    "QUESTIONED": "We disagree",
+    "NO_CONCERN": "No concern",
+    "CANNOT_TELL": "Not enough to tell",
+    "VIA_ASSISTANT": VERDICT_NOT_APPLICABLE,  # unreachable: a session shows its ID
+}
+
+
+
+def _with_verdicts(
+    db: Session, chains: list[RepairChain], cfg: I8Settings
+) -> list[RepairChain]:
+    """The rows, each with what we make of the decision behind it.
+
+    One query for the page, by key -- the register never scans the verdict
+    table and never recomputes a verdict to serve it. A line with no stored
+    row is not an error: it was raised before the cutover, or this hour's
+    capture has not reached it yet. Either way it reads ``Non-AI``, which is
+    true of it, and a new purchase reads ``NA`` because no reservation raises
+    one and no session could ever name it.
+    """
+    if not cfg.assistant_verdict_enabled:
+        return chains
+
+    keys = [k for k in (_requisition_key(c) for c in chains) if k]
+    stored = verdict_store.read(db, keys) if keys else {}
+
+    out: list[RepairChain] = []
+    for chain in chains:
+        key = _requisition_key(chain)
+        row = stored.get(key) if key else None
+        out.append(chain.model_copy(update=_verdict_update(chain, row)))
+    return out
+
+
+def _requisition_key(chain: RepairChain) -> tuple[str, str] | None:
+    """A row's PR, which is what a verdict is keyed by.
+
+    ``repair_pr`` is a document reference, not a string: the number and the
+    item travel together. A row whose PR has no item cannot be matched to a
+    stored verdict and reads as unjudged rather than matching the wrong one.
+    """
+    ref = chain.repair_pr
+    if ref is None or not ref.document_number or not ref.line:
+        return None
+    return (ref.document_number.strip(), ref.line.strip())
+
+
+def _verdict_update(chain: RepairChain, row) -> dict:
+    if row is not None and row.session_id:
+        return {"verdict": row.session_id, "verdict_captured": row.capture_kind}
+
+    if row is None:
+        # Never captured: raised before the cutover, or this hour's capture has
+        # not reached it. Either way there is no verdict and never will be for
+        # the first case, which is what NA says. Whether the assistant saw it
+        # is the tag column's business now, not this one's.
+        return {"verdict": VERDICT_NOT_APPLICABLE}
+
+    if row.status != "JUDGED":
+        # Captured, waiting for its purchase order to bring a price. Only a
+        # repair ever gets here -- no new-purchase rule needs a price.
+        return {"verdict": VERDICT_AWAITING_PRICE, "verdict_captured": row.capture_kind}
+
+    findings = row.findings or ()
+    return {
+        "verdict": VERDICT_WORDS.get(row.outcome or "", VERDICT_NOT_APPLICABLE),
+        "verdict_headline": findings[0]["headline"] if findings else row.reason,
+        "verdict_rules": tuple(row.rule_codes),
+        "verdict_findings": tuple(findings),
+        "verdict_captured": row.capture_kind,
+        "verdict_price_checked": row.price_checked,
+    }
+
+
 def _criticality_of(
     line: RepairLine | RepairRequest, lookup: dict[tuple[str, str | None], UniverseRow]
 ) -> str | None:
@@ -358,6 +489,24 @@ def _declaration_status_of(line: RepairLine, view: AttestationView) -> str:
     return row.status if row is not None else "Required"
 
 
+def _assistant_use_of(line: RepairLine, view: AttestationView | None) -> str:
+    """Whether the reservation assistant raised this line.
+
+    Read off the declaration the attestation view already holds, for the same
+    reason :func:`_declaration_status_of` is: it is available BEFORE the page
+    is cut, so the filter can narrow on it. The session reference resolved in
+    :func:`_with_session_references` is the same fact arriving too late to
+    filter by.
+
+    Non-AI on every line today -- nobody has raised a repair through the
+    assistant, and no reservation raises a new purchase at all.
+    """
+    if view is None:
+        return ASSISTANT_NON_AI
+    row = view.declaration_by_line.get(line.key)
+    return ASSISTANT_AI if row is not None and row.declaration_session_id else ASSISTANT_NON_AI
+
+
 def _request_declaration(request: RepairRequest, view: AttestationView):
     """A repair PR's declaration-queue row. Its ``related_repair_id`` is the
     PR's row id ``PR-{BANFN}-{BNFPO}``, so the view's index holds it under
@@ -369,6 +518,14 @@ def _request_declaration_status(request: RepairRequest, view: AttestationView) -
     """The same for a repair PR row (27-Oct-2026: PRs can be declared on)."""
     row = _request_declaration(request, view)
     return row.status if row is not None else "Required"
+
+
+def _request_assistant_use(request: RepairRequest, view: AttestationView | None) -> str:
+    """The same for a repair PR row."""
+    if view is None:
+        return ASSISTANT_NON_AI
+    row = _request_declaration(request, view)
+    return ASSISTANT_AI if row is not None and row.declaration_session_id else ASSISTANT_NON_AI
 
 
 # --- W5.1: the repairable universe ----------------------------------------
@@ -526,6 +683,15 @@ def get_register(
     declaration_status: str | None = Query(
         None, alias="declarationStatus", description="Required, Completed, Flagged or Historical"
     ),
+    assistant_use: str | None = Query(
+        None,
+        alias="assistantUse",
+        description=(
+            "AI or Non-AI -- whether the reservation assistant raised the "
+            "line. Every line is Non-AI today, so AI returns an empty page "
+            "until somebody uses the assistant."
+        ),
+    ),
     aging_bucket: str | None = Query(None, alias="agingBucket"),
     stage_aging_bucket: str | None = Query(
         None,
@@ -551,6 +717,21 @@ def get_register(
             "when its PR was not read (3-Nov-2026)"
         ),
     ),
+    raised_from: date | None = Query(
+        None,
+        alias="raisedFrom",
+        description=(
+            "Earliest raised date, inclusive (YYYY-MM-DD). A PO line is dated "
+            "by EKPO.ERDAT, a repair PR with no PO by EBAN.BADAT -- the same "
+            "clock daysOpen counts from. A row SAP gave no date is left out "
+            "while either end of the window is set (9-Dec-2026)."
+        ),
+    ),
+    raised_to: date | None = Query(
+        None,
+        alias="raisedTo",
+        description="Latest raised date, inclusive (YYYY-MM-DD). See raisedFrom.",
+    ),
     quick_view: str | None = Query(
         None,
         alias="view",
@@ -573,7 +754,12 @@ def get_register(
     q: str | None = Query(
         None,
         max_length=200,
-        description="Material number or description, repair line, or the PO or PR number",
+        description=(
+            "Anything the row shows: material number or description, the "
+            "repair line, the PO or PR number, the vendor, the reservation, "
+            "or any of its three people -- by SAP user ID or by the name "
+            "shown for it (9-Dec-2026)"
+        ),
     ),
     sort: str | None = Query(
         None,
@@ -622,6 +808,16 @@ def get_register(
     # their row shows: no vendor, PR Raised, NOT_ORDERED, Required, days from
     # the PR date, no expected return date.
     requests = snapshot.repair_requests if cfg.repair_requests_enabled else ()
+    # The new-purchase half of the same idea (9-Dec-2026): a new purchase was
+    # invisible until purchasing ordered it, which is 673 lines on the
+    # 2-Dec-2026 export and weeks of delay on each. Behind the same switch,
+    # because both are "a requisition nobody has ordered"; built only while
+    # the unified register is on, so with that off this tuple is empty and the
+    # register is exactly what it was.
+    if cfg.repair_requests_enabled:
+        # getattr: a snapshot stored before this field existed, and every
+        # test double, simply has no new purchases waiting.
+        requests = tuple(requests) + tuple(getattr(snapshot, "new_purchase_requests", ()))
 
     # Open/closed first, before the facets are taken: a dropdown offering a
     # vendor that only appears on closed lines would come back empty on the
@@ -653,9 +849,20 @@ def get_register(
                 detail=f"lineType must be one of {', '.join(LINE_TYPES)} -- not {line_type!r}",
             )
         lines = tuple(line for line in lines if line.line_type == wanted_type)
-        # A repair PR with no PO is a repair, so asking for new purchases
-        # empties the PR rows rather than filtering them one by one.
-        requests = requests if wanted_type == REPAIR else ()
+        # Until 9-Dec-2026 every PR row was a repair, so asking for new
+        # purchases simply emptied them. Both halves are served now, so each
+        # row is matched on its own document type -- the same test the mapper
+        # uses to decide what the row says it is.
+        requests = tuple(
+            r
+            for r in requests
+            if (
+                REPAIR
+                if getattr(r, "document_type", None) == cfg.repair_pr_doc_type
+                else NEW_PURCHASE
+            )
+            == wanted_type
+        )
 
     if plant:
         lines = tuple(line for line in lines if line.plant == plant)
@@ -713,6 +920,22 @@ def get_register(
         requests = tuple(
             r for r in requests if _request_declaration_status(r, view).lower() == wanted_declaration
         )
+    if assistant_use:
+        # Matched case-insensitively against the served words, so "non-ai" from
+        # a hand-typed URL works like the "Non-AI" the chip sends.
+        wanted_use = assistant_use.strip().lower()
+        if wanted_use not in {u.lower() for u in ASSISTANT_USES}:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"assistantUse must be one of {', '.join(sorted(ASSISTANT_USES))} "
+                    f"-- not {assistant_use!r}"
+                ),
+            )
+        lines = tuple(line for line in lines if _assistant_use_of(line, view).lower() == wanted_use)
+        requests = tuple(
+            r for r in requests if _request_assistant_use(r, view).lower() == wanted_use
+        )
     if stage_aging_bucket:
         bands = cfg.aging_band_boundaries_list
         lines = tuple(
@@ -733,12 +956,37 @@ def get_register(
         )
         # Nothing is ordered on a PR, so there is no date to be past.
         requests = ()
+    if raised_from or raised_to:
+        if raised_from and raised_to and raised_from > raised_to:
+            raise HTTPException(
+                # A bare 422, as elsewhere here: Starlette renamed the constant.
+                status_code=422,
+                detail=(
+                    f"raisedFrom ({raised_from.isoformat()}) is after raisedTo "
+                    f"({raised_to.isoformat()}): that window holds nothing."
+                ),
+            )
+        # A PO row is dated by its own creation date, a PR row by the PR date
+        # -- which is what each one's "days open" already counts from, so the
+        # window agrees with the column beside it.
+        lines = tuple(line for line in lines if _raised_in(line.raised_at, raised_from, raised_to))
+        requests = tuple(r for r in requests if _raised_in(r.requested_on, raised_from, raised_to))
     if department:
         wanted_department = department.strip()
         lines = tuple(line for line in lines if (line_department(line) or "").strip() == wanted_department)
         requests = tuple(r for r in requests if (r.department or "").strip() == wanted_department)
     if q and q.strip():
         needle = q.strip().lower()
+        # Everything the row SHOWS, not just its numbers (9-Dec-2026). The
+        # people columns arrived on 7-Dec and were unsearchable: a reader
+        # could see who wanted a unit and had no way to find their other
+        # repairs. Vendor and reservation went the same way -- both are on
+        # screen, neither was looked through, so typing a vendor's name found
+        # nothing while its rows sat in front of the reader.
+        #
+        # Each person is matched by SAP's user ID AND by the name the screen
+        # prints for it: the ID is what SAP holds, the name is what the reader
+        # can see to type.
         lines = tuple(
             line
             for line in lines
@@ -749,6 +997,14 @@ def get_register(
                 f"{line.purchasing_document}-{line.item}",
                 f"{line.purchasing_document}/{line.item}",
                 (f"{line.pr_number}/{line.pr_item}" if line.pr_item else line.pr_number),
+                line.vendor,
+                line.vendor_name,
+                line.reservation,
+                *_person_fields(
+                    getattr(line, "reservation_goods_recipient", None),
+                    getattr(line, "reservation_created_by", None),
+                    getattr(line, "pr_created_by", None),
+                ),
             )
         )
         requests = tuple(
@@ -760,6 +1016,13 @@ def get_register(
                 r.description,
                 r.row_id,
                 f"{r.purchase_requisition}/{r.item}",
+                # No vendor on a PR with no PO: nobody has been chosen yet.
+                r.reservation,
+                *_person_fields(
+                    getattr(r, "reservation_goods_recipient", None),
+                    getattr(r, "reservation_created_by", None),
+                    getattr(r, "created_by", None),
+                ),
             )
         )
 
@@ -829,14 +1092,18 @@ def get_register(
 
     page_rows, total = _paginate(rows, page, page_size)
     return RegisterResponse(
-        items=_with_session_references(
+        items=_with_verdicts(
             db,
-            [
-                _request_chain(row, cfg, lookup, view=view, flagged=flagged)
-                if isinstance(row, RepairRequest)
-                else _chain(row, cfg, lookup, view, flagged=flagged)
-                for row in page_rows
-            ],
+            _with_session_references(
+                db,
+                [
+                    _request_chain(row, cfg, lookup, view=view, flagged=flagged)
+                    if isinstance(row, RepairRequest)
+                    else _chain(row, cfg, lookup, view, flagged=flagged)
+                    for row in page_rows
+                ],
+            ),
+            cfg,
         ),
         page=page,
         page_size=page_size,
@@ -880,7 +1147,13 @@ def get_repair_line(
                 detail=f"No open repair request {document}/{item}.",
             )
         return RepairDetail(
-            line=_with_session_references(db, [_request_chain(request, cfg, _stock_lookup(snapshot), view=view)])[0],
+            line=_with_verdicts(
+                db,
+                _with_session_references(
+                    db, [_request_chain(request, cfg, _stock_lookup(snapshot), view=view)]
+                ),
+                cfg,
+            )[0],
             timeline=request_timeline(
                 request,
                 snapshot.reference_date,
@@ -903,7 +1176,11 @@ def get_repair_line(
             detail=f"No repair line {document}/{item} in this extract.",
         )
     return RepairDetail(
-        line=_with_session_references(db, [_chain(line, cfg, _stock_lookup(snapshot), view)])[0],
+        line=_with_verdicts(
+            db,
+            _with_session_references(db, [_chain(line, cfg, _stock_lookup(snapshot), view)]),
+            cfg,
+        )[0],
         timeline=timeline(
             line,
             snapshot.reference_date,

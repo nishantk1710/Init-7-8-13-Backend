@@ -47,6 +47,7 @@ from app.initiatives.i8.config import get_i8_settings
 from app.initiatives.i8.declarations import DeclarationRow
 from app.initiatives.i8.register import RegisterStats, RepairLine
 from app.initiatives.i8.requisitions import RepairRequest
+from app.shared import sap_user_names
 
 DECLARATIONS = "/api/i8/declarations"
 REGISTER = "/api/i8/register"
@@ -382,6 +383,148 @@ class TestRegisterSearch:
 
         assert ids(body) == expected
         assert body["total"] == len(expected)
+
+
+class TestSearchingThePeopleTheVendorAndTheReservation:
+    """What the search box could not reach until 9-Dec-2026.
+
+    Every field here is already a column on the register. The people columns
+    arrived on 7-Dec and were unsearchable: a reader could see who wanted a
+    unit and had no way to find that person's other repairs. Vendor and
+    reservation had been in the same state far longer -- typing a vendor's
+    name found nothing while its rows sat in front of the reader.
+    """
+
+    @pytest.fixture(autouse=True)
+    def names(self):
+        sap_user_names.set_for_tests({"KKUNDERU": "Kagiso Kunene"})
+        yield
+        sap_user_names.clear_cache()
+
+    @pytest.fixture(autouse=True)
+    def rows(self, queues):
+        queues.lines = (
+            repair_line(1),
+            repair_line(
+                2,
+                vendor="100999",
+                vendor_name="Border Motor Rewinds",
+                reservation="0009876",
+                reservation_goods_recipient="J SITHOLE",
+                reservation_created_by="KKUNDERU",
+                pr_created_by="6000069",
+            ),
+        )
+
+    @pytest.mark.parametrize(
+        ("q", "what_the_reader_typed"),
+        [
+            ("border motor", "the vendor, by the name the column prints"),
+            ("100999", "the vendor, by code"),
+            ("0009876", "the reservation"),
+            ("sithole", "the Requester -- free text, as SAP holds it"),
+            ("KKUNDERU", "Reservation created by, as a SAP user ID"),
+            ("kagiso", "the same person, by the name the screen shows instead"),
+            ("6000069", "PR raised by"),
+        ],
+    )
+    def test_finds_the_line_by_what_its_row_shows(
+        self, queues, q, what_the_reader_typed
+    ) -> None:
+        assert ids(listing(queues, q=q)) == ["4500000002-10"], what_the_reader_typed
+
+    def test_a_pr_row_is_searched_the_same_way(self, queues) -> None:
+        """A PR with no PO has no vendor -- nobody has been chosen yet -- but
+        it has a reservation and all three people."""
+        queues.lines = ()
+        serve_requests(
+            queues,
+            repair_request(1),
+            repair_request(
+                2,
+                reservation="0009876",
+                reservation_goods_recipient="J SITHOLE",
+                reservation_created_by="KKUNDERU",
+                created_by="6000069",
+            ),
+        )
+
+        for q in ("0009876", "sithole", "kagiso", "6000069"):
+            assert ids(listing(queues, q=q)) == ["PR-2000029102-10"], q
+
+    def test_a_name_nobody_shows_does_not_match(self, queues) -> None:
+        """The search is over the fields, not over every string on the row:
+        a miss has to stay a miss, or a filtered register means nothing."""
+        assert ids(listing(queues, q="rewinds of somewhere else")) == []
+
+
+class TestRaisedDateWindow:
+    """``raisedFrom``/``raisedTo`` -- the register's first date filter
+    (9-Dec-2026). I08 had none anywhere: every screen said "newest first" and
+    that was all, so "show me last month" could not be asked.
+
+    A PO row is dated by EKPO.ERDAT, a PR row by EBAN.BADAT. That is the same
+    clock each row's "days open" counts from, so the window agrees with the
+    column beside it.
+    """
+
+    @pytest.fixture(autouse=True)
+    def rows(self, queues):
+        queues.lines = (
+            repair_line(1, raised_at=date(2026, 8, 31)),
+            repair_line(2, raised_at=date(2026, 9, 1)),
+            repair_line(3, raised_at=date(2026, 9, 30)),
+        )
+
+    def test_both_ends_are_inclusive(self, queues) -> None:
+        body = listing(queues, raisedFrom="2026-09-01", raisedTo="2026-09-30")
+
+        assert ids(body) == ["4500000002-10", "4500000003-10"]
+        assert body["total"] == 2
+
+    def test_either_end_may_be_left_open(self, queues) -> None:
+        assert ids(listing(queues, raisedTo="2026-08-31")) == ["4500000001-10"]
+        assert ids(listing(queues, raisedFrom="2026-09-30")) == ["4500000003-10"]
+
+    def test_a_row_sap_gave_no_date_is_left_out_of_a_window(self, queues) -> None:
+        """Left out, not kept: "raised in September" must not be answered with
+        a line nobody can place in September. Unfiltered, it is listed as it
+        always was."""
+        queues.lines = (repair_line(1, raised_at=None),)
+
+        assert ids(listing(queues, raisedFrom="2020-01-01")) == []
+        assert ids(listing(queues)) == ["4500000001-10"]
+
+    def test_a_backwards_window_is_refused_rather_than_answered_empty(
+        self, queues
+    ) -> None:
+        response = queues.client.get(
+            REGISTER, params={"raisedFrom": "2026-09-30", "raisedTo": "2026-09-01"}
+        )
+
+        assert response.status_code == 422
+        assert "holds nothing" in response.json()["detail"]
+
+    def test_something_that_is_not_a_date_is_refused(self, queues) -> None:
+        assert (
+            queues.client.get(REGISTER, params={"raisedFrom": "last tuesday"}).status_code
+            == 422
+        )
+
+    def test_the_quick_view_counts_are_taken_over_the_window(self, queues) -> None:
+        """The pills count what the filters left, as they do for every other
+        filter -- otherwise a pill promises rows the window has excluded."""
+        assert listing(queues, raisedFrom="2026-09-01")["viewCounts"]["all"] == 2
+
+    def test_a_pr_row_is_dated_by_its_pr_date(self, queues) -> None:
+        queues.lines = ()
+        serve_requests(
+            queues,
+            repair_request(1, requested_on=date(2026, 8, 1)),
+            repair_request(2, requested_on=date(2026, 9, 15)),
+        )
+
+        assert ids(listing(queues, raisedFrom="2026-09-01")) == ["PR-2000029102-10"]
 
 
 class TestRegisterFilters:

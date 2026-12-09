@@ -11,6 +11,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Sequence
 
 from app.api.i8.schemas import (
+    ASSISTANT_AI,
+    ASSISTANT_NON_AI,
     Attestation,
     CodingCandidateItem,
     CodingCandidateLine,
@@ -49,7 +51,7 @@ from app.initiatives.i8.coding_candidates import (
     ScreenStats,
     meets_confidence_threshold,
 )
-from app.initiatives.i8.config import I8Settings
+from app.initiatives.i8.config import I8Settings, get_i8_settings
 from app.initiatives.i8.declarations import DeclarationRow
 from app.initiatives.i8.models import RepairAttestation
 from app.initiatives.i8.register import (
@@ -174,6 +176,7 @@ def repair_chain(
         sap_doc_type=getattr(line, "pr_doc_type", None),
         flagged=flagged,
         raised_by=getattr(line, "pr_created_by", None),
+        raised_by_name=sap_user_names.name_for(getattr(line, "pr_created_by", None)),
         reserved_by=getattr(line, "reservation_created_by", None),
         reserved_by_name=sap_user_names.name_for(
             getattr(line, "reservation_created_by", None)
@@ -183,10 +186,14 @@ def repair_chain(
         reservation=line.reservation,
         reservation_item=getattr(line, "reservation_item", None),
         po_created_by=getattr(line, "po_created_by", None),
+        po_created_by_name=sap_user_names.name_for(getattr(line, "po_created_by", None)),
         vendor=line.vendor,
         vendor_name=line.vendor_name,
         repair_status=line.repair_status,
         declaration_status=declaration_status,
+        assistant_use=ASSISTANT_AI
+        if declaration is not None and declaration.declaration_session_id
+        else ASSISTANT_NON_AI,
         overdue_status=line.overdue_status,
         lead_time_status=line.lead_time_status,
         days_open=line.days_open,
@@ -272,12 +279,19 @@ def request_chain(
         # and the requisition loader only serves ones whose reservation lines
         # are still open -- so these rows are open by construction.
         line_status=OPEN,
-        # A repair PR row. The requisition loader serves repairs only, whether
-        # it recognises them by reservation or by document type.
-        line_type=REPAIR,
+        # Since 9-Dec-2026 the loader serves BOTH halves, so the row says
+        # which it is rather than assuming. Decided from the PR's own document
+        # type, exactly as a PO line's half is: ZMNP is a repair, anything
+        # else on an 80-series part is a new purchase.
+        line_type=(
+            REPAIR
+            if getattr(request, "document_type", None) == get_i8_settings().repair_pr_doc_type
+            else NEW_PURCHASE
+        ),
         sap_doc_type=getattr(request, "document_type", None),
         flagged=flagged,
         raised_by=getattr(request, "created_by", None),
+        raised_by_name=sap_user_names.name_for(getattr(request, "created_by", None)),
         reserved_by=getattr(request, "reservation_created_by", None),
         reserved_by_name=sap_user_names.name_for(
             getattr(request, "reservation_created_by", None)
@@ -290,6 +304,9 @@ def request_chain(
         vendor_name=None,
         repair_status=PR_RAISED,
         declaration_status=declaration.status if declaration else "Required",
+        assistant_use=ASSISTANT_AI
+        if declaration is not None and declaration.declaration_session_id
+        else ASSISTANT_NON_AI,
         declaration_id=declaration.declaration_id if declaration else None,
         declared_by=declaration.declared_by if declaration else None,
         declared_at=declaration.declared_at if declaration else None,

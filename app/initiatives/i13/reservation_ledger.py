@@ -214,6 +214,11 @@ def build_reservation_ledger(
     reservations = reservation_repository.get_reservations(
         reservation_number=reservation_number, pr_number=pr_number, material=material, plant=plant
     )
+    # A RESB row with no reservation number is not a reservation (8 Dec 2026:
+    # one on non-prod named PR 2000021238/10). Kept, it made the one real
+    # reservation on that PR look "PR shared", hiding its PO and receipt, and
+    # it broke every Reservations page that held it.
+    reservations = [r for r in reservations if str(r.get("Rsnum") or "").strip()]
 
     pr_key_counts = Counter(
         (r["Banfn"], r["Bnfpo"]) for r in reservations if r.get("Banfn") and r.get("Bnfpo")

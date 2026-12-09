@@ -382,12 +382,16 @@ class SqlSnapshot:
     def reservation_ledger(
         self, *, material=None, plant=None, reservation_number=None, pr_number=None,
         lifecycle_status=None, oar_only=True, reservation_keys: set[Key] | None = None,
-        limit=None, offset=0,
+        excluded_keys: set[Key] | None = None, limit=None, offset=0,
     ) -> tuple[list[tuple[ReservationLedgerEntry, str | None]], int]:
         """Ledger entries with their SGTXT. ``reservation_keys`` keeps only
-        those (reservation, item) pairs -- the session filter.
+        those (reservation, item) pairs -- the session filter, and the AI
+        filter. ``excluded_keys`` drops those pairs -- the Non-AI filter
+        (8 Dec 2026), still paged in SQL in the same order.
         ``lifecycle_status`` is one status or a set of them (any matches)."""
         extra = []
+        if excluded_keys:
+            extra.append(self._without_reservation_keys(excluded_keys, oar_only=oar_only))
         if lifecycle_status is not None and not isinstance(lifecycle_status, str):
             extra.append(R.f1.in_(sorted(lifecycle_status)))
             lifecycle_status = None
@@ -412,6 +416,26 @@ class SqlSnapshot:
         entries = newest_requirement_first(entries, key=lambda pair: pair[0])
         end = None if limit is None else offset + limit
         return entries[offset:end], len(entries)
+
+    def _without_reservation_keys(self, keys: set[Key], *, oar_only: bool):
+        """A clause dropping these (reservation, item) pairs.
+
+        The record has the reservation number as a column but not the item.
+        So the reservations named are dropped by number, and their other
+        items -- a reservation only partly made through the assistant -- are
+        put back by record key, read from that handful of reservations only.
+        """
+        numbers = sorted({number for number, _ in keys})
+        rows = self.db.execute(
+            select(R.rec_key, R.payload).where(*self._where(kinds.RLEDGER, oar_only=oar_only, extra=[R.f2.in_(numbers)]))
+        ).all()
+        kept = []
+        for row in rows:
+            entry = codec.decode(ReservationLedgerEntry, json.loads(row.payload))
+            if (entry.reservation_number, entry.reservation_item) not in keys:
+                kept.append(row.rec_key)
+        dropped = R.f2.notin_(numbers)
+        return or_(dropped, R.rec_key.in_(kept)) if kept else dropped
 
     def reservation_entries(self, reservation_number: str, reservation_item: str, *, oar_only=True):
         rows = self.db.execute(
@@ -848,29 +872,46 @@ class SqlSnapshot:
         """(PO, item) -> EKKO-AEDAT and EKKO-ERNAM, for these lines (8 Dec
         2026): the PO step of a procurement line's tracker.
 
-        From the PO work table, as :meth:`ordered_quantities_for` reads it.
-        ``SELECT *`` because a version built before 8 Dec has neither column:
-        its lines get nothing until the next build.
+        From the PO header work table (9 Dec 2026), one row per PO: every
+        item of a PO has its header's date and creator. A version without
+        that table -- built or re-aged from a build before it -- is read the
+        8 Dec way, from the PO work table with ``SELECT *``: a build that old
+        has neither column, so its lines get nothing until the next build.
         """
-        from sqlalchemy import bindparam, text
+        from sqlalchemy import bindparam, inspect, text
 
         from app.integrations.sap.postgres_procurement import _date_or_none, _text_or_none
+
+        def details(r) -> PoDetails:
+            created_on = r.get("po_created_on")
+            return PoDetails(
+                created_on if isinstance(created_on, date) else _date_or_none(created_on),
+                _text_or_none(r.get("po_created_by")),
+            )
 
         lines = set(lines)
         documents = sorted({po for po, _ in lines if po})
         found: dict[Key, PoDetails] = {}
-        stmt = text(f"SELECT * FROM {self._work().po} WHERE purchasing_document IN :docs").bindparams(
+        work = self._work()
+        if inspect(self.db.connection()).has_table(work.pohead):
+            stmt = text(
+                f"SELECT purchasing_document, po_created_by, po_created_on FROM {work.pohead} "
+                "WHERE purchasing_document IN :docs"
+            ).bindparams(bindparam("docs", expanding=True))
+            headers: dict[str, PoDetails] = {}
+            for start in range(0, len(documents), 500):
+                for r in self.db.execute(stmt, {"docs": documents[start : start + 500]}).mappings():
+                    headers[(r["purchasing_document"] or "").strip()] = details(r)
+            return {line: headers[line[0]] for line in lines if line[0] in headers}
+
+        stmt = text(f"SELECT * FROM {work.po} WHERE purchasing_document IN :docs").bindparams(
             bindparam("docs", expanding=True)
         )
         for start in range(0, len(documents), 500):
             for r in self.db.execute(stmt, {"docs": documents[start : start + 500]}).mappings():
                 key = ((r["purchasing_document"] or "").strip(), (r["item"] or "").strip())
                 if key in lines:
-                    created_on = r.get("po_created_on")
-                    found[key] = PoDetails(
-                        created_on if isinstance(created_on, date) else _date_or_none(created_on),
-                        _text_or_none(r.get("po_created_by")),
-                    )
+                    found[key] = details(r)
         return found
 
     def reservation_dates_for(self, lines: Iterable[Key]) -> dict[Key, date | None]:

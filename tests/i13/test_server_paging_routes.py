@@ -279,6 +279,40 @@ def test_a_procurement_line_carries_its_po_date_and_creator(client, stored):  # 
         "po_created_by TEXT, po_created_on TEXT)"
     ))
     stored.db.execute(text("INSERT INTO i13_w1_po VALUES ('POP1', '10', '6.000', 'BINCO', '2026-11-20')"))
+    from app.shared import sap_user_names
+
+    sap_user_names.set_for_tests({"BINCO": "Bin Co"})
+    try:
+        detail = client.get(f"{API}/ledger/P1").json()
+    finally:
+        sap_user_names.clear_cache()
+    assert (detail["po_created_on"], detail["po_created_by"]) == ("2026-11-20", "BINCO")
+    # The name from SAP's user master (UserDetailsSet), 8 Dec 2026.
+    assert detail["po_created_by_name"] == "Bin Co"
+    assert detail["ordered_quantity"] == "6.000"
+
+
+def test_the_po_header_table_gives_every_item_its_date_and_creator(client, stored):  # noqa: F811
+    """9 Dec 2026: EKKO-AEDAT / ERNAM come from their own work table, one row
+    per PO -- folded into the PO query they made the build hang."""
+    from datetime import date
+
+    from sqlalchemy import text
+
+    from app.initiatives.i13.ledger_compat import PoDetails
+
+    _work_po(stored, [("POP1", "10", "6.000")])
+    stored.db.execute(text(
+        "CREATE TABLE i13_w1_pohead (purchasing_document TEXT, po_created_by TEXT, po_created_on TEXT)"
+    ))
+    stored.db.execute(text("INSERT INTO i13_w1_pohead VALUES ('POP1', 'BINCO', '2026-11-20')"))
+    stored.db.execute(text("INSERT INTO i13_w1_pohead VALUES ('POP2', NULL, NULL)"))
+
+    assert stored.po_details_for([("POP1", "10"), ("POP1", "20"), ("POP2", "10"), ("POX", "10")]) == {
+        ("POP1", "10"): PoDetails(date(2026, 11, 20), "BINCO"),
+        ("POP1", "20"): PoDetails(date(2026, 11, 20), "BINCO"),
+        ("POP2", "10"): PoDetails(None, None),
+    }
     detail = client.get(f"{API}/ledger/P1").json()
     assert (detail["po_created_on"], detail["po_created_by"]) == ("2026-11-20", "BINCO")
     assert detail["ordered_quantity"] == "6.000"
@@ -302,3 +336,34 @@ def test_the_in_memory_snapshot_answers_the_same_po_details() -> None:
     snapshot = SimpleNamespace(po_details_by_line=po_details_by_line(rows))
     found = I13Snapshot.po_details_for.__get__(snapshot)
     assert found([("PO1", "10"), ("PO2", "10")]) == {("PO1", "10"): PoDetails(date(2026, 11, 20), "BINCO")}
+
+
+def test_the_reservations_tab_filters_ai_and_non_ai(client, stored, monkeypatch):  # noqa: F811
+    """8 Dec 2026: AI = the item text names an assistant session."""
+    from app.api.i13 import reservation_ledger as route
+
+    stored.run.meta = "{}"  # the route reads the history start from the build's meta
+
+    monkeypatch.setattr(route, "_session_links", lambda db: ({("R1", "1"): "S1", ("R3", "1"): "S3"}, {}, {}))
+    monkeypatch.setattr(route, "_signed_in", lambda db, entries, sessions: {})
+
+    class _NoDates:
+        def __init__(self, *args):
+            pass
+
+        def fields(self, entry, session_id):
+            return {}
+
+    monkeypatch.setattr(route, "_Dates", _NoDates)
+
+    def numbers(**params):
+        response = client.get(f"{API}/utilisation-ledger", params=params)
+        assert response.status_code == 200, response.text
+        return [r["reservation_number"] for r in response.json()], response.headers["X-Total-Count"]
+
+    assert numbers(ai="true") == (["R3", "R1"], "2")
+    assert numbers(ai="false") == (["R4", "R2"], "2")
+    assert numbers() == (["R3", "R4", "R1", "R2"], "4")
+    # With a session: AI keeps it, Non-AI has nothing.
+    assert numbers(session_id="S1", ai="true") == (["R1"], "1")
+    assert numbers(session_id="S1", ai="false") == ([], "0")

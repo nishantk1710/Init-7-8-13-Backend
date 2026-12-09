@@ -616,6 +616,26 @@ class TestRepairCostAndItsCurrency:
         assert token["repairCostCurrency"] == "ZAR"
         assert token["repairCostPlaceholder"] == Decimal("1.00")
 
+    def test_the_wire_names_the_pr_and_po_creators(self) -> None:
+        """8-Dec-2026: the name from SAP's user master beside each ERNAM code;
+        a user SAP does not name keeps the code alone."""
+        from dataclasses import replace
+
+        from app.api.i8.mappers import repair_chain
+        from app.shared import sap_user_names
+
+        sap_user_names.set_for_tests({"6038084": "Chardon Links", "BINCO": "Bin Co"})
+        try:
+            header = {**self._header("ZAR"), "ernam": "BINCO"}
+            line = replace(self._line(header=header, netpr=Decimal("1250.00")), pr_created_by="6038084")
+            named = repair_chain(line, self.CFG).model_dump(by_alias=True)
+            unknown = repair_chain(replace(line, pr_created_by="OAR"), self.CFG).model_dump(by_alias=True)
+        finally:
+            sap_user_names.clear_cache()
+        assert (named["raisedBy"], named["raisedByName"]) == ("6038084", "Chardon Links")
+        assert (named["poCreatedBy"], named["poCreatedByName"]) == ("BINCO", "Bin Co")
+        assert (unknown["raisedBy"], unknown["raisedByName"]) == ("OAR", None)
+
 
 class TestNothingIsHardCoded:
     """The repair-PO convention is PENDING SAP TEAM CONFIRMATION.
