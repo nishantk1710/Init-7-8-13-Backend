@@ -191,6 +191,13 @@ def build_facts(inputs: VerdictInputs, cfg: I8Settings) -> list[LineFacts]:
                     line_value=_unit_price(row),
                     new_price=inputs.new_price.get(part),
                     peers=[p for p in peers if p.key != key],
+                    # The documents themselves, so the findings can show their
+                    # working rather than assert a total (9-Dec-2026). Already
+                    # loaded and already in hand here -- the rules were simply
+                    # never given them.
+                    po_lines=po_lines,
+                    moves=moves,
+                    stock_today=inputs.stock.get(part),
                 )
             )
     return facts

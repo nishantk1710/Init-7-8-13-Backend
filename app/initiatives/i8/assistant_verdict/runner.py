@@ -38,6 +38,7 @@ from sqlalchemy.orm import Session
 from app.initiatives.i8.assistant_verdict import store
 from app.initiatives.i8.assistant_verdict.preview import build_facts
 from app.initiatives.i8.assistant_verdict.rules import (
+    EvidenceTable,
     Finding,
     LineFacts,
     RULE_CODES,
@@ -63,7 +64,14 @@ ZERO = Decimal("0")
 #: rules as of 8-Dec-2026: the five in :data:`~.rules.RULE_CODES`, with supply
 #: counted only while it is inside the date the vendor promised and stock only
 #: against a maintained reorder point.
-RULE_DATE = "2026-12-08"
+#:
+#: 9-Dec-2026: no rule changed, but every finding now carries the documents it
+#: was reached from, and the working under "already on order" was corrected --
+#: it had gone on explaining the looser open-order figure after the rule moved
+#: to the dependable one. Bumped so the rows already judged are written again
+#: WITH their working, rather than a line raised today showing its orders and
+#: the line beside it showing a bare assertion.
+RULE_DATE = "2026-12-09"
 
 
 def rule_version() -> str:
@@ -128,14 +136,22 @@ def _row(facts: LineFacts, *, rewound: bool) -> dict:
     }
 
 
-def _facts_from(row, cfg: I8Settings) -> LineFacts:
+def _facts_from(row, cfg: I8Settings, inputs=None) -> LineFacts:
     """A stored row read back as rules input.
 
     ``peers`` is deliberately empty. The lines that were in flight beside this
     one are long settled by the time a price arrives, and looking at them now
     would judge the decision against a world that did not exist when it was
     taken. What the first sitting saw is carried forward instead.
+
+    ``inputs`` is the opposite case and is passed where there is one. The
+    DOCUMENTS behind a rule -- which orders, promised when -- are still the
+    same documents, and a row whose verdict is being written again after a
+    rule change would otherwise show a bare assertion where a line captured an
+    hour ago shows its working. The figures stay the stored ones either way;
+    only the working is rebuilt, and it says so when the two no longer agree.
     """
+    part = (row.material, row.plant or "")
     return LineFacts(
         key=f"PR-{row.requisition}-{row.requisition_item}",
         line_type=row.line_type,
@@ -157,6 +173,22 @@ def _facts_from(row, cfg: I8Settings) -> LineFacts:
         line_value=row.line_value,
         new_price=row.new_price,
         peers=(),
+        po_lines=inputs.po_lines.get(part, []) if inputs else (),
+        moves=inputs.moves.get(part, []) if inputs else (),
+        stock_today=inputs.stock.get(part) if inputs else None,
+    )
+
+
+def _table_of(raw) -> EvidenceTable | None:
+    """A stored working read back. Absent on every row written before
+    9-Dec-2026, which simply have none to show."""
+    if not raw:
+        return None
+    return EvidenceTable(
+        columns=tuple(raw.get("columns", ())),
+        rows=tuple(tuple(r) for r in raw.get("rows", ())),
+        total=raw.get("total"),
+        note=raw.get("note"),
     )
 
 
@@ -170,6 +202,10 @@ def _carried(row) -> tuple[Finding, ...]:
             headline=f["headline"],
             detail=f["detail"],
             evidence=tuple(f.get("evidence", ())),
+            # Carried, not rebuilt. A repair is judged twice and the second
+            # sitting holds no documents -- without this the working written
+            # at capture would vanish the moment a price arrived.
+            table=_table_of(f.get("table")),
         )
         for f in json.loads(row.findings_json)
     )
@@ -240,6 +276,21 @@ def _as_json(findings) -> str | None:
                 "headline": f.headline,
                 "detail": f.detail,
                 "evidence": list(f.evidence),
+                # The working, where the rule had documents to show. Written
+                # out at the sitting that saw them: the orders and movements
+                # behind a line cannot be re-read later without re-reading a
+                # world that has moved, which is the whole reason this table
+                # exists (9-Dec-2026).
+                "table": (
+                    {
+                        "columns": list(f.table.columns),
+                        "rows": [list(r) for r in f.table.rows],
+                        "total": f.table.total,
+                        "note": f.table.note,
+                    }
+                    if f.table
+                    else None
+                ),
             }
             for f in findings
         ]
@@ -284,7 +335,7 @@ def judge_waiting(
             row.line_value = line_value
             row.new_price = new_price
 
-        facts = _facts_from(row, cfg)
+        facts = _facts_from(row, cfg, inputs)
         verdict = judge_facts(facts, carried=_carried(row))
         store.judge(db, row, verdict, price_checked=has_price, rule_version=rule_version())
         judged += 1

@@ -25,7 +25,6 @@ from app.api.i8.schemas import (
     DepartmentOption,
     LifecycleStage,
     MaterialHistoryItem,
-    RegisterSignal,
     MaterialReference,
     PlantReference,
     RegisterFacets,
@@ -131,7 +130,6 @@ def repair_chain(
     declaration_status: str = "Required",
     criticality: str | None = None,
     declaration: DeclarationRow | None = None,
-    flagged: bool = False,
     usable_stock=None,
     damaged_stock=None,
     stock_condition_known: bool | None = None,
@@ -174,7 +172,6 @@ def repair_chain(
         line_status=line.line_status,
         line_type=line.line_type,
         sap_doc_type=getattr(line, "pr_doc_type", None),
-        flagged=flagged,
         raised_by=getattr(line, "pr_created_by", None),
         raised_by_name=sap_user_names.name_for(getattr(line, "pr_created_by", None)),
         reserved_by=getattr(line, "reservation_created_by", None),
@@ -243,7 +240,6 @@ def request_chain(
     new_unit_lead_time_days: int | None = None,
     criticality: str | None = None,
     declaration: DeclarationRow | None = None,
-    flagged: bool = False,
     usable_stock=None,
     damaged_stock=None,
     stock_condition_known: bool | None = None,
@@ -289,7 +285,6 @@ def request_chain(
             else NEW_PURCHASE
         ),
         sap_doc_type=getattr(request, "document_type", None),
-        flagged=flagged,
         raised_by=getattr(request, "created_by", None),
         raised_by_name=sap_user_names.name_for(getattr(request, "created_by", None)),
         reserved_by=getattr(request, "reservation_created_by", None),
@@ -429,20 +424,6 @@ def _declared_stage(
         evidence=evidence,
         days_since=days_between(attestation.attested_at.date(), today),
     )
-
-
-def register_signals(found) -> list[RegisterSignal]:
-    """The signals, as the API sends them. The rules live in
-    :mod:`app.initiatives.i8.signals`; this only shapes them."""
-    return [
-        RegisterSignal(
-            code=signal.code,
-            headline=signal.headline,
-            detail=signal.detail,
-            evidence=list(signal.evidence),
-        )
-        for signal in found
-    ]
 
 
 def material_history(entries) -> list[MaterialHistoryItem]:

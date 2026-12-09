@@ -164,6 +164,48 @@ class UniverseDetail(I8Model):
 # --- Register (W5.2) ------------------------------------------------------
 
 
+class VerdictFigures(I8Model):
+    """What the shelf and the order book held the day a line was raised.
+
+    Written once, when the line was first seen, and never touched again --
+    including when a rule changes and the verdict over them is redone. The
+    verdict is an opinion; these are a record.
+    """
+
+    day: date | None = None
+    """The day judged on: the reservation's creation date where one dated it,
+    else the requisition date."""
+    day_basis: str | None = None
+    """``RESB_CRDAT`` or ``EBAN_BADAT`` -- which of the two dated it."""
+
+    stock_on_day: Decimal | None = None
+    stock_is_floor: bool = False
+    """The rewind ran out of movements and stopped at zero. A floor, not a
+    measurement, and the page has to say so."""
+    stock_condition_unknown: bool = False
+    """Damaged units sit on the shelf today and MSEG carries no valuation
+    type, so how many of the rebuilt units were serviceable cannot be known."""
+    reorder_point: Decimal | None = None
+    """MARC-MINBE, and only where it is maintained. Null means the part is not
+    planned to one -- not that it is zero."""
+
+    open_po_on_day: Decimal | None = None
+    """Supply that could be relied on: ordered, undelivered, and still inside
+    the date the vendor promised."""
+    open_po_lines: int = 0
+    open_po_all: Decimal | None = None
+    """Everything still open, late and undated included. Served so the gap
+    between the two is visible rather than argued about."""
+    po_dating_known: bool = True
+    """False when no purchase-order line of the part could be dated, so open
+    supply is unknown rather than nil."""
+
+    line_value: Decimal | None = None
+    """What this line was ordered at, per unit."""
+    new_price: Decimal | None = None
+    """MBEW moving average at this plant. Excludes the R1.00 placeholder."""
+
+
 class RepairChain(I8Model):
     """One repair PO line SAP still has open. Mirrors the frontend's RepairChain.
 
@@ -192,11 +234,6 @@ class RepairChain(I8Model):
     line_status: str = "OPEN"
     """OPEN or CLOSED -- SAP's "Delivery completed" flag. Defaults to OPEN so a
     row built before closed lines were listed (23-Nov-2026) still validates."""
-
-    flagged: bool = False
-    """Whether the register noticed something about this part at this plant.
-    The detail page says what. False is the normal answer and means nothing is
-    wrong, not that nothing was checked."""
 
     sap_doc_type: str | None = None
     """EBAN.BSART, as SAP wrote it: ZMNP, NB, ZMPR. The value `lineType` was
@@ -447,8 +484,18 @@ class RepairChain(I8Model):
     the findings."""
 
     verdict_findings: tuple[dict, ...] = ()
-    """Headline, detail and evidence per finding -- what the line's own page
-    shows under "what we would have said"."""
+    """Headline, detail, evidence and -- since 9-Dec-2026 -- the ``table`` of
+    documents the finding was reached from, per finding. What the line's own
+    page shows under "what we would have said".
+
+    ``table`` is ``{columns, rows, total, note}``, already formatted: the
+    screen renders it and works nothing out. Null on a finding with no
+    documents to show, and on every finding written before 9-Dec-2026."""
+
+    verdict_figures: VerdictFigures | None = None
+    """The day's figures the verdict rests on. Stored since the table was
+    built and served since 9-Dec-2026: the card could say "we disagree"
+    without ever saying what it had looked at."""
 
     verdict_captured: str | None = None
     """``Captured`` where the shelf was read within the hour of the line being
@@ -589,10 +636,6 @@ class RegisterViewCounts(I8Model):
     at_vendor: int
     not_ordered: int = 0
     """Repair PRs with no PO yet. 0 while ``I8_REPAIR_REQUESTS_ENABLED`` is off."""
-    needs_look: int = 0
-    """Rows whose part the register noticed something about (1-Dec-2026). 0
-    while the unified register is off: the signals read a history that is only
-    assembled then."""
 
 
 class RegisterResponse(I8Model):
@@ -632,15 +675,6 @@ class MaterialHistoryItem(I8Model):
     value: Decimal | None = None
 
 
-class RegisterSignal(I8Model):
-    """One thing the register noticed about this part, and what says so."""
-
-    code: str
-    headline: str
-    detail: str
-    evidence: list[str] = []
-
-
 #: Whether the reservation assistant raised a line. Here rather than in the
 #: router because the mapper sets it and the router filters on it, and the
 #: mapper cannot import the router.
@@ -652,10 +686,6 @@ ASSISTANT_USES: frozenset[str] = frozenset({ASSISTANT_AI, ASSISTANT_NON_AI})
 class RepairDetail(I8Model):
     line: RepairChain
     timeline: list[LifecycleStage]
-    signals: list[RegisterSignal] = []
-    """What the register noticed about this part. Empty is the normal case and
-    means nothing is wrong, not that nothing was checked -- the screen says so
-    in those words."""
     material_history: list[MaterialHistoryItem] = []
     """Everything asked for on this material, newest first -- repairs and
     purchases together. Empty from a backend that predates it, and empty where

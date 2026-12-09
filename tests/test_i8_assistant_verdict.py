@@ -155,6 +155,66 @@ class TestTheWorkingIsReadableByABuyer:
         assert notes["C"] == "Contract or RFQ: never open supply"
         assert all(c.counted == D("0") for c in out)
 
+    def test_a_late_line_says_it_was_late_and_counts_nothing(self) -> None:
+        """The reader's first question about a line that did not count is
+        "why not", and "late" is an answer they can check against SAP."""
+        [out] = asof.po_contributions(
+            [po(created="2025-01-01", promised="2025-06-01")], date(2026, 1, 1)
+        )
+
+        assert out.counted == D("0")
+        assert out.note == "Promised 2025-06-01, so already late that day: a problem, not supply"
+        assert out.promised == date(2025, 6, 1)
+
+    def test_an_undated_line_says_so_and_counts_nothing(self) -> None:
+        [out] = asof.po_contributions([po(created="2025-01-01", promised=None)], date(2026, 1, 1))
+
+        assert out.counted == D("0")
+        assert out.note == "No date ever promised: not supply to rely on"
+
+    def test_a_line_already_received_says_that_rather_than_its_date(self) -> None:
+        """Receipts are tested before dates: a line that had already arrived
+        did not count because it arrived, which is what its reader needs
+        told -- not that it was also late."""
+        [out] = asof.po_contributions(
+            [po(created="2025-01-01", promised="2025-06-01", receipts=[("2025-02-01", "10")])],
+            date(2026, 1, 1),
+        )
+
+        assert out.note == "Fully received before the day"
+
+    def test_the_working_adds_up_to_the_figure_the_rule_fired_on(self) -> None:
+        """THE point of this working. The rule's headline quotes
+        ``dependable_po_as_of``; the table under it is this. A reader who adds
+        the column up and gets a different number stops believing the headline.
+
+        These two drifted apart once already: the late and undated tests were
+        added to the rule after the 19-Nov-2026 prod analysis and never reached
+        the working, which went on explaining the looser figure.
+        """
+        day = date(2026, 1, 1)
+        lines = [
+            po(created="2025-01-01", promised="2026-06-01", number="4500000001"),
+            po(created="2025-01-01", promised="2025-06-01", number="4500000002"),  # late
+            po(created="2025-01-01", promised=None, number="4500000003"),  # undated
+            po(created="2026-06-01", promised="2026-09-01", number="4500000004"),  # not yet
+            po(created="2025-01-01", promised="2026-06-01", number="4500000005",
+               receipts=[("2025-02-01", "10")]),  # already in
+        ]
+
+        quantity, line_count = asof.dependable_po_as_of(lines, day)
+        working = asof.po_contributions(lines, day)
+
+        assert sum((c.counted for c in working), D("0")) == quantity
+        assert len([c for c in working if c.counted > 0]) == line_count
+        assert quantity > 0, "a test where nothing counted would prove nothing"
+
+    def test_every_line_of_the_part_is_listed_even_when_it_counted_nothing(self) -> None:
+        """So the table can say "3 others were open but did not count" rather
+        than silently dropping them."""
+        lines = [po(number="4500000001"), po(created=None, number="4500000002")]
+        assert len(asof.po_contributions(lines, date(2026, 1, 1))) == 2
+
 
 # --- the rules -------------------------------------------------------------
 
@@ -273,6 +333,112 @@ class TestBuyingNewWhileSomethingWasOnOrder:
             facts(quantity=D("2"), open_po_on_day=D("0"), open_po_all=D("99"))
         )
         assert rules.SUPPLY_ON_ORDER not in verdict.codes
+
+
+class TestTheFindingShowsWhichOrders:
+    """The TL's ruling, 9-Dec-2026: a finding that asserts "14 already ordered
+    across 2 line(s)" tells a reader to believe it or not. It has to name the
+    orders, so they can go and look."""
+
+    def _finding(self, **over):
+        over.setdefault("quantity", D("1"))
+        over.setdefault("open_po_on_day", D("14"))
+        over.setdefault("open_po_lines", 2)
+        verdict = rules.judge(facts(**over))
+        return next(f for f in verdict.findings if f.code == rules.SUPPLY_ON_ORDER)
+
+    def test_without_the_documents_it_still_states_its_case(self) -> None:
+        """The price sitting holds none, and a finding with no working is
+        better than a finding with an empty table under it."""
+        assert self._finding().table is None
+
+    def test_it_names_each_order_with_its_dates(self) -> None:
+        lines = [
+            po(created="2025-11-01", promised="2026-06-01", ordered="10", number="4500000001"),
+            po(created="2025-12-01", promised="2026-07-01", ordered="4", number="4500000002"),
+        ]
+        table = self._finding(po_lines=lines).table
+
+        assert table is not None
+        assert table.columns[0] == "Purchase order"
+        assert [r[0] for r in table.rows] == ["4500000001/10", "4500000002/10"]
+        assert [r[2] for r in table.rows] == ["2026-06-01", "2026-07-01"]
+
+    def test_the_total_is_the_sum_of_the_rows_above_it(self) -> None:
+        """A reader adds the column up. The line underneath has to agree with
+        their arithmetic, not with a figure they cannot see."""
+        lines = [
+            po(created="2025-11-01", promised="2026-06-01", ordered="10", number="4500000001"),
+            po(created="2025-12-01", promised="2026-07-01", ordered="4", number="4500000002"),
+        ]
+        table = self._finding(po_lines=lines).table
+
+        counted = sum(D(r[4].replace(",", "")) for r in table.rows if r[4] != "--")
+        assert counted == D("14")
+        assert table.total.startswith("14 counted across 2 line(s)")
+
+    def test_an_order_that_did_not_count_is_listed_with_the_reason(self) -> None:
+        """Not dropped. A reader who can see a line of this part open in SAP
+        and cannot see why it was ignored has been given an argument."""
+        lines = [
+            po(created="2025-11-01", promised="2026-06-01", ordered="14", number="4500000001"),
+            po(created="2025-11-01", promised="2025-01-01", ordered="99", number="4500000002"),
+        ]
+        table = self._finding(po_lines=lines).table
+
+        late = next(r for r in table.rows if r[0] == "4500000002/10")
+        assert late[4] == "--"
+        assert "already late" in late[5]
+
+    def test_it_says_so_when_the_orders_have_moved_since_the_day(self) -> None:
+        """A row judged again after a rule change rebuilds its working from
+        today's documents against figures recorded days ago. Where the two no
+        longer agree, neither is allowed to quietly win."""
+        lines = [po(created="2025-11-01", promised="2026-06-01", ordered="10")]
+        table = self._finding(po_lines=lines, open_po_on_day=D("14")).table
+
+        assert "The figure recorded on the day was 14" in table.note
+
+    def test_a_part_with_many_orders_says_how_many_it_left_out(self) -> None:
+        lines = [po(created="2025-11-01", promised="2026-06-01", ordered="14")] + [
+            po(created=None, number=f"45000001{n:02d}") for n in range(12)
+        ]
+        table = self._finding(po_lines=lines).table
+
+        assert len(table.rows) == rules.MAX_WORKING_ROWS
+        assert "further line(s)" in table.note
+
+
+class TestTheStockFindingShowsItsArithmetic:
+    def test_it_shows_what_came_back_off_todays_shelf(self) -> None:
+        moves = [
+            asof.StockMove(posted=date(2026, 3, 1), movement_type="261", quantity=D("-3")),
+            asof.StockMove(posted=date(2026, 4, 1), movement_type="101", quantity=D("5")),
+        ]
+        verdict = rules.judge(
+            facts(
+                quantity=D("1"),
+                usable_stock_on_day=D("8"),
+                reorder_point=D("2"),
+                stock_today=D("10"),
+                moves=moves,
+            )
+        )
+        table = next(f for f in verdict.findings if f.code == rules.STOCK_COVERED).table
+
+        assert table is not None
+        assert {r[0] for r in table.rows} == {"261", "101"}
+        assert "10 on the shelf today" in table.total
+        assert "= 8 that day" in table.total
+
+    def test_a_line_whose_figures_were_read_not_rebuilt_shows_no_arithmetic(self) -> None:
+        """Captured within the hour: nothing moved, so there is no sum to
+        show and dressing a plain reading up as one would be a lie."""
+        verdict = rules.judge(
+            facts(quantity=D("1"), usable_stock_on_day=D("8"), reorder_point=D("2"),
+                  stock_today=D("8"), moves=())
+        )
+        assert next(f for f in verdict.findings if f.code == rules.STOCK_COVERED).table is None
 
 
 class TestBuyingNewWhileARepairWasOut:

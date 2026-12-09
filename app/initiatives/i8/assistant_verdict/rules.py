@@ -4,9 +4,13 @@ the decision that was taken instead. Pure: every input is handed in.
 The register already lists every 80-series requisition line. This asks a
 different question of each one -- not "is something odd about this part" but
 "was THIS decision, on the day it was taken, one we would have argued with".
-The difference matters on screen: :mod:`app.initiatives.i8.signals` flags a
-material at a plant, so one part with fifty lines marks all fifty. A judgement
-here is about one line and one day.
+
+Until 9-Dec-2026 a second feature answered the first question: ``signals``,
+which flagged a material at a plant, so one part with fifty lines marked all
+fifty. It was removed on the TL's ruling -- its three rules all restated
+something a rule here already says about the line itself, and two cards making
+near-identical statements on one page taught readers to skim both. What it
+knew is kept below, because the traps it documented are still traps.
 
 Why the outcomes are worded the way they are
 --------------------------------------------
@@ -24,9 +28,9 @@ direction: of its six outcomes, three (``Guide only``, ``Not enough history``,
 
 What must NOT become a rule
 ---------------------------
-The same three traps :mod:`app.initiatives.i8.signals` documents, for the same
-reasons, and they cost more here because this names a decision rather than a
-part:
+Three traps, measured on the 19-Nov-2026 production analysis. They cost more
+here than they did in the feature that first documented them, because this
+names a decision rather than a part:
 
 **Stock on the shelf during a repair is not a finding.** That IS the rotable
 cycle -- swap in the good unit, send the failed one out. No repair rule below
@@ -53,6 +57,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Sequence
 
+from app.initiatives.i8.assistant_verdict import asof
 from app.initiatives.i8.register import NEW_PURCHASE, REPAIR
 
 ZERO = Decimal("0")
@@ -97,9 +102,8 @@ RULE_CODES: tuple[str, ...] = (
     STACKED_UNORDERED,
 )
 
-#: How many waiting requests it takes before a backlog is worth naming. Two,
-#: matching :data:`app.initiatives.i8.signals.BACKLOG_MINIMUM`: one waiting is a
-#: queue, two for one part is a queue nobody is working.
+#: How many waiting requests it takes before a backlog is worth naming. Two:
+#: one waiting is a queue, two for one part is a queue nobody is working.
 BACKLOG_MINIMUM = 2
 
 
@@ -176,6 +180,47 @@ class LineFacts:
 
     peers: Sequence[PeerLine] = ()
 
+    po_lines: Sequence[asof.PoLine] = ()
+    """Every purchase-order line of this part, for the working under the
+    "already on order" rule. Empty at the price sitting, which has no document
+    to re-read and carries the first sitting's working forward instead."""
+    moves: Sequence[asof.StockMove] = ()
+    """Every stock movement of this part, for the working under the stock
+    rule: what came back off today's balance to reach the day's figure."""
+    stock_today: Decimal | None = None
+    """The balance the rewind started from. Without it the arithmetic under
+    the stock rule cannot be shown, only asserted."""
+
+
+#: Rows shown before the rest are folded into a note. A part can carry dozens
+#: of purchase-order lines and the point of the working is to be read, not to
+#: be complete at any length.
+MAX_WORKING_ROWS = 8
+
+
+@dataclass(frozen=True)
+class EvidenceTable:
+    """The documents a finding was reached from, as a table a reader can take
+    into SAP and check row by row.
+
+    Added 9-Dec-2026, on the TL's ruling: the findings asserted figures --
+    "14 already ordered, across 2 line(s)" -- and gave nobody a way to see
+    WHICH 14, so the column could be believed or disbelieved but never
+    checked.
+
+    Formatted here rather than on the screen, as the headline and the detail
+    already are. The screen holds no rules and does no arithmetic, so there is
+    one place a figure can be wrong.
+    """
+
+    columns: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...]
+    total: str | None = None
+    """The figure the rule actually fired on, so a reader who adds the column
+    up has something to agree with."""
+    note: str | None = None
+    """What was left out, and why -- never silence."""
+
 
 @dataclass(frozen=True)
 class Finding:
@@ -183,6 +228,7 @@ class Finding:
     headline: str
     detail: str
     evidence: tuple[str, ...]
+    table: EvidenceTable | None = None
 
 
 @dataclass(frozen=True)
@@ -200,6 +246,92 @@ class Judgement:
 
 def _n(value: Decimal | None) -> str:
     return "unknown" if value is None else f"{value:,.0f}"
+
+
+def _d(value: date | None) -> str:
+    return value.isoformat() if value else "not recorded"
+
+
+def _order_working(facts: LineFacts, day: date) -> EvidenceTable | None:
+    """Which orders made up the figure, and what the rest of them were doing.
+
+    The lines that COUNTED lead, because "which 14" is the question being
+    asked. The ones that did not follow, with the reason against each: a
+    reader who can see a line of this part sitting open and cannot see why it
+    was ignored has been given an argument, not a working.
+    """
+    if not facts.po_lines:
+        return None
+    working = asof.po_contributions(list(facts.po_lines), day)
+    counted = [c for c in working if c.counted > 0]
+    if not counted:
+        # The rule fired on a figure no line accounts for. Showing an empty
+        # table under it would be worse than showing none.
+        return None
+
+    rest = [c for c in working if c.counted == 0]
+    shown = (counted + rest)[:MAX_WORKING_ROWS]
+
+    # The total is summed from the rows SHOWN ABOVE IT, never quoted from the
+    # stored figure. A reader adds the column up; if the answer underneath
+    # disagrees with their arithmetic the working has achieved the opposite of
+    # its purpose. Where the stored figure differs -- the orders moved in SAP
+    # between the day being recorded and this verdict being written -- the
+    # note says so outright rather than letting one of the two quietly win.
+    counted_total = sum((c.counted for c in counted), Decimal(0))
+    notes = []
+    if len(working) > len(shown):
+        notes.append(
+            f"{len(working) - len(shown)} further line(s) of this part are not shown; "
+            "none of them counted."
+        )
+    if facts.open_po_on_day != counted_total:
+        notes.append(
+            f"The figure recorded on the day was {_n(facts.open_po_on_day)}. These orders "
+            "have changed in SAP since, so the lines below no longer add up to it."
+        )
+    return EvidenceTable(
+        columns=("Purchase order", "Created", "Promised back", "Ordered", "Counted", "Why"),
+        rows=tuple(
+            (
+                f"{c.po_number}/{c.po_item}",
+                _d(c.created_on),
+                _d(c.promised),
+                _n(c.ordered),
+                _n(c.counted) if c.counted > 0 else "--",
+                c.note or "Open, in date, and not yet received",
+            )
+            for c in shown
+        ),
+        total=(
+            f"{_n(counted_total)} counted across {len(counted)} line(s), "
+            f"against {_n(facts.quantity)} asked for"
+        ),
+        note=" ".join(notes) or None,
+    )
+
+
+def _stock_working(facts: LineFacts, day: date) -> EvidenceTable | None:
+    """The rewind as arithmetic: today's shelf, less what has moved since.
+
+    Only where something HAS moved since. On a line captured the hour it was
+    raised the figure was read, not rebuilt, and a table of no movements would
+    dress a plain reading up as a calculation.
+    """
+    groups = asof.moves_after(list(facts.moves), day) if facts.moves else []
+    if not groups or facts.stock_today is None:
+        return None
+
+    moved = sum((g.quantity for g in groups), Decimal(0))
+    return EvidenceTable(
+        columns=("Movement type", "Postings", "Quantity"),
+        rows=tuple((g.movement_type, str(g.count), _n(g.quantity)) for g in groups),
+        total=(
+            f"{_n(facts.stock_today)} on the shelf today, less {_n(moved)} posted on or "
+            f"after {day} = {_n(facts.usable_stock_on_day)} that day"
+        ),
+        note="Movements are taken off from today backwards; SAP keeps no stock history.",
+    )
 
 
 def _new_purchase_findings(facts: LineFacts) -> list[Finding]:
@@ -237,6 +369,7 @@ def _new_purchase_findings(facts: LineFacts) -> list[Finding]:
                         f"Rebuilt from today's stock less every movement posted on or after {day}",
                         f"Reorder point MARC-MINBE at this plant -- {_n(floor)}",
                     ),
+                    table=_stock_working(facts, day),
                 )
             )
 
@@ -258,6 +391,7 @@ def _new_purchase_findings(facts: LineFacts) -> list[Finding]:
                     f"{facts.open_po_lines} line(s) created before that day, not yet "
                     "received, and not yet late",
                 ),
+                table=_order_working(facts, day),
             )
         )
 
@@ -339,7 +473,23 @@ def _repair_findings(facts: LineFacts) -> list[Finding]:
                 ),
                 evidence=tuple(
                     f"{p.key} -- raised {p.raised_on or 'date not recorded'}, not ordered"
-                    for p in waiting[:5]
+                    for p in waiting[:MAX_WORKING_ROWS]
+                ),
+                table=EvidenceTable(
+                    columns=("Requisition", "Raised", "Status"),
+                    rows=tuple(
+                        (p.key, _d(p.raised_on), "No purchase order")
+                        for p in waiting[:MAX_WORKING_ROWS]
+                    ),
+                    total=f"{len(waiting)} repair(s) of this part waiting with no order",
+                    # It listed five and said nothing about the rest, so a part
+                    # with twenty waiting read exactly like one with five.
+                    note=(
+                        f"{len(waiting) - MAX_WORKING_ROWS} further waiting repair(s) "
+                        "are not shown."
+                        if len(waiting) > MAX_WORKING_ROWS
+                        else None
+                    ),
                 ),
             )
         )

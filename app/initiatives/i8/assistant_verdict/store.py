@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import and_, func, or_, select, text
@@ -52,6 +52,16 @@ class StoredVerdict:
     line_value: Decimal | None
     new_price: Decimal | None
 
+    # The rest of the day's record. Stored since 8-Dec-2026 and served since
+    # 9-Dec: the figures a verdict rests on were being kept and never shown,
+    # so the card could say "we disagree" and not say what it had looked at.
+    raised_on: date | None
+    raised_on_basis: str
+    stock_is_floor: bool
+    stock_condition_unknown: bool
+    open_po_all: Decimal | None
+    po_dating_known: bool
+
     @property
     def key(self) -> Key:
         return (self.requisition, self.requisition_item)
@@ -75,6 +85,12 @@ def _of(row: R) -> StoredVerdict:
         open_po_lines=row.open_po_lines,
         line_value=row.line_value,
         new_price=row.new_price,
+        raised_on=row.raised_on,
+        raised_on_basis=row.raised_on_basis,
+        stock_is_floor=row.stock_is_floor,
+        stock_condition_unknown=row.stock_condition_unknown,
+        open_po_all=row.open_po_all,
+        po_dating_known=row.po_dating_known,
     )
 
 
@@ -105,6 +121,25 @@ def read(db: Session, keys: Iterable[Key]) -> dict[Key, StoredVerdict]:
         for row in db.scalars(select(R).where(_any_of(chunk))):
             out[(row.requisition, row.requisition_item)] = _of(row)
     return out
+
+
+def read_all(db: Session) -> dict[Key, StoredVerdict]:
+    """Every stored verdict, by key, in one query.
+
+    For the register's Verdict filter, which has to know what EVERY matching
+    row's column says before it cuts the page -- a filter applied to the page
+    alone would narrow 25 rows and call the other 12,000 filtered out.
+    :func:`read` asks by key, 200 keys to a query, so asking it the same
+    question would be sixty round trips to answer one dropdown.
+
+    Safe to read whole because of the cutover: only lines raised on or after
+    ``assistant_verdict_cutover`` ever get a row, so this table is a few days
+    of requisitions, not a row per register line. It grows with the days, not
+    with the register.
+    """
+    return {
+        (row.requisition, row.requisition_item): _of(row) for row in db.scalars(select(R))
+    }
 
 
 #: Requisition lines on or after the cutover that carry no verdict row yet.

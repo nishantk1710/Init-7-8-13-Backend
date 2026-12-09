@@ -82,7 +82,6 @@ from app.initiatives.i8.register import (
     timed_step,
 )
 from app.initiatives.i8.repair_references import load_repair_references
-from app.initiatives.i8.signals import Signal, signals_for
 from app.initiatives.i8.requisitions import (
     RepairRequest,
     fetch_repair_order_lines,
@@ -453,55 +452,6 @@ class Snapshot:
             if plant is None or entry.plant == plant
         ]
         return tuple(entries)
-
-    def signals_for_material(
-        self, material_id: str, *, plant: str | None = None
-    ) -> tuple[Signal, ...]:
-        """What the register noticed about this part at this plant.
-
-        Read off the indexed history, so this costs a dict lookup and a pass
-        over one material's entries. ``reference_date`` is the snapshot's own,
-        never today's: a signal that says "287 days late" must mean 287 days
-        late as at the data, or it drifts every time the page is opened.
-        """
-        return signals_for(
-            self.history_for_material(material_id, plant=plant),
-            today=self.reference_date,
-            new_price=self._price_index.get((material_id, plant)),
-        )
-
-    @property
-    def _price_index(self) -> dict[tuple[str, str | None], Decimal]:
-        cached = self.__dict__.get("_prices")
-        if cached is None:
-            cached = {(p.material_id, p.plant): p.price for p in self.new_item_prices}
-            object.__setattr__(self, "_prices", cached)
-        return cached
-
-    @property
-    def flagged_materials(self) -> frozenset[tuple[str, str | None]]:
-        """(material, plant) pairs the signals have something to say about.
-
-        Precomputed so the register's list can mark a row without running the
-        rules per row, and so a "needs a look" view can count before filtering.
-        One pass over the history index, which is itself built once.
-
-        Materials, not lines: both rules are questions about a part at a plant
-        -- how many of its requests are waiting, and whether a repair of it is
-        late -- so every row of that part carries the same answer.
-        """
-        cached = self.__dict__.get("_flagged")
-        if cached is not None:
-            return cached
-
-        pairs: set[tuple[str, str | None]] = set()
-        for material_id, entries in self._history_index.items():
-            for plant in {entry.plant for entry in entries}:
-                if self.signals_for_material(material_id, plant=plant):
-                    pairs.add((material_id, plant))
-        flagged = frozenset(pairs)
-        object.__setattr__(self, "_flagged", flagged)
-        return flagged
 
     @property
     def _history_index(self) -> dict[str, tuple[MaterialHistoryEntry, ...]]:
