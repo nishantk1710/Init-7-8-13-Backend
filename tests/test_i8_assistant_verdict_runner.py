@@ -218,6 +218,24 @@ class TestJudgingOnceThePriceArrives:
         assert STOCK_COVERED in codes, "the capture sitting's finding was lost"
         assert DEARER_THAN_NEW in codes, "the price sitting's finding is missing"
 
+    def test_a_requeued_new_purchase_is_not_held_for_a_price(self, db, monkeypatch) -> None:
+        """No new-purchase rule reads a price, so none of them waits for one.
+
+        The gate used to apply to every row in the queue, and a rule bump puts
+        new purchases in it -- 60 of them sat at "Awaiting price" on the
+        production copy for a figure that would never have been read, until
+        the 60-day wait timed them out (9-Dec-2026).
+        """
+        row = stored(db, raised_on=date(2026, 12, 1), line_type=NEW_PURCHASE)
+        row.status = "AWAITING_PRICE"
+        row.outcome = None
+        db.flush()
+        monkeypatch.setattr(runner, "load_inputs", lambda *a, **k: _no_inputs())
+
+        runner.judge_waiting(db, cfg(), today=date(2026, 12, 10))
+
+        assert row.status == "JUDGED", "a new purchase was held back for a price"
+
     def test_a_rejudged_row_keeps_its_working(self, db, monkeypatch) -> None:
         """Both write paths store the same shape.
 

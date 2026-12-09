@@ -317,7 +317,13 @@ def judge_waiting(
             row.raised_on is not None
             and (today - row.raised_on).days >= cfg.assistant_verdict_price_wait_days
         )
-        if not has_price and not waited_out:
+        # Only a REPAIR waits. The gate used to apply to every row in the
+        # queue, and a requeue puts new purchases in it too -- so after a rule
+        # bump 60 new purchases sat at "Awaiting price" for a figure none of
+        # their rules reads, until the 60-day wait timed them out
+        # (9-Dec-2026). _needs_a_price says the same thing about the facts;
+        # here it has to be read off the row, which is all this path holds.
+        if row.line_type == REPAIR and not has_price and not waited_out:
             continue
 
         if has_price:
