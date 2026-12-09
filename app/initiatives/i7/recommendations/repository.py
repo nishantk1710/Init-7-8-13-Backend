@@ -88,6 +88,7 @@ _OAR_SQL = """
 
 _UNCOVERED_OAR_SQL = """
     SELECT f.sap_material_number, f.sap_plant_code, f.history_status, f.criticality,
+           f.non_zero_periods, f.consumption_count_12m, f.demand_class, f.oar_scope,
            f.feature_run_id, f.unit_price
       FROM i7_material_feature f
      WHERE f.oar_scope = 'IN_SCOPE'

@@ -213,6 +213,67 @@ def _not_smooth():
     )
 
 
+PRE_WORKFLOW_STATUSES = ("NOT_EVALUABLE", "READY_FOR_REVIEW")
+"""Statuses of a recommendation nobody has acted on. A row in any other status is in (or through) the approval chain."""
+
+HISTORY_VISIBLE_STATUSES = ("SUFFICIENT", "NO_HISTORY")
+"""``history_status`` values whose OAR rows the application lists. COLD_START is not one of them."""
+
+
+def history_visible():
+    """The application's visibility rule for OAR rows by Phase 3 history -- separate from whether a recommendation was
+    made and from the conversion verdict.
+
+    * SUFFICIENT -- listed.
+    * NO_HISTORY -- listed (as NOT_EVALUABLE with its reason), whatever its conversion verdict.
+    * COLD_START, any other value, or no history status at all -- not listed, whatever its conversion verdict. A missing
+      status fails closed.
+
+    It hides a row only while nobody has acted on it (``PRE_WORKFLOW_STATUSES``). A row already submitted, approved or
+    adopted keeps showing, so an approver still sees what they are deciding and the adoption and history screens still
+    find it; nothing already in the workflow is rewritten. Not OAR rows are never hidden by it.
+
+    Deliberately not tied to ``PolicyDocument.oar_require_sufficient_history``: who the application shows is a business
+    rule of its own, and switching the recommendation gate off does not put COLD_START back in the list.
+    """
+    hidden = and_(
+        # Two terms, not an ``IS TRUE`` test on is_oar: SQL Server has no ``IS 1``. A NULL is_oar makes this term false, so
+        # ``not_`` below keeps the row.
+        Recommendation.is_oar.is_not(None),
+        Recommendation.is_oar,
+        Recommendation.status.in_(PRE_WORKFLOW_STATUSES),
+        or_(
+            Recommendation.history_status.is_(None),
+            Recommendation.history_status.not_in(HISTORY_VISIBLE_STATUSES),
+        ),
+    )
+    return not_(hidden)
+
+
+def _listed_in_app():
+    """Every row the application lists: not a SMOOTH recommendation (``_not_smooth``) and not hidden by history
+    (``history_visible``). The one predicate the list, its export and summary, the Overview and the quarterly report
+    figures and lists all apply, so they cannot disagree about which materials exist."""
+    return and_(_not_smooth(), history_visible(), _not_cold_start())
+
+
+def _not_cold_start():
+    """Cold-start materials are never listed or counted, in any workflow status. The UI labels a row "Cold start" when
+    its ``demand_class`` is UNCLASSIFIED (too little history to classify); a ``history_status`` of COLD_START is the
+    same thing seen from the history gate. Either one hides the row, so the list, its export and summary, the Overview,
+    working capital and the quarterly figures all leave these materials out."""
+    return and_(
+        or_(
+            Recommendation.demand_class.is_(None),
+            Recommendation.demand_class != "UNCLASSIFIED",
+        ),
+        or_(
+            Recommendation.history_status.is_(None),
+            Recommendation.history_status != "COLD_START",
+        ),
+    )
+
+
 def _apply_filters(
     statement: Select,
     *,
@@ -771,7 +832,7 @@ def list_recommendations(
             has_recommended=has_recommended,
             adopted_in_sap=adopted_in_sap,
             value_change=value_change,
-        ).where(_not_smooth())
+        ).where(_listed_in_app())
     )
     base = (
         _latest_in_window(filtered, generated_from, generated_to)
@@ -882,7 +943,7 @@ def export_recommendations(
             has_recommended=has_recommended,
             adopted_in_sap=adopted_in_sap,
             value_change=value_change,
-        ).where(_not_smooth())
+        ).where(_listed_in_app())
     )
     ids = session.execute(base.order_by(Recommendation.generated_at.desc(), Recommendation.id.desc())).scalars().all()
     # The Stock item view gets the Stock item layout; the OAR view (and an unfiltered export, which can hold both
@@ -1085,7 +1146,7 @@ def get_recommendation_summary(
             generated_from=None,
             generated_to=None,
             keep_oar_eligible=keep_oar_eligible,
-        ).where(_not_smooth())
+        ).where(_listed_in_app())
 
     base = _scope(select(Recommendation))
 

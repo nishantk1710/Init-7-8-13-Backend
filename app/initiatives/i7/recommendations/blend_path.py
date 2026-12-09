@@ -96,7 +96,8 @@ def _issue_sizes(session: Session, keys: list[Key], months: list[date]) -> dict[
 def evaluate_rows(
     session: Session, rows: Iterable[Any], policy: PolicyDocument
 ) -> dict[Key, blend_module.BlendResult]:
-    """One result per OAR material-plant among ``rows`` that qualifies for Min-Max with a successful similarity estimate.
+    """One result per OAR material-plant among ``rows`` that qualifies for Min-Max with a successful similarity estimate
+    and passes the history gate (``PolicyDocument.oar_require_sufficient_history``: SUFFICIENT history only).
 
     Anything else gets no entry. A material the blend cannot size (no consumption in the window, no lead time)
     gets an entry whose status says so; the builder then keeps the similarity numbers.
@@ -104,6 +105,9 @@ def evaluate_rows(
     settings = policy.oar_blend
     wanted: list[Any] = []
     for row in rows:
+        # A material the history gate stops (COLD_START, NO_HISTORY, unknown) has no recommendation to blend into.
+        if builder.history_gate_reason(getattr(row, "history_status", None), policy) is not None:
+            continue
         decision = builder.conversion_for(row, policy)
         if decision is None or decision.eligibility is not ConversionEligibility.ELIGIBLE:
             continue

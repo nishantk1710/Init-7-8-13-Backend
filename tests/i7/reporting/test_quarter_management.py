@@ -435,6 +435,7 @@ def test_working_capital_is_also_shown_apart_for_stock_items_and_oar_and_they_ad
     not_adopted = rec("E", at(2026, 10), price=Decimal("4"), cur_rop=9, rec_rop=1)  # stock item SAP has not adopted: left out
     for row, verdict in ((eligible, "ELIGIBLE"), (unrequested, "NOT_ELIGIBLE")):
         row.is_oar, row.conversion_eligibility, row.manually_converted = True, verdict, False
+        row.history_status = "SUFFICIENT"  # an OAR row with no status is not listed (history gate)
     db.add_all([
         stock, eligible, unrequested, not_adopted, *[adoption(m, "ADOPTED") for m in ("A", "B", "C")],
         *[StagedMaterialPlant(sap_material_number=m, sap_plant_code="1300", unit_price=Decimal(p), currency="ZAR",
@@ -745,6 +746,7 @@ def oar(material, when, *, verdict="ELIGIBLE", manual=False, run=1, plant="1300"
     """An OAR recommendation. ``valued=False`` is one with no recommended value at all, as an eligible material the system could not size."""
     row = rec(material, when, run=run, plant=plant, rec_rop=5 if valued else None, status=status)
     row.is_oar, row.conversion_eligibility, row.manually_converted = is_oar, verdict, manual
+    row.history_status = "SUFFICIENT"  # an OAR row with no status is not listed (history gate)
     return row
 
 

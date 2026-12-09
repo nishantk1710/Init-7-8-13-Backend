@@ -25,6 +25,8 @@ from app.initiatives.i7.oar import demand_check
 from app.initiatives.i7.recommendations import explanation
 from app.initiatives.i7.recommendations.conversion import evaluate as evaluate_conversion
 from app.initiatives.i7.recommendations.types import (
+    HISTORY_STATUS_UNKNOWN,
+    INSUFFICIENT_HISTORY,
     RECOMMENDATION_FORMULA_VERSION,
     ConversionDecision,
     ConversionEligibility,
@@ -112,6 +114,117 @@ class BuiltRecommendation:
     (e.g. ``NOT_EVALUABLE_SERVICE_LEVEL_UNSET``, ``SUCCESS``). Preserved even
     when the recommendation itself is NOT_EVALUABLE, so the similarity work is
     never discarded merely because it could not be weighted into a number."""
+
+
+SUFFICIENT_HISTORY = "SUFFICIENT"
+NO_HISTORY = "NO_HISTORY"
+
+_HISTORY_BLOCK_TEXT = {
+    NO_HISTORY: "This material has no consumption history. OAR stock recommendations cannot be generated.",
+    INSUFFICIENT_HISTORY: "This material does not have sufficient consumption history. OAR stock recommendations are not generated.",
+    HISTORY_STATUS_UNKNOWN: "The consumption history of this material is not known. OAR stock recommendations are not generated.",
+}
+
+
+def history_gate_reason(
+    history_status: str | None, policy: PolicyDocument, conversion: ConversionDecision | None = None
+) -> str | None:
+    """Why an OAR material-plant may not be given a recommended SS / ROP / Max on account of its history, else ``None``.
+
+    SUFFICIENT passes. COLD_START is ``INSUFFICIENT_HISTORY``; a missing status is ``HISTORY_STATUS_UNKNOWN`` -- the
+    gate fails closed, it never assumes SUFFICIENT. A status this code does not know is treated as insufficient for the
+    same reason.
+
+    NO_HISTORY passes only when ``conversion`` says ELIGIBLE. Such a material has no usage, so it can only be eligible
+    through its criticality (CRITICAL / IMPACT / INSURANCE): the business wants those sized from similar materials. Without
+    a verdict (``conversion`` is ``None``), or with any other verdict, it is ``INSUFFICIENT_HISTORY``. The blend never
+    takes the exception -- it needs the material's own consumption, which it does not have -- so ``blend_path`` calls this
+    without a verdict.
+
+    ``None`` always when ``oar_require_sufficient_history`` is off.
+    """
+    if not policy.oar_require_sufficient_history:
+        return None
+    status = (history_status or "").strip().upper()
+    if not status:
+        return HISTORY_STATUS_UNKNOWN
+    if status == SUFFICIENT_HISTORY:
+        return None
+    if (
+        status == NO_HISTORY
+        and conversion is not None
+        and conversion.eligibility is ConversionEligibility.ELIGIBLE
+    ):
+        return None
+    return INSUFFICIENT_HISTORY
+
+
+def _conversion_if_known(row: Any, policy: PolicyDocument) -> ConversionDecision | None:
+    """The conversion verdict where the row carries what the rule reads, else ``None`` (never a guess)."""
+    if not hasattr(row, "oar_scope") or not hasattr(row, "consumption_count_12m"):
+        return None
+    return conversion_for(row, policy)
+
+
+def history_blocked_recommendation(row: Any, policy: PolicyDocument, reason: str) -> BuiltRecommendation:
+    """An OAR material-plant the history gate stops: NOT_EVALUABLE, no recommended SS / ROP / Max, no similarity numbers.
+
+    Three separate facts are kept apart. The recommendation is not made (this). The conversion verdict is whatever the
+    unchanged rule says -- a COLD_START material with more than four issues is still ELIGIBLE, a NO_HISTORY CRITICAL one
+    still ELIGIBLE through criticality -- so it is carried through, not hidden. Whether the app lists the row is the
+    list's own decision (``api.i7.recommendations.history_visible``).
+
+    The similarity run is deliberately not referenced (``oar_run_id`` is ``None``, no neighbour count, no confidence):
+    donors' values would otherwise be one click away on the card, presented as something to act on.
+    """
+    status = (getattr(row, "history_status", None) or "").strip().upper()
+    text = _HISTORY_BLOCK_TEXT.get(NO_HISTORY if status == NO_HISTORY else reason, _HISTORY_BLOCK_TEXT[INSUFFICIENT_HISTORY])
+    return BuiltRecommendation(
+        sap_material_number=row.sap_material_number,
+        sap_plant_code=row.sap_plant_code,
+        status=LifecycleStatus.NOT_EVALUABLE,
+        is_oar=True,
+        demand_class=getattr(row, "demand_class", None),
+        history_status=getattr(row, "history_status", None),
+        criticality=row.criticality,
+        current_safety_stock=None,
+        current_rop=None,
+        current_max_stock=None,
+        recommended_safety_stock=None,
+        recommended_rop=None,
+        recommended_max_stock=None,
+        baseline_model=None,
+        forecast_rate=None,
+        lead_time_method=None,
+        safety_stock_method=None,
+        max_stock_strategy=None,
+        confidence=None,
+        oar_neighbour_count=None,
+        oar_best_similarity=None,
+        circuit=None,
+        unit_price=row.unit_price,
+        lead_time_days=None,
+        lead_time_variance_days=None,
+        service_level=None,
+        z_factor=None,
+        conversion=_conversion_if_known(row, policy),
+        blocking_reason=reason,
+        factors=(RecommendationFactor(label="Not enough usage history", detail=text),),
+        calculation_trace=(
+            ("blocked_status", "NOT_EVALUABLE"),
+            ("reason", reason),
+            ("history_status", str(getattr(row, "history_status", None))),
+        ),
+        impact=ExpectedImpact(status=ImpactStatus.NOT_EVALUABLE_MISSING_RECOMMENDED),
+        feature_run_id=row.feature_run_id,
+        forecast_run_id=None,
+        inventory_run_id=None,
+        oar_run_id=None,
+        policy_id=policy.policy_id,
+        policy_version=policy.policy_version,
+        oar_similarity_status="NOT_AVAILABLE",
+        oar_estimate_status=None,
+    )
 
 
 _NORMAL_TRACE_FIELDS = (
@@ -472,6 +585,12 @@ def build_oar_recommendation(
     ``row`` is the joined Phase 3/6 record from
     :func:`app.initiatives.i7.recommendations.repository.load_oar_inputs`.
     """
+    # The history gate comes first: nothing similarity-derived is read, let alone exposed, for a material whose own
+    # history does not qualify it (see history_gate_reason). The blend is never reached for it either.
+    blocked = history_gate_reason(getattr(row, "history_status", None), policy, _conversion_if_known(row, policy))
+    if blocked is not None:
+        return history_blocked_recommendation(row, policy, blocked)
+
     has_neighbours = row.neighbour_count and row.neighbour_count > 0
     estimate_ok = row.estimate_status == "SUCCESS"
 
@@ -655,7 +774,14 @@ def build_oar_recommendation(
 def deferred_recommendation(row: Any, policy: PolicyDocument) -> BuiltRecommendation:
     """A cold-start material with no Phase 6 result at all yet (e.g. Phase 6
     has not been run since the latest feature build). NOT_EVALUABLE, not OAR
-    success or failure -- there is simply no evidence yet."""
+    success or failure -- there is simply no evidence yet.
+
+    The history gate applies here too: a COLD_START / NO_HISTORY / unknown-history material is reported as what it
+    is (``INSUFFICIENT_HISTORY`` ...), not as "no OAR run yet", which would suggest running the similarity engine
+    would give it numbers."""
+    blocked = history_gate_reason(getattr(row, "history_status", None), policy, _conversion_if_known(row, policy))
+    if blocked is not None:
+        return history_blocked_recommendation(row, policy, blocked)
     return BuiltRecommendation(
         sap_material_number=row.sap_material_number,
         sap_plant_code=row.sap_plant_code,

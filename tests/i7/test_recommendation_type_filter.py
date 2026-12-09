@@ -47,6 +47,7 @@ def rec(material, *, is_oar=False, run=1, plant="1300"):
         formula_version="f",
         status="READY_FOR_REVIEW",
         impact_status="X",
+        history_status="SUFFICIENT",  # an OAR row with no history status is not listed
         is_oar=is_oar,
         recommended_rop=10,
         generated_at=datetime(2026, 10, 14, tzinfo=timezone.utc),

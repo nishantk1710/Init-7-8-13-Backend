@@ -121,6 +121,7 @@ def test_no_window_function_is_used_to_find_the_newest_row(db, demand_type):
 def test_counting_and_paging_never_touch_the_wide_text_columns(db, demand_type):
     row = rec("M1")
     row.is_oar = demand_type == "oar"
+    row.history_status = "SUFFICIENT"  # an OAR row with no history status is not listed
     db.add(row)
     if demand_type == "declining":
         db.add(DecliningDemandEvaluation(

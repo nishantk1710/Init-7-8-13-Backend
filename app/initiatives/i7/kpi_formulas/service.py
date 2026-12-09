@@ -199,12 +199,12 @@ def history(session: Session, limit: int = 20) -> list[KpiFormulaVersion]:
 def current_base() -> Select:
     """The Overview's population with no filters: the newest recommendation of each material-plant, smooth
     demand left out."""
-    from app.api.i7.recommendations import _not_smooth
+    from app.api.i7.recommendations import _listed_in_app
 
     newest = select(func.max(Recommendation.id).label("id")).group_by(
         Recommendation.sap_material_number, Recommendation.sap_plant_code
     ).subquery()
-    return select(Recommendation).join(newest, newest.c.id == Recommendation.id).where(_not_smooth())
+    return select(Recommendation).join(newest, newest.c.id == Recommendation.id).where(_listed_in_app())
 
 
 @dataclass(frozen=True)

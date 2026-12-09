@@ -20,7 +20,9 @@ def oar_row(**overrides) -> SimpleNamespace:
     defaults = dict(
         sap_material_number="4000000001",
         sap_plant_code="1300",
-        history_status="NO_HISTORY",
+        # SUFFICIENT: these tests are about the estimate and the service level, which the history gate
+        # (tests/i7/test_oar_history_gate.py) would otherwise stop before they mattered.
+        history_status="SUFFICIENT",
         criticality=None,
         non_zero_periods=None,
         consumption_count_12m=None,

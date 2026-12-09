@@ -195,6 +195,15 @@ def submit_for_approval(
             "cannot request a Min-Max conversion without recommended reorder point and "
             "maximum stock for the approver to review"
         )
+    if recommendation.is_oar and not _has_recommended_values(recommendation):
+        # An ELIGIBLE verdict is a different fact from a recommendation: a material the history gate stopped (or any
+        # OAR one whose estimate was blocked) is ELIGIBLE by usage or criticality yet has nothing for an approver to
+        # decide on, and nothing for SAP adoption to match. READY_FOR_REVIEW already makes that unreachable; this
+        # keeps it so for a row written some other way.
+        raise WorkflowError(
+            "cannot submit an OAR recommendation without a recommended reorder point and maximum stock "
+            "for the approver to review"
+        )
 
     now = workflow.event_timestamp()
     session.add(
