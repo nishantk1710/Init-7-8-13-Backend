@@ -248,7 +248,24 @@ def _listed_in_app():
     """Every row the application lists: not a SMOOTH recommendation (``_not_smooth``) and not hidden by history
     (``history_visible``). The one predicate the list, its export and summary, the Overview and the quarterly report
     figures and lists all apply, so they cannot disagree about which materials exist."""
-    return and_(_not_smooth(), history_visible())
+    return and_(_not_smooth(), history_visible(), _not_cold_start())
+
+
+def _not_cold_start():
+    """Cold-start materials are never listed or counted, in any workflow status. The UI labels a row "Cold start" when
+    its ``demand_class`` is UNCLASSIFIED (too little history to classify); a ``history_status`` of COLD_START is the
+    same thing seen from the history gate. Either one hides the row, so the list, its export and summary, the Overview,
+    working capital and the quarterly figures all leave these materials out."""
+    return and_(
+        or_(
+            Recommendation.demand_class.is_(None),
+            Recommendation.demand_class != "UNCLASSIFIED",
+        ),
+        or_(
+            Recommendation.history_status.is_(None),
+            Recommendation.history_status != "COLD_START",
+        ),
+    )
 
 
 def _apply_filters(
