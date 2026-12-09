@@ -463,3 +463,22 @@ def test_an_eligible_oar_row_without_values_is_not_actionable(db):
     db.add(rec("NOHIST", "NO_HISTORY", "ELIGIBLE"))
     db.commit()
     assert listed(db, actionable=True)[0] == set()
+
+
+def test_no_history_is_listed_even_though_its_demand_class_is_unclassified(db):
+    """Phase 3 gives UNCLASSIFIED to every material without enough history. That must not hide a NO_HISTORY row."""
+    for material, history in (("NOHIST", "NO_HISTORY"), ("COLD", "COLD_START"), ("SUFF", "SUFFICIENT")):
+        row = rec(material, history, "ELIGIBLE", status="READY_FOR_REVIEW", rop=Decimal(5))
+        row.demand_class = "UNCLASSIFIED"
+        db.add(row)
+    db.commit()
+    assert listed(db)[0] == {"NOHIST", "SUFF"}
+
+
+def test_a_cold_start_row_is_hidden_whatever_its_demand_class(db):
+    for material, demand_class in (("C1", None), ("C2", "UNCLASSIFIED"), ("C3", "LUMPY")):
+        row = rec(material, "COLD_START", "ELIGIBLE", status="READY_FOR_REVIEW", rop=Decimal(5))
+        row.demand_class = demand_class
+        db.add(row)
+    db.commit()
+    assert listed(db)[0] == set()
