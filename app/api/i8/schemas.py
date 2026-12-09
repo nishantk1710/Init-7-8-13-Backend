@@ -470,7 +470,12 @@ class RepairChain(I8Model):
       could ever name it;
     * ``Non-AI`` -- raised without the assistant, and either before the cutover
       or still waiting for a price, so there is no verdict to show;
-    * ``We disagree`` / ``No concern`` / ``Not enough to tell`` -- judged.
+    * ``We disagree`` / ``No concern`` -- judged, with a view;
+    * **empty** -- judged, but SAP did not hold enough to reach one. Served
+      blank since 9-Dec-2026 rather than "Not enough to tell". Deliberately
+      NOT "No concern": that would claim a check that could not be made on
+      502 of 2,088 new purchases. The line's own page still says what
+      happened.
 
     Null while ``I8_ASSISTANT_VERDICT_ENABLED`` is off, which is how every
     caller that predates this column keeps the register it had."""

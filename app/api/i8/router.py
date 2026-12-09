@@ -373,10 +373,24 @@ VERDICT_AWAITING_PRICE = "Awaiting price"
 
 #: The judged outcomes, in the words the TL chose (8-Dec-2026). "We disagree"
 #: was his wording and was taken over a softer one on his ruling.
+#: Judged, but there was not enough in SAP to reach a view. Served BLANK since
+#: 9-Dec-2026 (TL's call) rather than as "Not enough to tell".
+#:
+#: It is 502 of 2,088 new purchases on the production copy -- 492 where the
+#: movement history does not reach back to the line's day, 10 where no
+#: purchase order of the part could be dated. It never lands on a repair, so
+#: nothing with a saving on it is affected.
+#:
+#: Blank and NOT "No concern", which was the other way of hiding it: that
+#: would have the screen say "we checked, nothing is wrong" on 502 lines where
+#: the shelf could not be seen at all. Blank claims nothing. The hover still
+#: says what happened, so a reader who asks gets a straight answer.
+VERDICT_NOTHING_TO_SAY = ""
+
 VERDICT_WORDS = {
     "QUESTIONED": "We disagree",
     "NO_CONCERN": "No concern",
-    "CANNOT_TELL": "Not enough to tell",
+    "CANNOT_TELL": VERDICT_NOTHING_TO_SAY,
     "VIA_ASSISTANT": VERDICT_NOT_APPLICABLE,  # unreachable: a session shows its ID
 }
 
@@ -390,7 +404,6 @@ VERDICT_WORDS = {
 VERDICT_FILTER_WORDS = (
     VERDICT_WORDS["QUESTIONED"],
     VERDICT_WORDS["NO_CONCERN"],
-    VERDICT_WORDS["CANNOT_TELL"],
     VERDICT_AWAITING_PRICE,
     VERDICT_NOT_APPLICABLE,
 )
@@ -844,7 +857,7 @@ def get_register(
         None,
         description=(
             "The word the Session / Verdict column shows: We disagree, No "
-            "concern, Not enough to tell, Awaiting price or NA. Matched "
+            "concern, Awaiting price or NA. Matched "
             "case-insensitively. A line the assistant raised shows its "
             "session ID rather than a word and matches none of these -- "
             "assistantUse=AI is the filter for those."
