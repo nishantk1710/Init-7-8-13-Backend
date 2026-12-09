@@ -901,13 +901,20 @@ class Settings(BaseSettings):
     i13_rebuild_min_gap_minutes: int = 0
     # "sql" store only: the UTC hours an automatic FULL build may start in,
     # "HH:MM-HH:MM" (may wrap past midnight, e.g. "18:30-23:30" = 00:00-05:00
-    # IST). Outside it a data change waits, and the served version is re-aged
-    # to today instead if the day has turned -- so a full build, which loads
+    # IST). Outside it a data change waits (and, with I13_REAGE_ENABLED, the
+    # served version is re-aged to today if the day has turned) -- so a full build, which loads
     # Azure SQL for over an hour, never starts while people are using the
     # site. Empty = any time (as before). A manual POST
     # /api/i13/snapshot/refresh ignores it; a new day's re-age is never held
     # back by it (it reads no SAP tables and takes minutes).
     i13_auto_build_window_utc: str = ""
+    # "sql" store only: re-age the served version to the new date at the change
+    # of day, without re-reading SAP. Off by default (9 Dec 2026): the screens
+    # then always show one SAP load measured as of its own build date, and only
+    # a full build -- after a data change, in the window, past the gap -- moves
+    # them on. A manual re-age (POST /api/i13/snapshot/refresh?mode=reage, or
+    # `python -m app.initiatives.i13.snapshot_store reage`) still works.
+    i13_reage_enabled: bool = False
     # "sql" store only: how many calendar months of monthly usage are kept per
     # material-plant (the usage-pattern screens). Aging and 12-month
     # consumption read the full movement history regardless.
