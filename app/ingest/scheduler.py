@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import threading
 from datetime import datetime, timedelta, timezone
 
 from app.core.config import get_settings
@@ -85,18 +86,33 @@ LOCK_TIMEOUT_MS = 0
 # only a second full refresh must be kept out.
 FULL_REFRESH_LOCK_NAME = "spares_ai_full_refresh"
 
+# How often a held lock's connection is touched. The lock lives on its own
+# connection, which otherwise sits idle for the whole run; on Azure SQL an idle
+# connection is closed after about 30 minutes, and the lock goes with it while
+# the run carries on (I13 builds, 8-9 Dec 2026: other workers then saw no build
+# and started their own). Well inside that window.
+LOCK_KEEPALIVE_SECONDS = 300
+
 
 class _Lock:
     """SQL Server application lock, held for the life of one run.
 
     ``timeout_ms`` is how long to wait for it: zero (the default) gives up at
     once, which is right for a tick another worker is already running.
+
+    While held, a daemon thread runs ``SELECT 1`` on the lock's connection
+    every ``LOCK_KEEPALIVE_SECONDS``, so the server never closes it as idle
+    (see that constant). The connection is only ever used under
+    ``_connection_lock``: a DBAPI connection is not safe across threads.
     """
 
     def __init__(self, name: str = LOCK_NAME, timeout_ms: int = LOCK_TIMEOUT_MS) -> None:
         self._connection = None
         self._name = name
         self._timeout_ms = timeout_ms
+        self._connection_lock = threading.Lock()
+        self._stop: threading.Event | None = None
+        self._keepalive: threading.Thread | None = None
 
     def acquire(self) -> bool:
         connection = get_engine().raw_connection()
@@ -112,14 +128,49 @@ class _Lock:
         granted = (cursor.fetchone() or [-1])[0] >= 0
         if granted:
             self._connection = connection
+            self._start_keepalive()
             return True
         with contextlib.suppress(Exception):
             connection.close()
         return False
 
+    def _start_keepalive(self) -> None:
+        stop = threading.Event()
+        self._stop = stop
+        self._keepalive = threading.Thread(
+            target=self._keep_alive, args=(stop,), name=f"applock-keepalive-{self._name}", daemon=True
+        )
+        self._keepalive.start()
+
+    def _keep_alive(self, stop: threading.Event) -> None:
+        while not stop.wait(LOCK_KEEPALIVE_SECONDS):
+            with self._connection_lock:
+                if stop.is_set() or self._connection is None:
+                    return
+                try:
+                    cursor = self._connection.cursor()
+                    cursor.execute("SELECT 1")
+                    cursor.fetchall()
+                except Exception:  # the run goes on; say the lock is gone
+                    logger.exception(
+                        "Lock %s: its connection failed, so the server has released the lock while "
+                        "this run continues; another worker may start the same run",
+                        self._name,
+                    )
+                    return
+
     def release(self) -> None:
+        if self._stop is not None:
+            self._stop.set()
+        if self._keepalive is not None and self._keepalive is not threading.current_thread():
+            self._keepalive.join(timeout=30)
+        self._stop = self._keepalive = None
         if self._connection is None:
             return
+        with self._connection_lock:
+            self._release_connection()
+
+    def _release_connection(self) -> None:
         with contextlib.suppress(Exception):
             cursor = self._connection.cursor()
             cursor.execute(
