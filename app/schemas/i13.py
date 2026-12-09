@@ -128,6 +128,9 @@ class ReservationLedgerEntryResponse(BaseModel):
     plant: str
     #: MARC-DISMM (MRP type) for the material and plant -- see app.shared.material_facts.
     mrp_type: str | None = None
+    #: MARA-MEINS, the material's base unit: what every quantity on the row is
+    #: counted in -- filled by ``with_material_names`` (app.shared.material_facts).
+    unit: str | None = None
     reservation_quantity: Decimal
     requirement_date: date | None
 
@@ -227,6 +230,9 @@ class UtilisationLedgerEntryResponse(BaseModel):
     plant: str
     #: MARC-DISMM (MRP type) for the material and plant -- see app.shared.material_facts.
     mrp_type: str | None = None
+    #: MARA-MEINS, the material's base unit: what every quantity on the row is
+    #: counted in -- filled by ``with_material_names`` (app.shared.material_facts).
+    unit: str | None = None
 
     reservation_number: str | None
     reservation_item: str | None
@@ -591,6 +597,9 @@ class GrniEntryResponse(BaseModel):
     plant: str
     #: MARC-DISMM (MRP type) for the material and plant -- see app.shared.material_facts.
     mrp_type: str | None = None
+    #: MARA-MEINS, the material's base unit: what every quantity on the row is
+    #: counted in -- filled by ``with_material_names`` (app.shared.material_facts).
+    unit: str | None = None
     material_scope: str
     pr_number: str | None
     pr_item: str | None = None
@@ -813,6 +822,9 @@ class PlanVsIssuedRowResponse(BaseModel):
     plant: str
     #: MARC-DISMM (MRP type) for the material and plant -- see app.shared.material_facts.
     mrp_type: str | None = None
+    #: MARA-MEINS, the material's base unit: what every quantity on the row is
+    #: counted in -- filled by ``with_material_names`` (app.shared.material_facts).
+    unit: str | None = None
     reservations: list[str]
     session_id: str | None
     plan_id: str | None
