@@ -1,170 +1,71 @@
-"""I07 Quarterly Deep-Dive Report -- raw/detail Excel export.
+"""I07 Quarterly Report -- Excel export (``GET /reports/quarterly/{quarter}/export``).
 
-This is NOT the management report. The JSON returned by
-``GET /v1/i7/reports/quarterly/{quarter}`` (``QuarterlyReport``, see
-``app/schemas/i7/reports.py``) is the management report the frontend renders;
-this module produces a secondary, raw-detail workbook for a reader who wants
-the underlying ``i7_recommendation`` rows behind Section 12's baseline
-comparison in spreadsheet form -- one sheet per section's row-level detail,
-not a re-presentation of the JSON's aggregates.
+The workbook a reader downloads from the quarterly report page. Seven sheets:
 
-Fresh ``openpyxl`` usage, written for this endpoint. ``scripts/export_verification_sheet.py``
-was read only as a style reference for this codebase's existing openpyxl
-conventions (header row styling, freeze panes) -- nothing is imported from it
-and its structure is not reused; this module has its own, report-specific
-sheet layout.
+* ``Metadata`` -- the report's quarter and period, then every count the report page shows: the KPI cards, each chart's
+  figures, the OAR to Stock item / Stock item to OAR eligibility counts, and the SAP adoption counts for each of the
+  three recommendation types.
+* ``Rec - Stock item``, ``Rec - OAR to Stock item``, ``Rec - Stock item to OAR`` -- every recommendation of the quarter
+  with SAP's current and the recommended values, in exactly the columns of the Recommendations page's own Excel export
+  for that type (``recommendations_export``).
+* ``Adoption - Stock item``, ``Adoption - OAR to Stock item``, ``Adoption - Stock item to OAR`` -- every material of the
+  quarter the Adoption Tracking page tracks, as that page shows it: what was recommended, what SAP holds now (adopted),
+  and the Value change of each.
+
+**Which materials.** The quarter's own: the newest recommendation of each material-plant generated in the period, plus
+those carried forward into it (``kpi_definitions.newest_in_period_ids``) -- the population the report's figures count.
+Stock item to OAR comes from the Min-Max -> OAR run in force at the quarter's end (``snapshot.run_in_force_at``) and
+the conversion requests raised from it.
+
+**Final reports.** Once a report is final its population is saved with it (``frozen_materials``); the Stock item and
+OAR to Stock item sheets then list exactly those saved rows and take Adopted by Quarter End from the saved flag, so
+nothing after the quarter's end can add, drop or re-mark a row. Stock item to OAR already comes from the run in force
+at the quarter's end.
+
+**When.** The figures on the Metadata sheet's report sections are the saved report's (what the page shows). The
+material sheets are read when the file is downloaded: the adoption status is today's, and the ``Adopted by Quarter
+End`` column says whether SAP had adopted it by the quarter's last day (the rule the report's adopted list uses).
+
+**Value change** is the change in stock value, as in the Recommendations page's export: a minus is capital released,
+a plus is capital tied up. A value that cannot be worked out reads ``null``, never 0.
 """
 
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from io import BytesIO
 
 from openpyxl import Workbook
 from openpyxl.styles import Font
 from openpyxl.worksheet.worksheet import Worksheet
 
+from app.initiatives.i7.reporting import recommendations_export as layout
 from app.schemas.i7.reports import QuarterlyReport
 
 _HEADER_FONT = Font(bold=True)
+_SECTION_FONT = Font(bold=True, size=12)
 
+NOT_AVAILABLE = "Not available"
 
-HIDDEN_BASELINE_METRIC = "Safety Stock"
-"""The baseline row the report leaves out: a recommended safety stock is not shown in the report."""
-
-
-def _write_header(sheet: Worksheet, headers: list[str]) -> None:
-    sheet.append(headers)
-    for cell in sheet[1]:
-        cell.font = _HEADER_FONT
-    sheet.freeze_panes = "A2"
-
-
-def _availability(value) -> str:
-    """Never render an unavailable value as blank or 0 in the export either --
-    the same discipline the JSON schema enforces (see ``AvailabilityStatus``'s
-    docstring)."""
-    return "" if value is None else value
-
-
-def build_quarterly_report_workbook(report: QuarterlyReport, session=None) -> BytesIO:
-    """Build the raw/detail export workbook for one generated report.
-
-    Sheets:
-    - ``Metadata``             report identity + upstream run ids
-    - ``Baseline Comparison``  Section 12's four rows, in full, including every
-      availability count -- the detail behind the management report's
-      headline table
-    - ``Scope & Data Quality`` Section 3's population/coverage figures
-    - ``Limitations``          Section 14's plain-language items, verbatim
-
-    Then the technical sections the report carries (``Demand Classification``, ``Forecast Accuracy``, ``OAR``,
-    ``Recommendations``, ``Approval Activity``) and -- on a report that has the management view (version 1.2) -- one
-    sheet per part of it: ``Period``, ``KPI Cards``, ``Monthly Activity``, ``Position``, ``Trends``, ``Status
-    Distribution``, ``Forecast vs Actual``, ``SAP Adoption``, ``Data Coverage`` and ``Definitions``.
-
-    **One source of figures.** Every number on the management sheets is read from the saved report's ``management``
-    section -- the same object the page and the PDF are drawn from -- and nothing is recalculated here, so the three cannot
-    disagree. A figure that is not available is written as the words "Not available", never as a blank or a 0, and every
-    KPI carries its unit, denominator, measurement date and basis.
-
-    Returns an in-memory ``BytesIO`` positioned at 0, ready to stream as an
-    ``StreamingResponse`` body -- never written to a temp file on disk.
-    """
-    workbook = Workbook()
-
-    meta_sheet = workbook.active
-    meta_sheet.title = "Metadata"
-    _write_header(meta_sheet, ["Field", "Value"])
-    metadata = report.metadata
-    meta_sheet.append(["Quarter", metadata.quarter])
-    meta_sheet.append(["Period Start", metadata.period_start.isoformat()])
-    meta_sheet.append(["Period End", metadata.period_end.isoformat()])
-    meta_sheet.append(["Generated At", metadata.generated_at.isoformat()])
-    meta_sheet.append(["Report Version", metadata.report_version])
-    meta_sheet.append(["Feature Run ID", _availability(metadata.feature_run_id)])
-    meta_sheet.append(["Forecast Run ID", _availability(metadata.forecast_run_id)])
-    meta_sheet.append(["Inventory Run ID", _availability(metadata.inventory_run_id)])
-    meta_sheet.append(["OAR Run ID", _availability(metadata.oar_run_id)])
-
-    baseline_sheet = workbook.create_sheet("Baseline Comparison")
-    _write_header(
-        baseline_sheet,
-        [
-            "Metric",
-            "Baseline Value",
-            "I07 Recommendation Value",
-            "Delta",
-            "Delta %",
-            "Both Available Count",
-            "Baseline Missing Count",
-            "Recommendation Missing Count",
-            "Not Evaluable Count",
-            "Availability Status",
-        ],
-    )
-    # The report never shows a recommended safety stock (business decision, Dec 2026): reorder point and max stock only.
-    for row in (r for r in report.baseline_comparison.rows if r.metric != HIDDEN_BASELINE_METRIC):
-        baseline_sheet.append(
-            [
-                row.metric,
-                _availability(row.baseline_value),
-                _availability(row.recommendation_value),
-                _availability(row.delta),
-                _availability(row.delta_percentage),
-                row.both_available_count,
-                row.baseline_missing_count,
-                row.recommendation_missing_count,
-                row.not_evaluable_count,
-                row.availability_status.value,
-            ]
-        )
-    baseline_sheet.append([])
-    baseline_sheet.append(["Baseline Lead Time Source", report.baseline_comparison.baseline_lead_time_source])
-    baseline_sheet.append(
-        ["I07 Lead Time Source", _availability(report.baseline_comparison.i07_lead_time_source)]
-    )
-
-    scope_sheet = workbook.create_sheet("Scope & Data Quality")
-    _write_header(scope_sheet, ["Metric", "Value"])
-    scope = report.scope_and_data_quality
-    scope_sheet.append(["Total Records", scope.total_records])
-    scope_sheet.append(["Classified Count", scope.classified_count])
-    scope_sheet.append(["Classified %", _availability(scope.classified_percentage)])
-    scope_sheet.append(["Unclassified Count", scope.unclassified_count])
-    scope_sheet.append(["Unclassified %", _availability(scope.unclassified_percentage)])
-    scope_sheet.append(["Criticality Populated Count", scope.criticality_populated_count])
-    scope_sheet.append(["Criticality Populated %", _availability(scope.criticality_populated_percentage)])
-    scope_sheet.append(["Lead Time Populated Count", scope.lead_time_populated_count])
-    scope_sheet.append(["Lead Time Populated %", _availability(scope.lead_time_populated_percentage)])
-    scope_sheet.append([])
-    scope_sheet.append(["History Status", "Count"])
-    for entry in scope.history_status_breakdown:
-        scope_sheet.append([entry.history_status, entry.count])
-
-    limitations_sheet = workbook.create_sheet("Limitations")
-    _write_header(limitations_sheet, ["Limitation"])
-    for item in report.limitations.items:
-        limitations_sheet.append([item])
-
-    _write_technical_sheets(workbook, report)
-    if report.management is not None:
-        _write_management_sheets(workbook, report.management, quarterly=_is_quarter(report.metadata.quarter))
-        if session is not None:
-            # The two material lists the report page shows: they are rows of recommendations, not part of the saved report.
-            _write_material_sheets(workbook, session, report.metadata)
-
-    for sheet in workbook.worksheets:
-        _autosize(sheet)
-
-    buffer = BytesIO()
-    workbook.save(buffer)
-    buffer.seek(0)
-    return buffer
+#: The sheets, in order. Excel caps a sheet name at 31 characters.
+REC_SHEETS = {
+    layout.TYPE_STOCK_ITEM: "Rec - Stock item",
+    layout.TYPE_OAR_TO_STOCK_ITEM: "Rec - OAR to Stock item",
+    layout.TYPE_STOCK_ITEM_TO_OAR: "Rec - Stock item to OAR",
+}
+ADOPTION_SHEETS = {
+    layout.TYPE_STOCK_ITEM: "Adoption - Stock item",
+    layout.TYPE_OAR_TO_STOCK_ITEM: "Adoption - OAR to Stock item",
+    layout.TYPE_STOCK_ITEM_TO_OAR: "Adoption - Stock item to OAR",
+}
+TYPES = (layout.TYPE_STOCK_ITEM, layout.TYPE_OAR_TO_STOCK_ITEM, layout.TYPE_STOCK_ITEM_TO_OAR)
 
 
 # --- Shared helpers ---------------------------------------------------------------------------------
-
-NOT_AVAILABLE = "Not available"
 
 
 def _na(value):
@@ -176,8 +77,17 @@ def _iso(value):
     return NOT_AVAILABLE if value is None else value.isoformat()
 
 
-def _table(sheet: Worksheet, headers: list[str], rows: list[list]) -> None:
-    """A header row (styled, frozen when it is the sheet's first) followed by the rows."""
+def _section(sheet: Worksheet, title: str, note: str | None = None) -> None:
+    """A blank line (unless the sheet is empty), the section's title in bold, and an optional note under it."""
+    if sheet.max_row > 1 or sheet.cell(1, 1).value is not None:
+        sheet.append([])
+    sheet.append([title])
+    sheet.cell(sheet.max_row, 1).font = _SECTION_FONT
+    if note:
+        sheet.append([note])
+
+
+def _table(sheet: Worksheet, headers: list[str], rows: Iterable[list]) -> None:
     sheet.append(headers)
     for cell in sheet[sheet.max_row]:
         cell.font = _HEADER_FONT
@@ -190,7 +100,7 @@ def _facts(sheet: Worksheet, facts: list[tuple[str, object]]) -> None:
 
 
 def _autosize(sheet: Worksheet) -> None:
-    """Column widths that fit the content (capped), so a reader does not have to widen every column by hand."""
+    """Column widths that fit the content (capped)."""
     widths: dict[str, int] = {}
     for row in sheet.iter_rows():
         for cell in row:
@@ -200,78 +110,7 @@ def _autosize(sheet: Worksheet) -> None:
         sheet.column_dimensions[letter].width = max(width + 2, 10)
 
 
-# --- The technical sections the report already carried ---------------------------------------------
-
-
-def _write_technical_sheets(workbook: Workbook, report: QuarterlyReport) -> None:
-    demand = workbook.create_sheet("Demand Classification")
-    _table(
-        demand, ["Demand class", "Count", "Percentage"],
-        [[row.demand_class, row.count, _na(row.percentage)] for row in report.demand_classification.by_class],
-    )
-    demand.append([])
-    demand.append(["Total", report.demand_classification.total])
-
-    forecasting = report.forecasting
-    accuracy = workbook.create_sheet("Forecast Accuracy")
-    _table(
-        accuracy, ["Metric", "Status", "Value", "Populated rows", "Total rows"],
-        [
-            [name, metric.status.value, _na(metric.value), metric.populated_count, metric.total_count]
-            for name, metric in (
-                ("Mean absolute error", forecasting.mean_absolute_error),
-                ("Pinball loss", forecasting.pinball_loss),
-                ("Bias percentage", forecasting.bias_percentage),
-                ("Fill rate", forecasting.fill_rate),
-                ("Holding cost", forecasting.holding_cost),
-            )
-        ],
-    )
-    accuracy.append([])
-    accuracy.append(["Total forecasts", forecasting.total_forecasts])
-    accuracy.append(["Champion models", forecasting.champion_challenger.champion_count])
-    accuracy.append(["Challenger models", forecasting.champion_challenger.challenger_count])
-    accuracy.append(["Baseline models", forecasting.champion_challenger.baseline_count])
-    accuracy.append(["MAPE", forecasting.mape_status.value])
-
-    oar = workbook.create_sheet("OAR")
-    _facts(
-        oar,
-        [
-            ("OAR recommendations", report.oar.is_oar_true_count),
-            ("Not OAR", report.oar.is_oar_false_count),
-            ("OAR not recorded", report.oar.is_oar_null_count),
-        ],
-    )
-    oar.append([])
-    _table(
-        oar, ["Min-Max conversion eligibility", "Count"],
-        [[_availability(row.conversion_eligibility) or "Not decided", row.count] for row in report.oar.conversion_eligibility_breakdown],
-    )
-
-    recommendations = workbook.create_sheet("Recommendations")
-    _table(
-        recommendations, ["Status", "Count"], [[row.status, row.count] for row in report.recommendations.by_status]
-    )
-    recommendations.append([])
-    recommendations.append(["Total records generated in the period", report.recommendations.total])
-
-    approval = workbook.create_sheet("Approval Activity")
-    _facts(
-        approval,
-        [
-            ("Approval-history entries in the period", report.approval.ledger_entry_count),
-            ("Distinct recommendations in approval", report.approval.distinct_recommendations_in_approval),
-            ("Entries that left a recommendation pending", report.approval.pending_count),
-            ("Entries that approved", report.approval.approved_count),
-            ("Entries that rejected or sent back", report.approval.rejected_count),
-        ],
-    )
-    approval.append([])
-    approval.append(["These count dated approval-history entries, not recommendations by their current status."])
-
-
-# --- The management view (report version 1.2) ------------------------------------------------------
+# --- The report page's KPI cards ---------------------------------------------------------------------
 
 #: The KPI cards the report page shows, in its order. The page leaves out "Materials with a recommendation", "Recommendations generated"
 #: and the combined "Working capital impact" (stock items and OAR are shown apart), so the workbook leaves them out too.
@@ -284,7 +123,6 @@ _WORKING_CAPITAL_KEYS = frozenset({
     "working_capital_stock", "working_capital_oar", "working_capital_potential", "working_capital_stock_to_oar",
     "working_capital_stock_to_oar_potential",
 })
-_SIGN_NOTE = "Shown as on the report page: a minus is cash released (stock held goes down), a plus is cash tied up."
 
 
 def _page_cards(cards) -> list:
@@ -301,310 +139,459 @@ def _card_value(card):
     return card.value
 
 
-def _level(rec, name: str):
-    return _na(getattr(rec, f"current_{name}")), _na(getattr(rec, f"recommended_{name}"))
+# --- Adoption sheet layout ---------------------------------------------------------------------------
+
+STATUS = "Adoption Status"
+STAGE = "Stage"
+ADOPTED_BY_END = "Adopted by Quarter End"
+HANDED_ON = "Handed to SAP on"
+WINDOW_ENDS = "Tracking Window Ends"
+ADOPTED_ON = "Adopted on"
+CHECKED = "What Was Checked"
+DETAIL = "Detail"
+BEFORE_ROP = "SAP Before: ROP"
+BEFORE_MAX = "SAP Before: Max Stock"
+REC_ROP = "Recommended ROP"
+REC_MAX = "Recommended Max Stock"
+REC_VC_ROP = "Recommended Value Change: ROP"
+REC_VC_MAX = "Recommended Value Change: Max Stock"
+NOW_ROP = "Adopted (SAP Now): ROP"
+NOW_MAX = "Adopted (SAP Now): Max Stock"
+NOW_VC_ROP = "Adopted Value Change: ROP"
+NOW_VC_MAX = "Adopted Value Change: Max Stock"
+MRP_BEFORE = "MRP Type: SAP Before"
+MRP_APPROVED = "MRP Type: Approved"
+MRP_NOW = "MRP Type: SAP Now"
+
+ADOPTION_COLUMNS: tuple[str, ...] = (
+    layout.MATERIAL, layout.DESCRIPTION, layout.PLANT, layout.RECOMMENDATION_TYPE,
+    STATUS, STAGE, ADOPTED_BY_END, HANDED_ON, WINDOW_ENDS, ADOPTED_ON, CHECKED,
+    BEFORE_ROP, BEFORE_MAX, REC_ROP, REC_MAX, REC_VC_ROP, REC_VC_MAX,
+    NOW_ROP, NOW_MAX, NOW_VC_ROP, NOW_VC_MAX,
+    MRP_BEFORE, MRP_APPROVED, MRP_NOW, layout.UNIT_PRICE, layout.CURRENCY, DETAIL,
+)
+_ADOPTION_QUANTITIES = frozenset({BEFORE_ROP, BEFORE_MAX, REC_ROP, REC_MAX, NOW_ROP, NOW_MAX})
+_ADOPTION_MONEY = frozenset({REC_VC_ROP, REC_VC_MAX, NOW_VC_ROP, NOW_VC_MAX})
+
+#: The Adoption Tracking page's status words (``adoptionPageStatus`` in the frontend).
+_PAGE_STATUS = {"ADOPTED": "Adopted", "PARTIALLY_ADOPTED": "Partially adopted", "NOT_ADOPTED": "Not adopted"}
+PENDING = "Pending"
+UNKNOWN = "Unknown"
+HANDED = "Handed to SAP"
+NOT_HANDED = "Not yet handed to SAP"
 
 
-def _value_change(rec):
-    """The Recommendations page's Value change, as the page shows it: a minus is cash released, a plus is cash tied up.
-    'Not available' when it cannot be worked out (blocked, no price, no reorder point), never 0."""
-    from app.schemas.i7.recommendations import working_capital_impact
-
-    impact = working_capital_impact(rec)
-    return NOT_AVAILABLE if impact is None else -impact
+def page_status(status: str, pending: bool) -> str:
+    return _PAGE_STATUS.get(status, PENDING if pending else UNKNOWN)
 
 
-def _material_rows(session, recs) -> list[list]:
-    from app.api.i7.recommendations import _display_fields_for
-
-    display = _display_fields_for(session, {rec.sap_material_number for rec in recs})
-    rows = []
-    for rec in recs:
-        description = display.get(rec.sap_material_number, (None, None))[0]
-        rop_now, rop = _level(rec, "rop")
-        max_now, maximum = _level(rec, "max_stock")
-        rows.append([
-            rec.sap_material_number, description or NOT_AVAILABLE, rec.sap_plant_code, rec.generated_at.isoformat()[:10], rec.status,
-            rop_now, rop, max_now, maximum, _value_change(rec),
-        ])
-    return rows
+def _decimal(text: str | None) -> Decimal | None:
+    if text is None or str(text).strip() == "":
+        return None
+    try:
+        return Decimal(str(text).strip().replace(",", ""))
+    except InvalidOperation:
+        return None
 
 
-def _write_material_sheets(workbook: Workbook, session, metadata) -> None:
-    """The report page's two material tables, one sheet each: the eligible OAR materials with what SAP holds and what we suggest, and
-    the recommendations SAP has adopted. Read now over the report's period with the page's own filters."""
-    from datetime import timedelta
+def _field(item, key: str):
+    return next((f for f in item.fields if f.key == key), None)
 
-    from app.initiatives.i7.reporting import kpi_definitions
 
-    start, exclusive_end = metadata.period_start, metadata.period_end + timedelta(days=1)
-    headers = ["Material", "Description", "Plant", "Generated", "Status",
-               "Reorder point: SAP now", "Reorder point: suggested", "Maximum stock: SAP now", "Maximum stock: suggested", "Value change"]
-    for title, rows, note in (
-        ("Current vs Recommended", kpi_definitions.eligible_oar_rows(session, start, exclusive_end),
-         "Eligible OAR materials only (OAR materials that can move to Min-Max ordering), the newest recommendation of each, newest first. "
-         "SAP now is the value SAP held when the recommendation was generated. Stock items and other materials are in the Recommendations list."),
-        ("Adopted Recommendations", kpi_definitions.adopted_rows(session, start, exclusive_end),
-         "Recommendations generated in this period that SAP now matches (the SAP adoption check found the approved values in SAP's change "
-         "history), the newest of each material-plant, newest first. An empty list means none has been adopted yet."),
+def _cell_vc(release: Decimal | None) -> Decimal | None:
+    """An adoption Value change (positive = released) as the export writes it (released = minus)."""
+    return layout.value_change_cell(release)
+
+
+def adoption_row(item, *, adopted_by_end: bool, conversion: dict | None = None) -> dict[str, object]:
+    """One Adoption sheet row from an Adoption Tracking list item. ``conversion`` (Stock item to OAR only): the run's
+    ``unit_price``, ``currency`` and ``release`` (unit price x current reorder point, the capital converting releases)."""
+    values = item.values
+    row: dict[str, object] = {
+        layout.MATERIAL: item.sap_material_number,
+        layout.DESCRIPTION: item.description,
+        layout.PLANT: item.sap_plant_code,
+        layout.RECOMMENDATION_TYPE: {
+            "STOCK_ITEM": layout.TYPE_STOCK_ITEM, "OAR_TO_STOCK": layout.TYPE_OAR_TO_STOCK_ITEM,
+            "STOCK_TO_OAR": layout.TYPE_STOCK_ITEM_TO_OAR,
+        }.get(item.recommendation_type, item.recommendation_type),
+        STATUS: page_status(item.status, item.pending),
+        STAGE: HANDED if item.approved_on is not None else NOT_HANDED,
+        ADOPTED_BY_END: "Yes" if adopted_by_end else "No",
+        HANDED_ON: item.approved_on.isoformat() if item.approved_on else None,
+        WINDOW_ENDS: item.window_ends_on.isoformat() if item.window_ends_on else None,
+        ADOPTED_ON: item.adopted_on.isoformat() if item.adopted_on else None,
+        CHECKED: item.check_type or None,
+        DETAIL: item.detail,
+    }
+    mrp = _field(item, "mrp_type")
+    if mrp is not None:
+        row[MRP_BEFORE], row[MRP_APPROVED], row[MRP_NOW] = mrp.before, mrp.expected, mrp.now
+    if values is not None:
+        row.update({
+            BEFORE_ROP: values.before.rop, BEFORE_MAX: values.before.max_stock,
+            REC_ROP: values.approved.rop, REC_MAX: values.approved.max_stock,
+            REC_VC_ROP: _cell_vc(values.approved.rop_value_change), REC_VC_MAX: _cell_vc(values.approved.max_stock_value_change),
+            layout.UNIT_PRICE: values.unit_price, layout.CURRENCY: values.currency,
+        })
+        if values.sap_now is not None:
+            row.update({
+                NOW_ROP: values.sap_now.rop, NOW_MAX: values.sap_now.max_stock,
+                NOW_VC_ROP: _cell_vc(values.sap_now.rop_value_change),
+                NOW_VC_MAX: _cell_vc(values.sap_now.max_stock_value_change),
+            })
+        return row
+    # Stock item to OAR: no stored value set. The reorder point / max stock come from the check's own fields; converting
+    # to OAR takes the reorder point to 0, so it releases unit price x SAP's reorder point (the Working Capital rule).
+    for key, before, approved, now in (("reorder_point", BEFORE_ROP, REC_ROP, NOW_ROP), ("maximum_stock", BEFORE_MAX, REC_MAX, NOW_MAX)):
+        found = _field(item, key)
+        if found is not None:
+            row[before], row[approved], row[now] = _decimal(found.before), _decimal(found.expected), _decimal(found.now)
+    if conversion is not None:
+        release = conversion.get("release")
+        row[layout.UNIT_PRICE] = conversion.get("unit_price")
+        row[layout.CURRENCY] = conversion.get("currency")
+        row[REC_VC_ROP] = _cell_vc(release)
+        if item.status == "ADOPTED":
+            row[NOW_VC_ROP] = _cell_vc(release)
+        elif item.status == "NOT_ADOPTED":
+            row[NOW_VC_ROP] = Decimal(0)  # SAP kept the stock item: nothing released
+    return row
+
+
+# --- What the quarter's material sheets hold ---------------------------------------------------------
+
+
+@dataclass
+class QuarterMaterials:
+    """The rows of the six material sheets, by recommendation type, plus what the Metadata sheet says about them."""
+
+    recommendations: dict[str, list[dict]] = field(default_factory=dict)
+    adoption: dict[str, list[dict]] = field(default_factory=dict)
+    stock_to_oar_note: str | None = None
+    """Why the Stock item to OAR sheets are empty, when they are."""
+    read_at: datetime | None = None
+    frozen: bool = False
+    """True when the Stock item / OAR to Stock item sheets list the rows saved with the final report."""
+
+
+def collect_quarter_materials(
+    session, period_start: date, period_end: date, quarter: str | None = None
+) -> QuarterMaterials:
+    """The material sheets' rows. For a final report whose material lists were saved with it
+    (``frozen_materials.is_frozen``) the Stock item and OAR to Stock item sheets list exactly the saved
+    recommendations, and Adopted by Quarter End is the saved flag -- so an approval, a rebuild or an SAP adoption
+    after the quarter closed cannot add, drop or re-mark a row. Otherwise the quarter's population is read live."""
+    from sqlalchemy import or_, select
+
+    from app.api.i7.adoption import adoption_items, stock_to_oar_adoption_items
+    from app.api.i7.recommendations import _apply_filters, _not_smooth, export_rows_for
+    from app.api.i7.reverse_conversion_excel import counted_labels
+    from app.initiatives.i7.reporting import frozen_materials, kpi_definitions
+    from app.initiatives.i7.reverse_conversion import export as reverse_export
+    from app.initiatives.i7.reverse_conversion.snapshot import load_report_for_run, run_in_force_at
+    from app.initiatives.i7.reverse_conversion.types import ReverseCategory
+    from app.models.i7_recommendation import Recommendation
+    from app.models.i7_reporting import QuarterlyReportMaterial as saved
+
+    exclusive_end = period_end + timedelta(days=1)
+    newest_first = (Recommendation.generated_at.desc(), Recommendation.id.desc())
+
+    frozen = quarter is not None and frozen_materials.is_frozen(session, quarter)
+
+    def period(statement):
+        if not frozen:
+            return kpi_definitions._newest_in_period(statement, period_start, exclusive_end)
+        # The saved population; the sheets' own filters (type, has a recommended value, actionable) are properties
+        # of the recommendation row itself, so they still apply to it as they did at the quarter's end.
+        return statement.where(
+            Recommendation.id.in_(select(saved.recommendation_row_id).where(saved.quarter == quarter))
+        )
+
+    def filtered(columns, **chosen):
+        base = dict(
+            status=None, plant=None, material=None, demand_class=None, is_oar=None, confidence=None, criticality=None,
+            generated_from=None, generated_to=None,
+        )
+        base.update(chosen)
+        return _apply_filters(select(columns), **base)
+
+    out = QuarterMaterials(read_at=datetime.now(timezone.utc), frozen=frozen)
+
+    # Recommendations: the Recommendations page's own export, over the quarter, for each type.
+    for type_label, demand_type in ((layout.TYPE_STOCK_ITEM, "stock_item"), (layout.TYPE_OAR_TO_STOCK_ITEM, "oar")):
+        ids = list(session.execute(
+            period(filtered(Recommendation.id, demand_type=demand_type, has_recommended=True).where(_not_smooth())).order_by(*newest_first)
+        ).scalars())
+        out.recommendations[type_label] = list(export_rows_for(session, ids))
+
+    # Adoption: the Adoption Tracking page's rows (something to adopt), over the quarter. Its Stock item toggle is every
+    # actionable row that is not OAR, its OAR to Stock item toggle every OAR one.
+    for type_label, condition in (
+        (layout.TYPE_STOCK_ITEM, or_(~Recommendation.is_oar, Recommendation.is_oar.is_(None))),
+        (layout.TYPE_OAR_TO_STOCK_ITEM, Recommendation.is_oar),
     ):
-        sheet = workbook.create_sheet(title)
-        sheet.append([note])
-        sheet.append(["Value change is unit price x (SAP now - suggested reorder point), "
-                      "the Recommendations page's figure: a minus is cash released, a plus is cash tied up."])
-        sheet.append([f"Period: {metadata.quarter}. {len(rows):,} material-plant(s) listed."])
-        sheet.append([])
-        _table(sheet, headers, _material_rows(session, rows))
+        rows = list(session.execute(
+            period(filtered(Recommendation, actionable=True)).where(condition).order_by(*newest_first)
+        ).scalars())
+        if frozen:
+            saved_adopted = set(session.execute(
+                select(saved.recommendation_row_id).where(saved.quarter == quarter, saved.adopted_by_period_end)
+            ).scalars())
+            adopted_by_end = {row.recommendation_id for row in rows if row.id in saved_adopted}
+        else:
+            by_end = frozen_materials.adoption_by_period_end(session, rows, exclusive_end)
+            adopted_by_end = {row.recommendation_id for row in rows if row.id in by_end}
+        out.adoption[type_label] = [
+            adoption_row(item, adopted_by_end=item.recommendation_id in adopted_by_end)
+            for item in adoption_items(session, rows)
+        ]
+
+    # Stock item to OAR: the Min-Max -> OAR run in force at the quarter's end.
+    run = run_in_force_at(session, exclusive_end)
+    report = load_report_for_run(session, run)
+    if report is None:
+        out.recommendations[layout.TYPE_STOCK_ITEM_TO_OAR] = []
+        out.adoption[layout.TYPE_STOCK_ITEM_TO_OAR] = []
+        out.stock_to_oar_note = (
+            "No Min-Max to OAR run is on record for this quarter (none had run by its end, or it has since been "
+            "replaced by newer runs), so the Stock item to OAR sheets are empty."
+        )
+        return out
+    counted = counted_labels(session, report.rows)
+    out.recommendations[layout.TYPE_STOCK_ITEM_TO_OAR] = [
+        reverse_export.excel_row(row, counted.get((row.material, row.plant), "No")) for row in report.rows
+    ]
+    conversions = {
+        (row.material, row.plant): {
+            "unit_price": row.unit_price,
+            "currency": row.price_currency,
+            "release": (
+                row.unit_price * row.minbe
+                if row.category is ReverseCategory.RECOMMENDED_FOR_OAR and row.unit_price is not None and row.minbe is not None
+                else None
+            ),
+        }
+        for row in report.rows
+    }
+    items, _ = stock_to_oar_adoption_items(session, run=run)
+    out.adoption[layout.TYPE_STOCK_ITEM_TO_OAR] = [
+        adoption_row(
+            item,
+            adopted_by_end=item.status == "ADOPTED" and item.adopted_on is not None and item.adopted_on < exclusive_end,
+            conversion=conversions.get((item.sap_material_number, item.sap_plant_code)),
+        )
+        for item in items
+    ]
+    return out
 
 
-def _is_quarter(label: str) -> bool:
-    """A quarterly report ("Q1 2027"), not a monthly one ("Jan 2027")."""
-    import re
-
-    return re.fullmatch(r"Q[1-4]\s+\d{4}", (label or "").strip()) is not None
+# --- The workbook --------------------------------------------------------------------------------------
 
 
-def _write_management_sheets(workbook: Workbook, management, *, quarterly: bool = False) -> None:
-    """``quarterly``: the quarter is one figure -- the pipeline runs once a quarter, so the activity and the forecast are
-    not broken down by month, and the month-end trend sheet is left out (the quarter-end position stays)."""
-    period = workbook.create_sheet("Period")
-    _facts(period, [("Period status", management.period.status.value), ("Cutoff", _iso(management.period.cutoff)), ("Note", management.period.note)])
-    period.append([])
-    _table(
-        period, ["Month", "State", "Has SAP consumption data", "Usable"],
-        [[m.label, m.state, "Yes" if m.has_consumption_data else "No", "Yes" if m.usable else "No"] for m in management.period.months],
+def build_quarterly_report_workbook(report: QuarterlyReport, session=None) -> BytesIO:
+    """The quarterly report's Excel export, as an in-memory ``BytesIO`` positioned at 0.
+
+    Without a ``session`` (an offline preview) only the Metadata sheet is written: the material sheets are read from
+    the database."""
+    workbook = Workbook()
+    meta = workbook.active
+    meta.title = "Metadata"
+
+    materials = None
+    if session is not None:
+        materials = collect_quarter_materials(
+            session, report.metadata.period_start, report.metadata.period_end, report.metadata.quarter
+        )
+
+    _write_metadata(meta, report, materials)
+    _autosize(meta)
+
+    if materials is not None:
+        for type_label in TYPES:
+            columns = layout.STOCK_ITEM_COLUMNS if type_label == layout.TYPE_STOCK_ITEM else layout.CONVERSION_COLUMNS
+            layout.write_sheet(workbook.create_sheet(REC_SHEETS[type_label]), materials.recommendations[type_label], columns)
+        for type_label in TYPES:
+            layout.write_sheet(
+                workbook.create_sheet(ADOPTION_SHEETS[type_label]), materials.adoption[type_label], ADOPTION_COLUMNS,
+                quantity_columns=_ADOPTION_QUANTITIES, money_columns=_ADOPTION_MONEY, wrap_columns=frozenset({DETAIL}),
+            )
+
+    buffer = BytesIO()
+    workbook.save(buffer)
+    buffer.seek(0)
+    return buffer
+
+
+# --- The Metadata sheet --------------------------------------------------------------------------------
+
+
+def _tally(rows: list[dict], column: str) -> Counter:
+    return Counter(row.get(column) for row in rows)
+
+
+def _write_metadata(sheet: Worksheet, report: QuarterlyReport, materials: QuarterMaterials | None) -> None:
+    metadata = report.metadata
+    _facts(
+        sheet,
+        [
+            ("Quarter", metadata.quarter),
+            ("Period Start", metadata.period_start.isoformat()),
+            ("Period End", metadata.period_end.isoformat()),
+            ("Generated At", metadata.generated_at.isoformat()),
+        ],
     )
 
-    kpis = workbook.create_sheet("KPI Cards")
+    if materials is not None:
+        _write_material_counts(sheet, materials)
+
+    management = report.management
+    if management is None:
+        _section(sheet, "Report figures", "Not in this report: it was saved before the report page's cards and charts existed.")
+    else:
+        _write_cards_and_charts(sheet, management)
+
+    _section(sheet, "How to read this workbook")
+    for line in (
+        "Value change is the change in stock value: a minus is capital released, a plus is capital tied up. 'null' or "
+        "'Not available' means it could not be worked out; it is never a 0.",
+        "The Rec sheets list every recommendation of the quarter (the newest of each material-plant, and those carried "
+        "into it) in the Recommendations page's own Excel columns for that type.",
+        "The Adoption sheets list every material of the quarter the Adoption Tracking page tracks. Adoption Status is "
+        "as checked when this file was downloaded; Adopted by Quarter End says whether SAP had adopted it by the "
+        "quarter's last day.",
+        "Pending: handed to SAP with no SAP result yet, or not yet handed to SAP (the Stage column says which).",
+        "The card and chart figures are the saved report's, as the report page shows them.",
+    ):
+        sheet.append([line])
+    if materials is not None and materials.frozen:
+        sheet.append([
+            "This report is final: the Stock item and OAR to Stock item sheets list the recommendations saved with it "
+            "at the quarter's end, and Adopted by Quarter End is as saved then. Later approvals, rebuilds and SAP "
+            "adoptions do not change which rows are listed."
+        ])
+    if materials is not None and materials.read_at is not None:
+        sheet.append([f"Material sheets read at {materials.read_at.isoformat(timespec='seconds')}."])
+
+
+def _write_material_counts(sheet: Worksheet, materials: QuarterMaterials) -> None:
+    # --- Recommendations, by type -------------------------------------------------------------------
+    _section(sheet, "Recommendations in the quarter", "Counted over the Rec sheets of this workbook.")
+    rows = []
+    for type_label in TYPES:
+        recs = materials.recommendations.get(type_label, [])
+        change = _tally(recs, layout.VALUE_CHANGE_TYPE)
+        counted = sum(1 for r in recs if r.get(layout.COUNTED) == layout.COUNTED_YES)
+        rows.append([
+            type_label, len(recs), change.get(layout.RELEASE_VALUE, 0), change.get(layout.TIE_UP, 0),
+            change.get(layout.NO_CHANGE, 0), counted,
+        ])
+    _table(sheet, ["Recommendation type", "Recommendations", "Release value", "Tie up", "No change",
+                   "Counted in Working Capital"], rows)
+
+    # --- Eligibility --------------------------------------------------------------------------------
+    _section(sheet, "Conversion eligibility")
+    rows = []
+    for type_label in (layout.TYPE_OAR_TO_STOCK_ITEM, layout.TYPE_STOCK_ITEM_TO_OAR):
+        recs = materials.recommendations.get(type_label, [])
+        eligibility = _tally(recs, layout.CONVERSION_ELIGIBILITY)
+        rows.append([
+            type_label, eligibility.get(layout.ELIGIBLE, 0), eligibility.get(layout.NOT_ELIGIBLE, 0),
+            eligibility.get(layout.NOT_KNOWN, 0), len(recs),
+        ])
+    _table(sheet, ["Recommendation type", "Eligible", "Not eligible", "Not known yet", "Total"], rows)
+    if materials.stock_to_oar_note:
+        sheet.append([materials.stock_to_oar_note])
+
+    # --- SAP adoption, by type ----------------------------------------------------------------------
+    _section(sheet, "SAP adoption by recommendation type", "Counted over the Adoption sheets of this workbook.")
+    headers = ["Recommendation type", "Tracked", "Adopted", "Partially adopted", "Not adopted",
+               "Pending: handed to SAP, no result yet", "Pending: not yet handed to SAP", "Unknown",
+               "Adopted by quarter end"]
+    rows = []
+    totals = [0] * (len(headers) - 1)
+    for type_label in TYPES:
+        items = materials.adoption.get(type_label, [])
+        status = _tally(items, STATUS)
+        pending_handed = sum(1 for r in items if r[STATUS] == PENDING and r[STAGE] == HANDED)
+        figures = [
+            len(items), status.get("Adopted", 0), status.get("Partially adopted", 0), status.get("Not adopted", 0),
+            pending_handed, status.get(PENDING, 0) - pending_handed, status.get(UNKNOWN, 0),
+            sum(1 for r in items if r[ADOPTED_BY_END] == "Yes"),
+        ]
+        totals = [a + b for a, b in zip(totals, figures)]
+        rows.append([type_label, *figures])
+    rows.append(["All three", *totals])
+    _table(sheet, headers, rows)
+
+
+def _write_cards_and_charts(sheet: Worksheet, management) -> None:
+    # --- KPI cards -----------------------------------------------------------------------------------
+    _section(sheet, "KPI cards", "As on the report page. Working capital: a minus is cash released, a plus is cash tied up.")
     _table(
-        kpis,
-        ["Card", "Value", "Unit", "Kind", "Status", "Measured on", "Covers", "Denominator", "Denominator is", "Basis",
-         "What it means", "Why not available", "Note"],
+        sheet, ["Card", "Value", "Unit", "Out of", "Covers"],
         [
-            [
-                card.title, _card_value(card), card.unit, card.kind.value,
-                card.status.value, _iso(card.measured_on), card.period_label, _na(card.denominator), card.denominator_label or "",
-                card.basis, card.explanation, card.unavailable_reason or "",
-                " ".join(part for part in (card.note, _SIGN_NOTE if card.key in _WORKING_CAPITAL_KEYS else None) if part),
-            ]
+            [card.title, _card_value(card), card.unit, _na(card.denominator) if card.denominator_label else "",
+             card.period_label]
             for card in _page_cards(management.kpis)
         ],
     )
 
-    activity = workbook.create_sheet("Quarter Activity" if quarterly else "Monthly Activity")
-    if quarterly:
-        _table(
-            activity, ["Metric", "Unit", "Kind", "Quarter total", "Status", "Note"],
-            [
-                [row.label, row.unit, row.kind.value, _na(row.quarter_total), row.status.value, row.note or ""]
-                for row in management.monthly_activity.rows
-            ],
-        )
+    # --- Chart: Stockout risk distribution -----------------------------------------------------------
+    stockout = management.position.stockout
+    _section(sheet, "Chart: Stockout risk distribution")
+    if stockout.stale or stockout.as_of is None:
+        sheet.append([f"Not measured for this period. {stockout.stale_note or ''}".strip()])
     else:
-        labels = [m.label for m in management.monthly_activity.months]
-        _table(
-            activity, ["Metric", "Unit", "Kind", *labels, "Quarter total", "Status", "Months add up to the total", "Note"],
-            [
-                [
-                    row.label, row.unit, row.kind.value, *[_na(value) for value in row.months], _na(row.quarter_total),
-                    row.status.value, "" if row.reconciles is None else ("Yes" if row.reconciles else "No"), row.note or "",
-                ]
-                for row in management.monthly_activity.rows
-            ],
-        )
-    activity.append([])
-    activity.append(["A cell reading 'Not available' means the month has not started, is not covered by the staged data, or is not tracked. It is not a count of zero."])
+        _facts(sheet, [
+            ("At stockout risk", stockout.at_risk), ("Not at risk", stockout.evaluated - stockout.at_risk),
+            ("Could not be judged (missing data)", stockout.insufficient_data), ("Judged", stockout.evaluated),
+            ("Measured as of", _iso(stockout.as_of)),
+        ])
 
-    position = workbook.create_sheet("Position")
-    _facts(position, [("Basis", management.position_basis), ("What the figures count", "The newest recommendation of each material-plant")])
-    position.append([])
+    # --- Charts: by plant ----------------------------------------------------------------------------
+    _section(sheet, "Chart: Stockout risk by plant and Excess inventory by plant")
     _table(
-        position,
-        ["Plant", "Material-plants", "At stockout risk", "Judged", "Could not be judged", "Stockout measured as of", "Stockout reading stale",
-         "Excess candidates", "Excess opportunity", "Working capital impact, adopted, all (+ cash released, - tied up)", "Working capital currency",
-         "Working capital: included", "Working capital: left out", "Currency",
-         "Inventory value (ZAR)", "Inventory value: material-plants", "Safety stock value (ZAR)", "Safety stock value: material-plants",
-         "Below reorder point", "Below reorder point: out of", "Stock on hand loaded", "Why stock figures are not available",
-         "Newest recommendation in the figures",
-         "Working capital: stock items, adopted (+ cash released, - tied up)", "Working capital: OAR, adopted (+ cash released, - tied up)",
-         "Working capital: if all eligible OAR adopted (+ cash released, - tied up)"],
+        sheet, ["Plant", "At stockout risk", "Judged", "Could not be judged", "Excess candidates", "Excess opportunity"],
         [
-            [
-                "All plants" if entry.plant is None else entry.plant, entry.figures.population, entry.figures.stockout.at_risk,
-                entry.figures.stockout.evaluated, entry.figures.stockout.insufficient_data, _iso(entry.figures.stockout.as_of),
-                "Yes" if entry.figures.stockout.stale else "No", entry.figures.excess_count, _na(entry.figures.excess_opportunity),
-                _na(entry.figures.net_rop_value_impact), entry.figures.working_capital_currency or "Not stated",
-                entry.figures.priced_count, entry.figures.working_capital_excluded_count, entry.figures.currency or "Not stated",
-                _na(entry.figures.inventory_value), entry.figures.inventory_priced_count, _na(entry.figures.safety_stock_value),
-                entry.figures.safety_stock_priced_count, _na(entry.figures.below_reorder_count), entry.figures.below_reorder_judged,
-                _iso(entry.figures.inventory_stock_as_of), entry.figures.inventory_unavailable_reason or "",
-                _iso(entry.figures.recommendation_reference_date),
-                _na(entry.figures.working_capital_stock), _na(entry.figures.working_capital_oar), _na(entry.figures.working_capital_oar_potential),
-            ]
+            ["All plants" if entry.plant is None else entry.plant, entry.figures.stockout.at_risk,
+             entry.figures.stockout.evaluated, entry.figures.stockout.insufficient_data, entry.figures.excess_count,
+             _na(entry.figures.excess_opportunity)]
             for entry in management.plant_positions
         ],
     )
 
-    status = workbook.create_sheet("Status Distribution")
-    _facts(
-        status,
-        [("Kind", management.status_distribution.kind.value), ("Basis", management.status_distribution.basis),
-         ("Measured on", _iso(management.status_distribution.measured_on)), ("Records", management.status_distribution.total)],
-    )
-    status.append([])
-    _table(status, ["Status", "Count", "Percentage"], [[r.status, r.count, _na(r.percentage)] for r in management.status_distribution.rows])
-
-    forecast = management.forecast_actual
-    forecast_sheet = workbook.create_sheet("Forecast vs Actual")
-    _facts(
-        forecast_sheet,
-        [("Status", forecast.status.value), ("Forecast run", _na(forecast.forecast_run_id)), ("Forecast total", _na(forecast.forecast_total)),
-         ("Actual total", _na(forecast.actual_total)), ("Note", forecast.note)],
-    )
-    forecast_sheet.append([])
-    if not quarterly:  # a quarterly report has the totals above only
-        _table(
-            forecast_sheet, ["Month", "Forecast", "Actual", "Material-plants"],
-            [[_iso(m.month), _na(m.forecast), _na(m.actual), m.material_count] for m in forecast.months],
-        )
-    forecast_sheet.append([])
-    if forecast.accuracy is not None:
-        _facts(
-            forecast_sheet,
-            [("Observations", forecast.accuracy.observations), ("Mean absolute error", _na(forecast.accuracy.mean_absolute_error)),
-             ("Bias as a fraction of actual demand", _na(forecast.accuracy.bias_percentage))],
-        )
-    else:
-        forecast_sheet.append(["Accuracy", NOT_AVAILABLE])
-
+    # --- Chart: Approval status ----------------------------------------------------------------------
     adoption = management.adoption
-    adoption_sheet = workbook.create_sheet("SAP Adoption")
-    _facts(
-        adoption_sheet,
-        [("Status", adoption.status.value), ("Reason", adoption.reason), ("Confirmed adoptions", _na(adoption.confirmed_adoptions)),
-         ("Recommendations awaiting a decision", adoption.pending_approvals), ("Recommendations with a change to adopt", _na(adoption.tracked)),
-         ("Adopted", _na(adoption.adopted)), ("Partially adopted", _na(adoption.partially_adopted)), ("Not adopted", _na(adoption.not_adopted)),
-         ("Pending (no SAP change recorded yet)", _na(adoption.pending)),
-         ("Adoption rate (the Overview's formula)", _na(adoption.adoption_rate))],
-    )
-    adoption_sheet.append([])
-    adoption_sheet.append(["Pending here means no SAP change evidence yet, whether or not the recommendation was approved. Approval is a separate process: see below."])
-    if adoption.stages is not None:
+    _section(sheet, "Chart: Approval status", "Where the quarter's recommendations stand in the approval chain.")
+    if adoption.stages is None:
+        sheet.append([NOT_AVAILABLE])
+    else:
         stages = adoption.stages
-        adoption_sheet.append([])
-        _table(
-            adoption_sheet, ["Approval stage of the period's recommendations (today)", "Records"],
-            [
-                ["Not yet submitted", stages.not_submitted], ["Awaiting approval", stages.awaiting_approval],
-                ["Adjusted in the chain", stages.adjusted_in_chain], ["Approved, awaiting SAP", stages.approved_awaiting_sap],
-                ["Implemented in SAP", stages.implemented_in_sap], ["Rejected or sent back", stages.rejected_or_sent_back],
-                ["Other status", stages.other], ["Total records generated in the period", stages.total],
-            ],
-        )
+        _table(sheet, ["Stage", "Recommendations"], [
+            ["Not yet submitted", stages.not_submitted], ["Awaiting approval", stages.awaiting_approval],
+            ["Adjusted in the chain", stages.adjusted_in_chain], ["Approved, awaiting SAP", stages.approved_awaiting_sap],
+            ["Implemented in SAP", stages.implemented_in_sap], ["Rejected or sent back", stages.rejected_or_sent_back],
+            ["Other status", stages.other], ["Total", stages.total],
+        ])
 
-    # A quarterly report has no trend or quarter-end position sheet: the quarter is one figure.
-    if management.trends is not None and not quarterly:
-        _write_trends_sheet(workbook, management.trends)
-    if management.performance is not None:
-        _write_performance_sheet(workbook, management.performance)
-
-    coverage = management.data_coverage
-    coverage_sheet = workbook.create_sheet("Data Coverage")
-    _facts(
-        coverage_sheet,
-        [("Latest consumption (goods issue)", _iso(coverage.latest_consumption_date)),
-         ("Staged consumption ends in", _iso(coverage.latest_consumption_month)),
-         ("Stock on hand last loaded", _iso(coverage.latest_stock_loaded_at)),
-         ("Stockout usage measured as of", _iso(coverage.stockout_usage_as_of)),
-         ("Recommendations counted", coverage.eligible_recommendations), ("Material-plants assessed", coverage.eligible_material_plants),
-         ("Figures are", "Saved month-end snapshots" if coverage.basis == "snapshot" else "Current calculations")],
+    # --- Chart: SAP adoption -------------------------------------------------------------------------
+    _section(
+        sheet, "Chart: SAP adoption",
+        "The report page's chart: the quarter's recommendations with a change to adopt (Stock item to OAR requests "
+        "handed to SAP in the quarter included). Pending here is everything with no SAP result yet, approved or not.",
     )
-    coverage_sheet.append([])
+    _facts(sheet, [
+        ("Tracked", _na(adoption.tracked)), ("Adopted", _na(adoption.adopted)),
+        ("Partially adopted", _na(adoption.partially_adopted)), ("Not adopted", _na(adoption.not_adopted)),
+        ("Pending", _na(adoption.pending)),
+        ("Adoption rate", _na(adoption.adoption_rate)),
+        ("Awaiting an approval decision", adoption.pending_approvals),
+    ])
+
+    # --- Chart: Activity in the quarter --------------------------------------------------------------
+    _section(sheet, "Chart: Activity in the quarter")
     _table(
-        coverage_sheet, ["Month", "SAP consumption data", "Recommendations generated"],
-        [[m.label, m.consumption_status.value, m.recommendations_generated] for m in coverage.months],
+        sheet, ["Activity", "Quarter total", "Unit"],
+        [[row.label, _na(row.quarter_total), row.unit] for row in management.monthly_activity.rows],
     )
-    if coverage.items:
-        coverage_sheet.append([])
-        _table(
-            coverage_sheet, ["Data", "As of", "Status", "What it means"],
-            [[item.label, item.value or NOT_AVAILABLE, item.status, item.detail or ""] for item in coverage.items],
-        )
-    coverage_sheet.append([])
-    _table(coverage_sheet, ["Limitation or warning"], [[warning] for warning in coverage.warnings])
-
-    definitions = workbook.create_sheet("Definitions")
-    _table(definitions, ["What the figures on these sheets mean"], [[definition] for definition in management.definitions])
-
-
-def _write_trends_sheet(workbook: Workbook, trends) -> None:
-    sheet = workbook.create_sheet("Trends")
-    _write_trend_months(sheet, trends)
-    _write_quarter_end(sheet, trends)
-
-
-def _write_trend_months(sheet: Worksheet, trends) -> None:
-    _table(
-        sheet,
-        ["Month", "Snapshot", "Measured on", "Valid for month-end", "Stockout reading usable", "Material-plants", "At stockout risk", "Judged",
-         "Could not be judged", "Excess candidates", "Excess opportunity", "Working capital impact (estimate)", "Change from previous month",
-         "Currency", "Inventory value (ZAR)", "Safety stock value (ZAR)", "Below reorder point", "Revision", "Calculation version", "Note"],
-        [
-            [
-                m.label, m.state, _iso(m.measured_on), "Yes" if m.month_end_valid else "No", "Yes" if m.stockout_valid else "No",
-                _na(m.population), _na(m.stockout_at_risk), _na(m.stockout_evaluated), _na(m.stockout_insufficient),
-                _na(m.excess_count), _na(m.excess_opportunity), _na(m.net_rop_value_impact), _na(m.net_rop_change_from_previous),
-                m.currency or "Not stated", _na(m.inventory_value), _na(m.safety_stock_value), _na(m.below_reorder_count),
-                _na(m.revision), m.calc_version or "", m.note or "",
-            ]
-            for m in trends.months
-        ],
-    )
-    sheet.append([])
-
-
-def _write_quarter_end(sheet: Worksheet, trends) -> None:
-    sheet.append(["Quarter-end position"])
-    for cell in sheet[sheet.max_row]:
-        cell.font = _HEADER_FONT
-    end = trends.quarter_end
-    _facts(
-        sheet,
-        [("Status", end.status.value), ("Month", end.label), ("Snapshot", end.snapshot_state), ("Measured on", _iso(end.measured_on)),
-         ("Why not available", end.reason or ""),
-         ("Latest snapshot available", end.latest_available_label or NOT_AVAILABLE),
-         ("Latest snapshot measured on", _iso(end.latest_available_measured_on))],
-    )
-    levels = [lvl for lvl in end.stock_levels if lvl.key != "safety_stock"]
-    if levels:
-        sheet.append([])
-        _table(
-            sheet, ["Stock level", "Aggregation", "Records", "Current (SAP)", "Recommended"],
-            [[lvl.label, lvl.aggregation, lvl.records, _na(lvl.current), _na(lvl.recommended)] for lvl in levels],
-        )
-    sheet.append([])
-    _table(sheet, ["Notes"], [[note] for note in trends.notes])
-    sheet.append(["Counts are positions on a date: they are shown per month and never added into a quarter total."])
-
-
-def _write_performance_sheet(workbook: Workbook, performance) -> None:
-    """The last months' recommendation volume, dated approval activity and month-end excess, one row per month. A cell reading
-    'Not available' is a month with no figure (before the history began, not started, or no valid month-end snapshot)."""
-    sheet = workbook.create_sheet("Performance Trends")
-    _table(
-        sheet,
-        ["Month", "State", "Recommendation records", "Distinct material-plants", "Sent for approval", "Approval decisions", "Rejections", "Sent back",
-         "Excess snapshot", "Excess material-plants", "Excess opportunity (estimate)", "Currency"],
-        [
-            [
-                m.label, m.state, _na(m.records_generated), _na(m.material_plants_generated), _na(m.submitted), _na(m.approved),
-                _na(m.rejected), _na(m.sent_back), m.excess_state, _na(m.excess_count), _na(m.excess_opportunity), m.currency or "Not stated",
-            ]
-            for m in performance.months
-        ],
-    )
-    sheet.append([])
-    sheet.append(["Records are recommendation runs; distinct material-plants count each once. Approval events are counted in the month they happened, from the dated approval history."])
-    sheet.append(["Excess is shown only for a month with a final snapshot valid for its end. A month with no figure is not zero."])
-    sheet.append([])
-    _table(sheet, ["Notes"], [[note] for note in performance.notes])

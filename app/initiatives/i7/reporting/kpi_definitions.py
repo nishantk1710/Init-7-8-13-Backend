@@ -17,7 +17,10 @@ Inventory Planning Overview's own, so the report and the Overview cannot disagre
   inside the half-open period. This is what "recommendations generated" and the status distribution count.
 * *The newest recommendation of each material-plant generated in the period* -- what the position figures (stockout,
   excess, working capital) count, so a material-plant regenerated within the period is not counted twice. This is
-  the Overview's own "latest per material-plant" rule, applied inside the period.
+  the Overview's own "latest per material-plant" rule, applied inside the period -- **plus the recommendations carried
+  forward into it** (:func:`carried_forward_ids`): a material-plant in approval or waiting for SAP is protected, so
+  the period's run does not regenerate it and it has no row dated in the period. Without this it would vanish from
+  the period's report, and its approval, adoption and working capital in the period with it.
 
 **What kind of figure each one is** (see ``MetricKind``): recommendations generated is an EVENT in the period;
 pending approval is a STATUS AS OF the cutoff; stockout risk is a MEASUREMENT on the usage build date; excess and
@@ -31,11 +34,12 @@ but never presented as the period's position, and never read as "no risk".
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import NamedTuple
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, and_, exists, func, or_, select, union
+from sqlalchemy.orm import aliased
 from sqlalchemy.orm import Session
 
 from app.api.i7.recommendations import _apply_filters, _listed_in_app, _portfolio_currency
@@ -50,7 +54,8 @@ from app.initiatives.i7.kpi_formulas.working_capital import (
     working_capital_impact,
 )
 from app.initiatives.i7.stockout_risk.counts import stockout_risk_counts
-from app.models.i7_recommendation import Recommendation, SapAdoptionResult
+from app.initiatives.i7.recommendations.types import PROTECTED_STATUSES, LifecycleStatus
+from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, SapAdoptionResult
 from app.schemas.i7.reports import PositionFigures, StockoutPosition
 
 #: How far from the report's cutoff a stockout measurement can be and still speak for the period.
@@ -71,7 +76,7 @@ def _in_period(period_start: date | None, exclusive_end: date):
     return (Recommendation.generated_at >= period_start, upper) if period_start is not None else (upper,)
 
 
-def newest_in_period_ids(period_start: date | None, exclusive_end: date):
+def _generated_in_period_ids(period_start: date | None, exclusive_end: date):
     """The id of the newest recommendation of each material-plant generated in the period (or, with no
     ``period_start``, before its end). ``id`` is an auto-increment, so the highest id of a material-plant is its
     newest."""
@@ -82,7 +87,90 @@ def newest_in_period_ids(period_start: date | None, exclusive_end: date):
     )
 
 
+#: Protected statuses (the generation's own set: in the approval chain, or approved and waiting for SAP), as stored.
+_PROTECTED = tuple(sorted(status.value for status in PROTECTED_STATUSES))
+
+
+def _as_date(value: date) -> date:
+    return value.date() if isinstance(value, datetime) else value
+
+
+def carried_forward_ids(period_start: date, exclusive_end: date):
+    """Recommendations carried forward into the period: the newest row of a material-plant that has **no** row
+    generated in the period, generated before it, and still part of the period's work --
+
+    * it is in a protected status now (in the approval chain, or approved and waiting for SAP) -- the reason the
+      period's run left it alone -- unless it is waiting for SAP and its newest adoption result was already final
+      before the period began (its SAP outcome belongs to an earlier quarter); or
+    * someone acted on it in the period (an approval-ledger entry dated in it), e.g. it was rejected or approved.
+
+    So an item approved, or adopted in SAP, in this quarter counts in this quarter however long ago it was generated,
+    and an item finished in an earlier quarter does not come back into later ones.
+    """
+    start = _as_date(period_start)
+    # Every table gets its own alias, so no subquery can correlate to a caller's own ``i7_recommendation`` (the
+    # population is used inside many outer queries over that table).
+    carried = aliased(Recommendation, name="carried")
+    newer = aliased(Recommendation, name="newer")
+    earlier = aliased(Recommendation, name="earlier")
+    result = aliased(SapAdoptionResult, name="result")
+    latest_result = aliased(SapAdoptionResult, name="latest_result")
+    ledger = aliased(ApprovalLedgerEntry, name="ledger")
+
+    generated_in_period = exists().where(
+        newer.sap_material_number == carried.sap_material_number,
+        newer.sap_plant_code == carried.sap_plant_code,
+        newer.generated_at >= period_start,
+        newer.generated_at < exclusive_end,
+    )
+    newest_before = (
+        select(func.max(earlier.id))
+        .where(earlier.generated_at < period_start)
+        .group_by(earlier.sap_material_number, earlier.sap_plant_code)
+    )
+    newest_result_id = (
+        select(func.max(latest_result.id))
+        .where(latest_result.recommendation_id == carried.recommendation_id)
+        .correlate(carried)  # two levels down (inside the EXISTS), so it is not correlated automatically
+        .scalar_subquery()
+    )
+    sap_outcome_final_before = exists().where(
+        result.id == newest_result_id,
+        result.finalised_on.is_not(None),
+        result.finalised_on < start,
+    )
+    still_open = and_(
+        carried.status.in_(_PROTECTED),
+        ~and_(carried.status == LifecycleStatus.SAP_EXECUTION_PENDING.value, sap_outcome_final_before),
+    )
+    acted_on_in_period = exists().where(
+        ledger.recommendation_id == carried.recommendation_id,
+        ledger.timestamp >= period_start,
+        ledger.timestamp < exclusive_end,
+    )
+    return select(carried.id).where(
+        carried.id.in_(newest_before),
+        ~generated_in_period,
+        or_(still_open, acted_on_in_period),
+    )
+
+
+def newest_in_period_ids(period_start: date | None, exclusive_end: date, *, carry_forward: bool = True):
+    """The report's population: one recommendation per material-plant -- the newest generated in the period, plus
+    those carried forward into it (:func:`carried_forward_ids`). With no ``period_start`` (a month-end position) it
+    is the newest generated before the end, which already includes every carried-forward row.
+
+    ``carry_forward=False`` is for counts of what was *generated* in the period (e.g. per month): a carried-forward
+    recommendation was generated earlier, so it is never counted as generated again."""
+    in_period = _generated_in_period_ids(period_start, exclusive_end)
+    if period_start is None or not carry_forward:
+        return in_period
+    return union(in_period, carried_forward_ids(period_start, exclusive_end))
+
+
 def _newest_in_period(statement: Select, period_start: date | None, exclusive_end: date) -> Select:
+    # Membership is the population's alone: callers must not also bound ``generated_at`` (e.g. through
+    # ``_apply_filters``' generated_from/to), or the recommendations carried forward into the period would drop out.
     """Restrict ``statement`` to the newest recommendation of each material-plant generated IN the period -- the report's
     "latest eligible recommendation". Not the newest overall (``_latest_only``): a row generated after the period ends
     must not push a material-plant out of a closed period's tables. A manual run inside the period that regenerated a
@@ -155,7 +243,7 @@ def eligible_oar_material_plants(session: Session, period_start: date, exclusive
     statement = _newest_in_period(
         _apply_filters(
             select(Recommendation.id), status=None, plant=None, material=None, demand_class=None, is_oar=None, confidence=None,
-            criticality=None, generated_from=period_start, generated_to=exclusive_end, demand_type="oar", has_recommended=True,
+            criticality=None, generated_from=None, generated_to=None, demand_type="oar", has_recommended=True,
         ).where(_listed_in_app()),
         period_start,
         exclusive_end,
@@ -173,7 +261,7 @@ def eligible_oar_rows(session: Session, period_start: date, exclusive_end: date)
     statement = _newest_in_period(
         _apply_filters(
             select(Recommendation), status=None, plant=None, material=None, demand_class=None, is_oar=None, confidence=None,
-            criticality=None, generated_from=period_start, generated_to=exclusive_end, demand_type="oar", has_recommended=True,
+            criticality=None, generated_from=None, generated_to=None, demand_type="oar", has_recommended=True,
             conversion_eligibility=ELIGIBLE,
         ).where(_listed_in_app()),
         period_start,
@@ -188,7 +276,7 @@ def adopted_rows(session: Session, period_start: date, exclusive_end: date) -> l
     statement = _newest_in_period(
         _apply_filters(
             select(Recommendation), status=None, plant=None, material=None, demand_class=None, is_oar=None, confidence=None,
-            criticality=None, generated_from=period_start, generated_to=exclusive_end, adopted_in_sap=True,
+            criticality=None, generated_from=None, generated_to=None, adopted_in_sap=True,
         ).where(_listed_in_app()),
         period_start,
         exclusive_end,
@@ -247,7 +335,7 @@ def min_max_conversion(session: Session, period_start: date, exclusive_end: date
         return _newest_in_period(
             _apply_filters(
                 select(Recommendation.id), status=None, plant=None, material=None, demand_class=None, is_oar=None, confidence=None,
-                criticality=None, generated_from=period_start, generated_to=exclusive_end, demand_type="oar", **more,
+                criticality=None, generated_from=None, generated_to=None, demand_type="oar", **more,
             ).where(_listed_in_app()),
             period_start,
             exclusive_end,
@@ -331,7 +419,7 @@ def actionable_generated_by_month(session: Session, period_start: date, exclusiv
         tracked = _apply_filters(
             select(Recommendation.id), status=None, plant=None, material=None, demand_class=None, is_oar=None, confidence=None,
             criticality=None, generated_from=None, generated_to=None, actionable=True,
-        ).where(Recommendation.id.in_(newest_in_period_ids(lo, hi)))
+        ).where(Recommendation.id.in_(newest_in_period_ids(lo, hi, carry_forward=False)))
         counts[(year, month)] = count_of(session, tracked)
         year, month = year + (month == 12), month % 12 + 1
     return counts

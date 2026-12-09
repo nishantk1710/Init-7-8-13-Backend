@@ -185,8 +185,29 @@ def build_recommendations_workbook(
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = sheet_name
+    write_sheet(sheet, rows, columns)
+    out = BytesIO()
+    workbook.save(out)
+    out.seek(0)
+    return out
+
+
+def write_sheet(
+    sheet,
+    rows: Iterable[Mapping[str, object]],
+    columns: Sequence[str],
+    *,
+    quantity_columns: frozenset[str] = frozenset(),
+    money_columns: frozenset[str] = frozenset(),
+    wrap_columns: frozenset[str] = frozenset(),
+) -> int:
+    """Write ``rows`` into the empty ``sheet`` in the export layout (styled header, number formats, "null" for a missing
+    value, text kept as text, frozen header, filter arrows). Returns the number of rows written. ``quantity_columns`` /
+    ``money_columns`` / ``wrap_columns`` name further columns formatted like the export's own."""
+    quantities = _QUANTITY_COLUMNS | quantity_columns
+    money = _MONEY_COLUMNS | money_columns
+    wrapped = [columns.index(name) + 1 for name in (REASON, *sorted(wrap_columns)) if name in columns]
     sheet.append(list(columns))
-    reason_column = columns.index(REASON) + 1 if REASON in columns else None
 
     count = 0
     for row in rows:
@@ -202,12 +223,12 @@ def build_recommendations_workbook(
             if isinstance(value, str):
                 # A text cell is always text: openpyxl would turn a leading "=" into a formula.
                 cell.data_type = "s"
-            elif name in _QUANTITY_COLUMNS:
+            elif name in quantities:
                 cell.number_format = _quantity_format(value)
-            elif name in _MONEY_COLUMNS:
+            elif name in money:
                 cell.number_format = _MONEY_FORMAT
-        if reason_column is not None:
-            sheet.cell(row=excel_row, column=reason_column).alignment = Alignment(wrap_text=True, vertical="top")
+        for column in wrapped:
+            sheet.cell(row=excel_row, column=column).alignment = Alignment(wrap_text=True, vertical="top")
 
     for cell in sheet[1]:
         cell.font = _HEADER_FONT
@@ -216,12 +237,8 @@ def build_recommendations_workbook(
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
     sheet.row_dimensions[1].height = 32
     for index, name in enumerate(columns, start=1):
-        sheet.column_dimensions[get_column_letter(index)].width = _WIDTHS.get(name, 16)
+        sheet.column_dimensions[get_column_letter(index)].width = _WIDTHS.get(name, 60 if name in wrap_columns else 16)
     sheet.freeze_panes = "A2"
     # The filter arrows on the header row, covering the data (just the header when there are no rows).
     sheet.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{max(count + 1, 2)}"
-
-    out = BytesIO()
-    workbook.save(out)
-    out.seek(0)
-    return out
+    return count

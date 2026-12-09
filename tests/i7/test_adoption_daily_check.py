@@ -512,8 +512,8 @@ def test_stock_to_oar_still_on_min_max_after_the_window_is_not_adopted(factory, 
     assert summary(factory, key).status == "NOT_ADOPTED"
 
 
-def test_stock_to_oar_results_stay_out_of_the_recommendation_counts(factory, sap):
-    """Tracked in the same table, but under REV-<id>: the recommendation adoption counts never include them."""
+def test_stock_to_oar_results_count_in_the_monthly_adoptions(factory, sap):
+    """Tracked in the same table, under REV-<id>: Stock item to OAR results are counted in adoptions per month."""
     from app.initiatives.i7.reporting.monthly_activity import _adoptions_by_month
 
     with factory() as session:
@@ -523,7 +523,7 @@ def test_stock_to_oar_results_stay_out_of_the_recommendation_counts(factory, sap
 
     with factory() as session:
         assert summary(factory, key).status == "ADOPTED"
-        assert _adoptions_by_month(session, date(2026, 10, 1), date(2026, 11, 1)) == {}
+        assert _adoptions_by_month(session, date(2026, 10, 1), date(2026, 11, 1)) == {(2026, 10): 1}
 
 
 # --- plants, repeats, failures ---------------------------------------------------------------------------------------
