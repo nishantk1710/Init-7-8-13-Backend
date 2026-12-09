@@ -25,7 +25,7 @@ from app.initiatives.i8.assistant_verdict.rules import (
     DEARER_THAN_NEW,
     NO_CONCERN,
     QUESTIONED,
-    STACKED_UNORDERED,
+    STOCK_COVERED,
     Finding,
 )
 from app.initiatives.i8.config import I8Settings
@@ -106,11 +106,11 @@ class TestTheTableRemembersOneLineOnce:
         stored(
             db,
             status=STATUS_JUDGED,
-            rule_codes="STACKED_UNORDERED",
-            findings_json='[{"code":"STACKED_UNORDERED","headline":"h","detail":"d","evidence":["e"]}]',
+            rule_codes="STOCK_COVERED",
+            findings_json='[{"code":"STOCK_COVERED","headline":"h","detail":"d","evidence":["e"]}]',
         )
         got = store.read(db, [("1000000001", "10")])[("1000000001", "10")]
-        assert got.rule_codes == ("STACKED_UNORDERED",)
+        assert got.rule_codes == ("STOCK_COVERED",)
         assert got.findings[0]["headline"] == "h"
 
     def test_a_key_nobody_captured_is_simply_absent(self, db) -> None:
@@ -205,7 +205,7 @@ class TestJudgingOnceThePriceArrives:
             db,
             raised_on=date(2026, 12, 1),
             findings_json=(
-                '[{"code":"STACKED_UNORDERED","headline":"3 repairs already waiting",'
+                '[{"code":"STOCK_COVERED","headline":"There were enough on the shelf that day",'
                 '"detail":"d","evidence":["PR-x"]}]'
             ),
         )
@@ -215,7 +215,7 @@ class TestJudgingOnceThePriceArrives:
         )
         runner.judge_waiting(db, cfg(), today=date(2026, 12, 8))
         codes = (row.rule_codes or "").split("|")
-        assert STACKED_UNORDERED in codes, "the capture sitting's finding was lost"
+        assert STOCK_COVERED in codes, "the capture sitting's finding was lost"
         assert DEARER_THAN_NEW in codes, "the price sitting's finding is missing"
 
     def test_a_carried_finding_is_not_recorded_twice(self, db, monkeypatch) -> None:

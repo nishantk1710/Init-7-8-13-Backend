@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from datetime import date
+from decimal import Decimal
 from typing import Annotated, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -485,6 +486,52 @@ def _row_verdict_word(row: RepairLine | RepairRequest, stored: dict) -> str:
     return _verdict_word(stored.get(key) if key else None)
 
 
+#: The two rules that name a cost, and how each turns into one. Ruled by the
+#: TL on 9-Dec-2026, which is also why the other three rules went: a finding
+#: nobody can put a figure on is an argument, not a finding.
+STOCK_COVERED = "STOCK_COVERED"
+DEARER_THAN_NEW = "DEARER_THAN_NEW"
+
+
+def _avoided_value(row) -> Decimal | None:
+    """What a questioned decision would have avoided spending.
+
+    Avoided cost, NOT money recovered: the purchase happened and nobody got
+    anything back. The column is worded to match.
+
+    Worked out from the figures stored on the day rather than kept in a column
+    of its own, so it cannot drift from them -- every input is frozen, so the
+    answer is too, and no migration was needed to add it.
+
+    One value per line, never one per rule. Only one of the two can apply to a
+    given line anyway -- the first is a new-purchase rule and the second a
+    repair rule -- but the point stands if a third is ever added: two rules
+    firing on one line does not mean two purchases were avoidable.
+    """
+    if row.status != "JUDGED" or row.outcome != "QUESTIONED":
+        return None
+    quantity = row.quantity
+    if quantity is None or quantity <= 0:
+        return None
+    codes = set(row.rule_codes)
+
+    if STOCK_COVERED in codes:
+        # The whole purchase: it need not have been raised at all. The order's
+        # own price where it has one -- a new purchase is judged before its PO
+        # exists, so often it does not -- else what SAP says one costs.
+        price = row.line_value if row.line_value is not None else row.new_price
+        return quantity * price if price and price > 0 else None
+
+    if DEARER_THAN_NEW in codes:
+        # The EXCESS only. Repairing was not itself avoidable; paying more than
+        # a replacement was. The rule cannot fire without both figures.
+        if row.line_value is None or row.new_price is None:
+            return None
+        return quantity * (row.line_value - row.new_price)
+
+    return None
+
+
 def _verdict_figures(row) -> VerdictFigures:
     """The day's figures, as they were written down. Served on every stored
     row, judged or not: a line still waiting for its price has a shelf and an
@@ -513,6 +560,7 @@ def _verdict_update(chain: RepairChain, row) -> dict:
         return {"verdict": word}
 
     figures = _verdict_figures(row)
+    avoided = _avoided_value(row)
 
     if row.session_id:
         return {"verdict": word, "verdict_captured": row.capture_kind, "verdict_figures": figures}
@@ -524,6 +572,7 @@ def _verdict_update(chain: RepairChain, row) -> dict:
     return {
         "verdict": word,
         "verdict_figures": figures,
+        "verdict_avoided_value": avoided,
         "verdict_headline": findings[0]["headline"] if findings else row.reason,
         "verdict_rules": tuple(row.rule_codes),
         "verdict_findings": tuple(findings),

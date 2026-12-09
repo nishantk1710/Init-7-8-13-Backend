@@ -318,97 +318,6 @@ class TestBuyingNewWhileTheShelfHadSome:
         assert verdict.outcome == rules.CANNOT_TELL
 
 
-class TestBuyingNewWhileSomethingWasOnOrder:
-    def test_it_fires_when_enough_was_on_order(self) -> None:
-        verdict = rules.judge(facts(quantity=D("2"), open_po_on_day=D("5"), open_po_lines=1))
-        assert rules.SUPPLY_ON_ORDER in verdict.codes
-
-    def test_it_does_not_fire_when_what_was_on_order_fell_short(self) -> None:
-        verdict = rules.judge(facts(quantity=D("8"), open_po_on_day=D("5"), open_po_lines=1))
-        assert rules.SUPPLY_ON_ORDER not in verdict.codes
-
-    def test_it_reads_dependable_supply_not_everything_left_open(self) -> None:
-        """open_po_all carries the late and undated orders and no rule reads it."""
-        verdict = rules.judge(
-            facts(quantity=D("2"), open_po_on_day=D("0"), open_po_all=D("99"))
-        )
-        assert rules.SUPPLY_ON_ORDER not in verdict.codes
-
-
-class TestTheFindingShowsWhichOrders:
-    """The TL's ruling, 9-Dec-2026: a finding that asserts "14 already ordered
-    across 2 line(s)" tells a reader to believe it or not. It has to name the
-    orders, so they can go and look."""
-
-    def _finding(self, **over):
-        over.setdefault("quantity", D("1"))
-        over.setdefault("open_po_on_day", D("14"))
-        over.setdefault("open_po_lines", 2)
-        verdict = rules.judge(facts(**over))
-        return next(f for f in verdict.findings if f.code == rules.SUPPLY_ON_ORDER)
-
-    def test_without_the_documents_it_still_states_its_case(self) -> None:
-        """The price sitting holds none, and a finding with no working is
-        better than a finding with an empty table under it."""
-        assert self._finding().table is None
-
-    def test_it_names_each_order_with_its_dates(self) -> None:
-        lines = [
-            po(created="2025-11-01", promised="2026-06-01", ordered="10", number="4500000001"),
-            po(created="2025-12-01", promised="2026-07-01", ordered="4", number="4500000002"),
-        ]
-        table = self._finding(po_lines=lines).table
-
-        assert table is not None
-        assert table.columns[0] == "Purchase order"
-        assert [r[0] for r in table.rows] == ["4500000001/10", "4500000002/10"]
-        assert [r[2] for r in table.rows] == ["2026-06-01", "2026-07-01"]
-
-    def test_the_total_is_the_sum_of_the_rows_above_it(self) -> None:
-        """A reader adds the column up. The line underneath has to agree with
-        their arithmetic, not with a figure they cannot see."""
-        lines = [
-            po(created="2025-11-01", promised="2026-06-01", ordered="10", number="4500000001"),
-            po(created="2025-12-01", promised="2026-07-01", ordered="4", number="4500000002"),
-        ]
-        table = self._finding(po_lines=lines).table
-
-        counted = sum(D(r[4].replace(",", "")) for r in table.rows if r[4] != "--")
-        assert counted == D("14")
-        assert table.total.startswith("14 counted across 2 line(s)")
-
-    def test_an_order_that_did_not_count_is_listed_with_the_reason(self) -> None:
-        """Not dropped. A reader who can see a line of this part open in SAP
-        and cannot see why it was ignored has been given an argument."""
-        lines = [
-            po(created="2025-11-01", promised="2026-06-01", ordered="14", number="4500000001"),
-            po(created="2025-11-01", promised="2025-01-01", ordered="99", number="4500000002"),
-        ]
-        table = self._finding(po_lines=lines).table
-
-        late = next(r for r in table.rows if r[0] == "4500000002/10")
-        assert late[4] == "--"
-        assert "already late" in late[5]
-
-    def test_it_says_so_when_the_orders_have_moved_since_the_day(self) -> None:
-        """A row judged again after a rule change rebuilds its working from
-        today's documents against figures recorded days ago. Where the two no
-        longer agree, neither is allowed to quietly win."""
-        lines = [po(created="2025-11-01", promised="2026-06-01", ordered="10")]
-        table = self._finding(po_lines=lines, open_po_on_day=D("14")).table
-
-        assert "The figure recorded on the day was 14" in table.note
-
-    def test_a_part_with_many_orders_says_how_many_it_left_out(self) -> None:
-        lines = [po(created="2025-11-01", promised="2026-06-01", ordered="14")] + [
-            po(created=None, number=f"45000001{n:02d}") for n in range(12)
-        ]
-        table = self._finding(po_lines=lines).table
-
-        assert len(table.rows) == rules.MAX_WORKING_ROWS
-        assert "further line(s)" in table.note
-
-
 class TestTheStockFindingShowsItsArithmetic:
     def test_it_shows_what_came_back_off_todays_shelf(self) -> None:
         moves = [
@@ -441,30 +350,6 @@ class TestTheStockFindingShowsItsArithmetic:
         assert next(f for f in verdict.findings if f.code == rules.STOCK_COVERED).table is None
 
 
-class TestBuyingNewWhileARepairWasOut:
-    def test_it_fires_when_the_repair_was_still_inside_its_promised_date(self) -> None:
-        verdict = rules.judge(facts(peers=(peer(due_date=date(2026, 6, 1)),)))
-        assert rules.REPAIR_DUE_BACK in verdict.codes
-
-    def test_it_does_not_fire_when_the_repair_was_already_late(self) -> None:
-        """Of 44 open repair lines on prod, 21 were overdue. A repair being in
-        flight is true of most purchases, and buying is usually right."""
-        verdict = rules.judge(facts(peers=(peer(due_date=date(2025, 6, 1)),)))
-        assert rules.REPAIR_DUE_BACK not in verdict.codes
-
-    def test_it_does_not_fire_when_nobody_promised_a_date(self) -> None:
-        verdict = rules.judge(facts(peers=(peer(due_date=None),)))
-        assert rules.REPAIR_DUE_BACK not in verdict.codes
-
-    def test_a_repair_received_before_the_day_was_not_out(self) -> None:
-        verdict = rules.judge(facts(peers=(peer(received_on=date(2025, 9, 1)),)))
-        assert rules.REPAIR_DUE_BACK not in verdict.codes
-
-    def test_a_repair_raised_after_the_purchase_was_not_out_either(self) -> None:
-        verdict = rules.judge(facts(peers=(peer(raised_on=date(2026, 5, 1)),)))
-        assert rules.REPAIR_DUE_BACK not in verdict.codes
-
-
 class TestSendingForRepair:
     def test_dearer_than_a_new_one_is_questioned(self) -> None:
         verdict = rules.judge(
@@ -483,28 +368,14 @@ class TestSendingForRepair:
         verdict = rules.judge(facts(line_type=REPAIR, line_value=D("1500"), new_price=None))
         assert rules.DEARER_THAN_NEW not in verdict.codes
 
-    def test_two_repairs_already_waiting_unordered_is_questioned(self) -> None:
+    def test_repairs_waiting_unordered_are_no_longer_questioned(self) -> None:
+        """A rule for this existed until 9-Dec-2026 and the TL cut it: nobody
+        could put a figure on what it would have avoided."""
         waiting = (
             peer(key="a", ordered_on=None, raised_on=date(2025, 1, 1)),
             peer(key="b", ordered_on=None, raised_on=date(2025, 2, 1)),
         )
-        verdict = rules.judge(facts(line_type=REPAIR, peers=waiting))
-        assert rules.STACKED_UNORDERED in verdict.codes
-
-    def test_one_repair_waiting_is_a_queue_not_a_finding(self) -> None:
-        waiting = (peer(key="a", ordered_on=None, raised_on=date(2025, 1, 1)),)
-        verdict = rules.judge(facts(line_type=REPAIR, peers=waiting))
-        assert rules.STACKED_UNORDERED not in verdict.codes
-
-    def test_repairs_that_were_all_ordered_are_not_a_backlog(self) -> None:
-        """Several repairs open at once is ordinary where a site runs identical
-        units. It counts only together with nobody ordering them."""
-        ordered = (
-            peer(key="a", ordered_on=date(2025, 2, 1)),
-            peer(key="b", ordered_on=date(2025, 3, 1)),
-        )
-        verdict = rules.judge(facts(line_type=REPAIR, peers=ordered))
-        assert rules.STACKED_UNORDERED not in verdict.codes
+        assert rules.judge(facts(line_type=REPAIR, peers=waiting)).outcome == rules.NO_CONCERN
 
 
 class TestTheThingsThatMustNeverBeFindings:

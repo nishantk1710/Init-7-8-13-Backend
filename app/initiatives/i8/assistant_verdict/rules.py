@@ -37,8 +37,8 @@ cycle -- swap in the good unit, send the failed one out. No repair rule below
 reads stock.
 
 **Several repairs open at once is not a finding.** Normal where a site runs
-identical units. It counts only together with nobody ordering them, which is
-:data:`STACKED_UNORDERED`.
+identical units. A rule for it existed until 9-Dec-2026 and fired only when
+nobody had ordered any of them; it went with the other two the TL cut.
 
 **Stock is never a reason to criticise a purchase unless it stayed above the
 reorder point.** Buying to keep MARC-MINBE covered is the buyer doing their
@@ -77,34 +77,22 @@ OUTCOMES = (VIA_ASSISTANT, NO_CONCERN, QUESTIONED, CANNOT_TELL)
 #: point. New purchases only.
 STOCK_COVERED = "STOCK_COVERED"
 
-#: Bought new while enough was already on order and not yet delivered. New
-#: purchases only.
-SUPPLY_ON_ORDER = "SUPPLY_ON_ORDER"
-
-#: Bought new while a repair of the same part was out and still INSIDE its
-#: promised date. Past the promised date, buying is usually the right call --
-#: see the signals module: of 44 open repair PO lines, 21 were overdue and 19
-#: had no promised date at all.
-REPAIR_DUE_BACK = "REPAIR_DUE_BACK"
-
 #: Sent for repair at more than a new one costs. Repairs only.
 DEARER_THAN_NEW = "DEARER_THAN_NEW"
 
-#: Raised a repair while others for the same part were already waiting with no
-#: purchase order. Duplication AND backlog, never duplication alone.
-STACKED_UNORDERED = "STACKED_UNORDERED"
-
+#: Two rules since 9-Dec-2026, down from five. Ruled by the TL: only these two
+#: question a line, because only these two name a cost somebody could actually
+#: have avoided, and a number nobody can put a figure on is an argument rather
+#: than a finding.
+#:
+#: The three that went -- enough already on order, a repair due back, and
+#: repairs piling up unordered -- now produce NO FINDING AT ALL rather than a
+#: quieter one. A "No concern" verdict with warning cards underneath is the
+#: same mixed message the register's signals were removed for on the same day.
 RULE_CODES: tuple[str, ...] = (
     STOCK_COVERED,
-    SUPPLY_ON_ORDER,
-    REPAIR_DUE_BACK,
     DEARER_THAN_NEW,
-    STACKED_UNORDERED,
 )
-
-#: How many waiting requests it takes before a backlog is worth naming. Two:
-#: one waiting is a queue, two for one part is a queue nobody is working.
-BACKLOG_MINIMUM = 2
 
 
 @dataclass(frozen=True)
@@ -252,65 +240,6 @@ def _d(value: date | None) -> str:
     return value.isoformat() if value else "not recorded"
 
 
-def _order_working(facts: LineFacts, day: date) -> EvidenceTable | None:
-    """Which orders made up the figure, and what the rest of them were doing.
-
-    The lines that COUNTED lead, because "which 14" is the question being
-    asked. The ones that did not follow, with the reason against each: a
-    reader who can see a line of this part sitting open and cannot see why it
-    was ignored has been given an argument, not a working.
-    """
-    if not facts.po_lines:
-        return None
-    working = asof.po_contributions(list(facts.po_lines), day)
-    counted = [c for c in working if c.counted > 0]
-    if not counted:
-        # The rule fired on a figure no line accounts for. Showing an empty
-        # table under it would be worse than showing none.
-        return None
-
-    rest = [c for c in working if c.counted == 0]
-    shown = (counted + rest)[:MAX_WORKING_ROWS]
-
-    # The total is summed from the rows SHOWN ABOVE IT, never quoted from the
-    # stored figure. A reader adds the column up; if the answer underneath
-    # disagrees with their arithmetic the working has achieved the opposite of
-    # its purpose. Where the stored figure differs -- the orders moved in SAP
-    # between the day being recorded and this verdict being written -- the
-    # note says so outright rather than letting one of the two quietly win.
-    counted_total = sum((c.counted for c in counted), Decimal(0))
-    notes = []
-    if len(working) > len(shown):
-        notes.append(
-            f"{len(working) - len(shown)} further line(s) of this part are not shown; "
-            "none of them counted."
-        )
-    if facts.open_po_on_day != counted_total:
-        notes.append(
-            f"The figure recorded on the day was {_n(facts.open_po_on_day)}. These orders "
-            "have changed in SAP since, so the lines below no longer add up to it."
-        )
-    return EvidenceTable(
-        columns=("Purchase order", "Created", "Promised back", "Ordered", "Counted", "Why"),
-        rows=tuple(
-            (
-                f"{c.po_number}/{c.po_item}",
-                _d(c.created_on),
-                _d(c.promised),
-                _n(c.ordered),
-                _n(c.counted) if c.counted > 0 else "--",
-                c.note or "Open, in date, and not yet received",
-            )
-            for c in shown
-        ),
-        total=(
-            f"{_n(counted_total)} counted across {len(counted)} line(s), "
-            f"against {_n(facts.quantity)} asked for"
-        ),
-        note=" ".join(notes) or None,
-    )
-
-
 def _stock_working(facts: LineFacts, day: date) -> EvidenceTable | None:
     """The rewind as arithmetic: today's shelf, less what has moved since.
 
@@ -373,52 +302,6 @@ def _new_purchase_findings(facts: LineFacts) -> list[Finding]:
                 )
             )
 
-    # --- it was already on order -----------------------------------------
-    if facts.po_dating_known and facts.quantity > 0 and facts.open_po_on_day >= facts.quantity:
-        found.append(
-            Finding(
-                code=SUPPLY_ON_ORDER,
-                headline="Enough was already on order that day",
-                detail=(
-                    f"{_n(facts.open_po_on_day)} already ordered, not yet delivered and "
-                    f"still inside the date the vendor promised, across "
-                    f"{facts.open_po_lines} line(s) when this was raised -- against "
-                    f"{_n(facts.quantity)} asked for. The assistant would have shown the "
-                    "open order rather than starting a second one."
-                ),
-                evidence=(
-                    f"Open purchase-order quantity rebuilt as at {day}",
-                    f"{facts.open_po_lines} line(s) created before that day, not yet "
-                    "received, and not yet late",
-                ),
-                table=_order_working(facts, day),
-            )
-        )
-
-    # --- a repair was coming back, and was not late ----------------------
-    for peer in facts.peers:
-        if peer.line_type != REPAIR or not peer.open_on(day):
-            continue
-        if peer.due_date is None or peer.due_date < day:
-            continue  # late, or never promised: buying was probably right
-        found.append(
-            Finding(
-                code=REPAIR_DUE_BACK,
-                headline="A repair of this part was due back",
-                detail=(
-                    f"A repair raised {peer.raised_on} was promised for {peer.due_date}, "
-                    f"{(peer.due_date - day).days} days after this was raised, and was "
-                    "not yet late. The assistant would have shown the repair and asked "
-                    "whether it covered the need."
-                ),
-                evidence=(
-                    f"{peer.key} -- raised {peer.raised_on}, promised {peer.due_date}",
-                    f"Still open on {day}",
-                ),
-            )
-        )
-        break
-
     return found
 
 
@@ -450,46 +333,6 @@ def _repair_findings(facts: LineFacts) -> list[Finding]:
                 evidence=(
                     f"Unit net price on this line -- {facts.line_value:,.2f}",
                     f"MBEW moving average at this plant -- {facts.new_price:,.2f}",
-                ),
-            )
-        )
-
-    # --- piling repairs onto a queue nobody is working --------------------
-    waiting = [p for p in facts.peers if p.line_type == REPAIR and p.unordered_on(day)]
-    if len(waiting) >= BACKLOG_MINIMUM:
-        oldest = min((p for p in waiting if p.raised_on), key=lambda p: p.raised_on, default=None)
-        found.append(
-            Finding(
-                code=STACKED_UNORDERED,
-                headline=f"{len(waiting)} repairs of this part were already waiting unordered",
-                detail=(
-                    (
-                        f"The oldest had been waiting {(day - oldest.raised_on).days} days "
-                        if oldest and oldest.raised_on
-                        else "None of them had a purchase order "
-                    )
-                    + "when this one was raised. Several repairs of one part is ordinary "
-                    "where a site runs identical units; several nobody has ordered is not."
-                ),
-                evidence=tuple(
-                    f"{p.key} -- raised {p.raised_on or 'date not recorded'}, not ordered"
-                    for p in waiting[:MAX_WORKING_ROWS]
-                ),
-                table=EvidenceTable(
-                    columns=("Requisition", "Raised", "Status"),
-                    rows=tuple(
-                        (p.key, _d(p.raised_on), "No purchase order")
-                        for p in waiting[:MAX_WORKING_ROWS]
-                    ),
-                    total=f"{len(waiting)} repair(s) of this part waiting with no order",
-                    # It listed five and said nothing about the rest, so a part
-                    # with twenty waiting read exactly like one with five.
-                    note=(
-                        f"{len(waiting) - MAX_WORKING_ROWS} further waiting repair(s) "
-                        "are not shown."
-                        if len(waiting) > MAX_WORKING_ROWS
-                        else None
-                    ),
                 ),
             )
         )

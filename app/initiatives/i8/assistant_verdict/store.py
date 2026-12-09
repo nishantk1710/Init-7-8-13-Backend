@@ -55,6 +55,9 @@ class StoredVerdict:
     # The rest of the day's record. Stored since 8-Dec-2026 and served since
     # 9-Dec: the figures a verdict rests on were being kept and never shown,
     # so the card could say "we disagree" and not say what it had looked at.
+    quantity: Decimal | None
+    """What was asked for. Needed to turn a unit price into what the decision
+    would have avoided."""
     raised_on: date | None
     raised_on_basis: str
     stock_is_floor: bool
@@ -85,6 +88,7 @@ def _of(row: R) -> StoredVerdict:
         open_po_lines=row.open_po_lines,
         line_value=row.line_value,
         new_price=row.new_price,
+        quantity=row.quantity,
         raised_on=row.raised_on,
         raised_on_basis=row.raised_on_basis,
         stock_is_floor=row.stock_is_floor,

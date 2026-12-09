@@ -1399,6 +1399,7 @@ def _stored_verdict(requisition: str, item: str = "10", **overrides):
         reorder_point=Decimal(2),
         open_po_on_day=Decimal(14),
         open_po_lines=2,
+        quantity=Decimal(1),
     )
     fields.update(overrides)
     return AssistantVerdictRecord(**fields)
@@ -1520,6 +1521,63 @@ class TestFilteringTheRegisterByVerdict:
 
         assert item["verdict"] == "Awaiting price"
         assert item["verdictFigures"]["stockOnDay"] == "7.000"
+
+    def test_the_shelf_rule_values_the_whole_purchase(self, queues, factory) -> None:
+        """It need not have been raised at all, so the whole line was
+        avoidable: quantity x unit price."""
+        queues.cfg = queues.cfg.model_copy(update={"assistant_verdict_enabled": True})
+        queues.lines = (repair_line(1),)
+        with factory() as session:
+            session.add(
+                _stored_verdict(
+                    "10000001", outcome="QUESTIONED", rule_codes="STOCK_COVERED",
+                    quantity=Decimal(3), line_value=Decimal(250), new_price=Decimal(900),
+                )
+            )
+            session.commit()
+
+        [item] = queues.client.get(REGISTER, params={"verdict": "We disagree"}).json()["items"]
+        assert Decimal(item["verdictAvoidedValue"]) == Decimal(750)
+
+    def test_the_price_rule_values_only_the_excess(self, queues, factory) -> None:
+        """Repairing was not itself avoidable; paying more than a replacement
+        was. 3 x (250 - 100)."""
+        queues.cfg = queues.cfg.model_copy(update={"assistant_verdict_enabled": True})
+        queues.lines = (repair_line(1),)
+        with factory() as session:
+            session.add(
+                _stored_verdict(
+                    "10000001", outcome="QUESTIONED", rule_codes="DEARER_THAN_NEW",
+                    quantity=Decimal(3), line_value=Decimal(250), new_price=Decimal(100),
+                )
+            )
+            session.commit()
+
+        [item] = queues.client.get(REGISTER, params={"verdict": "We disagree"}).json()["items"]
+        assert Decimal(item["verdictAvoidedValue"]) == Decimal(450)
+
+    def test_a_new_purchase_with_no_order_yet_falls_back_to_sap_price(
+        self, queues, factory
+    ) -> None:
+        """A new purchase is judged before its PO exists, so it often has no
+        price of its own. What SAP says one costs is the honest stand-in."""
+        queues.cfg = queues.cfg.model_copy(update={"assistant_verdict_enabled": True})
+        queues.lines = (repair_line(1),)
+        with factory() as session:
+            session.add(
+                _stored_verdict(
+                    "10000001", outcome="QUESTIONED", rule_codes="STOCK_COVERED",
+                    quantity=Decimal(2), line_value=None, new_price=Decimal(900),
+                )
+            )
+            session.commit()
+
+        [item] = queues.client.get(REGISTER, params={"verdict": "We disagree"}).json()["items"]
+        assert Decimal(item["verdictAvoidedValue"]) == Decimal(1800)
+
+    def test_a_line_we_do_not_disagree_with_carries_no_value(self, judging) -> None:
+        body = judging.client.get(REGISTER, params={"verdict": "NA"}).json()
+        assert body["items"][0]["verdictAvoidedValue"] is None
 
     def test_a_line_with_no_stored_row_carries_no_figures(self, judging) -> None:
         body = judging.client.get(REGISTER, params={"verdict": "NA"}).json()

@@ -492,6 +492,22 @@ class RepairChain(I8Model):
     screen renders it and works nothing out. Null on a finding with no
     documents to show, and on every finding written before 9-Dec-2026."""
 
+    verdict_avoided_value: Decimal | None = None
+    """What a questioned decision would have avoided spending, on the two rules
+    that name a cost (9-Dec-2026).
+
+    * enough on the shelf -- the whole purchase: quantity x unit price
+    * repair dearer than new -- the excess only: quantity x (repair - new)
+
+    Null on every other line, including one questioned on no priced rule and
+    one with no price to work from.
+
+    **Carries no currency, because the figures behind it do not.** The unit
+    price is the purchase order's, in the vendor's currency; the new price is
+    MBEW's, in the plant's local one. Nothing converts, and on the second rule
+    the subtraction can therefore be mixing two. Shown per line and never
+    totalled; see `repair_cost_currency`, which exists for the same reason."""
+
     verdict_figures: VerdictFigures | None = None
     """The day's figures the verdict rests on. Stored since the table was
     built and served since 9-Dec-2026: the card could say "we disagree"
