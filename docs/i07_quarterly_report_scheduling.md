@@ -22,7 +22,7 @@ automatically.
 
 - `POST /api/v1/i7/reports/quarterly/generate` accepts an **optional**
   `quarter` field. Called with an empty body (`{}`), the backend resolves the
-  latest *closed* calendar quarter itself
+  latest *closed* report quarter itself (quarters follow the pipeline due dates, see below)
   (`app.initiatives.i7.reporting.period.latest_closed_quarter`) and generates
   that — so whatever calls this endpoint never has to compute a quarter.
 - `python -m app.reporting.generate_quarterly` (no arguments) does the same
@@ -70,7 +70,18 @@ because a final report is never regenerated.
 | `I7_QUARTERLY_REPORT_AUTO_ENABLED` | `false` | Turn the step on. Acts only when `I7_PIPELINE_WATCH_ENABLED` is also on. Turn on `I7_KPI_SNAPSHOT_ENABLED` with it, or the report has no month-end snapshots and says so. |
 | `I7_QUARTERLY_REPORT_AUTO_WINDOW_DAYS` | `7` | It only generates a quarter that closed within this many days (1–31), so switching it on mid-quarter does not produce a report for an old quarter. |
 
-Behaviour, in order, on every open nightly slot (after the pipeline check and the snapshots):
+Order of the nightly steps in an open slot: snapshots → **quarterly report** → quarterly pipeline run → SAP adoption
+check. On a due date (the first day after a quarter) the closed quarter's report is therefore generated **before** the
+quarterly run rebuilds the recommendations, in the same tick. While the report is still being produced (another instance
+holds its lock) the run waits for a later tick; a FAILED report does not hold the run back (it is retried in the next
+slot).
+
+The report quarters are not hard-coded: `reporting/period.py` builds them from `I7_PIPELINE_QUARTERLY_MONTHS` and
+`I7_PIPELINE_QUARTERLY_DAY` — the same settings as the runs — so each quarter runs from one due date to the day before
+the next. Q1 is the quarter that contains 1 January, named by that year. Exactly four months are required; the watcher
+refuses any other value.
+
+Behaviour of the report step, in order:
 
 1. **Quarter** = `latest_closed_quarter(now)`. A running quarter is never generated.
 2. **Due** only if it closed ≤ window days ago *and* there is no COMPLETED report **generated after the quarter closed**.
@@ -83,7 +94,8 @@ Behaviour, in order, on every open nightly slot (after the pipeline check and th
    with a FAILED row. It is retried in the next slot (`H, H+2, H+4`), at most once per slot, and again the next night.
 
 **Enabling it** is a deliberate App Settings change plus a restart; this repository does not do it for any environment.
-First run on a real quarter boundary: 1 January 2027 at the 20:00 UTC slot generates Q4 2026.
+First run on a real quarter boundary: 1 March 2027, in the first open slot after midnight UTC (00:00 with the default
+20:00 + two retries), generates Q1 2027 (1 Dec 2026 – 28 Feb 2027) before the quarterly run starts.
 
 ## Testing it without waiting a quarter
 
@@ -124,8 +136,8 @@ requirement — pick one:
    for four calls a year) in the same resource group as
    `app-vzi-aicom-nonprod-san`.
 2. Add a **Recurrence** trigger: Frequency = Month, Interval = 3, start date
-   anchored so it fires on the 1st of January/April/July/October (the day
-   after each calendar quarter closes — generation reads "closed" quarters,
+   anchored so it fires on each pipeline due date (1 March/June/September/December
+   by default -- the day after each report quarter closes — generation reads "closed" quarters,
    so firing a day or two late is harmless, but firing *before* the quarter
    closes would generate the wrong one; do not point this at the last day of
    the closing quarter).

@@ -48,7 +48,13 @@ from app.models.i7_stockout_risk import StockoutRiskInput
 
 # The ZMM065 tier behind each named display level -- the same table as app/api/i7/recommendations.py's
 # CRITICALITY_TIERS (initiatives do not import the API layer, so it is repeated here).
-_NAMED_TIERS_BY_LEVEL = {"Critical": "CRITICAL", "High": "IMPACT", "Medium": "INSURANCE"}
+_NAMED_TIERS_BY_LEVEL = {
+    "Critical": "CRITICAL",
+    "High": "IMPACT",
+    "Medium": "INSURANCE",
+    "Dormant": "DORMANT",
+    "Capital": "CAPITAL",
+}
 _NAMED_TIERS = tuple(_NAMED_TIERS_BY_LEVEL.values())
 
 

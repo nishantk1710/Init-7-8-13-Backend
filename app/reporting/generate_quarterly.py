@@ -31,6 +31,11 @@ database error, or an aggregation failure), so an external scheduler's own
 failure/retry/alerting logic can act on the process exit code without
 parsing output. Safe to retry/re-run: generation is idempotent per quarter
 (see ``repository.save_report``'s docstring).
+
+**A final report is never touched.** When the quarter already has a final report
+(``repository.is_final``: COMPLETED and generated after the quarter closed) the CLI
+says so, writes nothing and exits 0 -- the same rule as the API's Generate and the
+nightly step. A closed quarter's report cannot be recomputed from here.
 """
 
 from __future__ import annotations
@@ -42,7 +47,7 @@ from app.core.db import get_sessionmaker
 from app.core.logging import configure_logging, get_logger
 from app.core.config import get_settings
 from app.initiatives.i7.reporting.period import latest_closed_quarter
-from app.initiatives.i7.reporting.repository import save_report
+from app.initiatives.i7.reporting.repository import get_report, is_final, save_report
 from app.initiatives.i7.reporting.service import generate_quarterly_report
 
 logger = get_logger(__name__)
@@ -84,6 +89,18 @@ def main(argv: list[str] | None = None) -> int:
 
     session = get_sessionmaker()()
     try:
+        existing = get_report(session, quarter)
+        if is_final(existing):
+            # Frozen: a closed quarter's final report is never recomputed or overwritten, by any caller.
+            print(
+                f"The {quarter} report is final (generated {existing.generated_at:%Y-%m-%d}, after the quarter closed); "
+                "it was not regenerated and nothing was written."
+            )
+            logger.info(
+                "i7.reporting.cli.generate_quarterly.frozen",
+                extra={"quarter": quarter, "quarter_source": quarter_source, "report_id": existing.id},
+            )
+            return 0
         try:
             report = generate_quarterly_report(session, quarter)
         except ValueError as exc:

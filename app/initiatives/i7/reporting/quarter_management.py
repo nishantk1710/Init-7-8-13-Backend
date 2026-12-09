@@ -77,14 +77,49 @@ def _unit(currency: str | None) -> str:
     return currency or "amount (currency not stated)"
 
 
+def _stock_to_oar_ledger(session: Session, period_start: date, exclusive_end: date) -> tuple[int, dict[str, int]]:
+    """The Stock item to OAR conversion requests a final approval handed to SAP in the period (one per request, by the
+    handover day), and their results in the ledger (``REV-<request id>``, the newest row of each): ``(handed, by status)``."""
+    from app.initiatives.i7.adoption_tracking.tracker import REVERSE_KEY_PREFIX
+    from app.initiatives.i7.recommendations.types import LifecycleStatus
+    from app.models.i7_reverse import ReverseApprovalLedger
+
+    handed = session.execute(
+        select(ReverseApprovalLedger.request_id, func.max(ReverseApprovalLedger.timestamp))
+        .where(
+            ReverseApprovalLedger.action == "APPROVE",
+            ReverseApprovalLedger.new_status == LifecycleStatus.SAP_EXECUTION_PENDING.value,
+        )
+        .group_by(ReverseApprovalLedger.request_id)
+    ).all()
+    keys = [
+        f"{REVERSE_KEY_PREFIX}{request_id}"
+        for request_id, stamp in handed
+        if stamp is not None and period_start <= stamp.date() < exclusive_end
+    ]
+    latest: dict[str, tuple[int, str]] = {}
+    for start in range(0, len(keys), 500):
+        for row_id, key, status in session.execute(
+            select(SapAdoptionResult.id, SapAdoptionResult.recommendation_id, SapAdoptionResult.status).where(
+                SapAdoptionResult.recommendation_id.in_(keys[start : start + 500])
+            )
+        ):
+            if key not in latest or row_id > latest[key][0]:
+                latest[key] = (row_id, status)
+    by_status: dict[str, int] = {}
+    for _, status in latest.values():
+        by_status[status] = by_status.get(status, 0) + 1
+    return len(keys), by_status
+
+
 def _adoption(
     session: Session, period_start: date, exclusive_end: date, awaiting: int, stages: WorkflowStages
 ) -> AdoptionQuarter:
     """Adoption of the period's recommendations that have something to adopt (the Overview's ``actionable`` rule,
-    over the newest recommendation of each material-plant). Approval is not adoption: only SAP change evidence in the
-    ledger (``i7_sap_adoption``) counts, and everything with no evidence is pending, never "not adopted". That pending
-    is about SAP evidence, whether or not the recommendation was approved: where each recommendation stands in the
-    approval chain is ``stages``, kept apart."""
+    over the newest recommendation of each material-plant), plus the Stock item to OAR conversion requests handed to
+    SAP in the period. Approval is not adoption: only SAP change evidence in the ledger (``i7_sap_adoption``) counts,
+    and everything with no evidence is pending, never "not adopted". That pending is about SAP evidence, whether or not
+    the recommendation was approved: where each recommendation stands in the approval chain is ``stages``, kept apart."""
     tracked = _apply_filters(
         select(Recommendation.recommendation_id),
         status=None, plant=None, material=None, demand_class=None, is_oar=None, confidence=None, criticality=None,
@@ -98,9 +133,11 @@ def _adoption(
             .group_by(SapAdoptionResult.status)
         ).all()
     )
-    adopted = int(ledger.get("ADOPTED", 0))
-    partially = int(ledger.get("PARTIALLY_ADOPTED", 0))
-    not_adopted = int(ledger.get("NOT_ADOPTED", 0))
+    conversions, conversion_ledger = _stock_to_oar_ledger(session, period_start, exclusive_end)
+    total += conversions
+    adopted = int(ledger.get("ADOPTED", 0)) + conversion_ledger.get("ADOPTED", 0)
+    partially = int(ledger.get("PARTIALLY_ADOPTED", 0)) + conversion_ledger.get("PARTIALLY_ADOPTED", 0)
+    not_adopted = int(ledger.get("NOT_ADOPTED", 0)) + conversion_ledger.get("NOT_ADOPTED", 0)
     evidence = adopted + partially + not_adopted
     counts = dict(
         tracked=total, adopted=adopted, partially_adopted=partially, not_adopted=not_adopted,
@@ -123,8 +160,9 @@ def _adoption(
         confirmed_adoptions=adopted,
         pending_approvals=awaiting,
         reason=(
-            f"{evidence} of {total} recommendations with a change to adopt have SAP change evidence recorded; the rest "
-            "have none yet. Confirmed adoptions are those whose SAP change matches what was approved."
+            f"{evidence} of {total} recommendations with a change to adopt (Stock item to OAR conversion requests "
+            "handed to SAP in the period included) have SAP change evidence recorded; the rest have none yet. Confirmed "
+            "adoptions are those whose SAP change matches what was approved."
         ),
         **counts,
     )

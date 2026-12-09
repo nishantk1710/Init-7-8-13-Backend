@@ -206,7 +206,7 @@ def adoption_example(session: Session, formulas: Formulas) -> dict | None:
     names = formulas.parsed["adoption_rate"].names | formulas.parsed["adopted_card"].names
     return {
         "kpi": ADOPTION,
-        "material": f"All {counts.tracked:,} recommendations with something to adopt",
+        "material": f"All {counts.tracked:,} recommendations with something to adopt (Stock item to OAR included)",
         "plant": "All plants",
         "inputs": _inputs(ADOPTION_ITEMS, set(names), values),
         "substitution": [

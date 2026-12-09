@@ -26,7 +26,7 @@ column -- same reasoning as every other table in this package.
 
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, Date, DateTime, Index, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -88,5 +88,58 @@ class QuarterlyReportRecord(Base):
     inventory_run_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     oar_run_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
+    materials_frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    """When the report's material lists were saved with it (``i7_quarterly_report_material``): set once, when the
+    final report is saved. ``None`` for a report that is not final, or was finalised before the lists were kept -- its
+    lists are then read live."""
+
     def __repr__(self) -> str:
         return f"<QuarterlyReportRecord {self.quarter} status={self.status}>"
+
+
+class QuarterlyReportMaterial(Base):
+    """One material-plant row of a FINAL quarterly report's material lists, saved with the report.
+
+    EVERY recommendation of the report is saved (the quarter's whole population); the report page's tables, its PDF
+    and its Excel export show lists of them (all of them, the eligible OAR materials, the adopted ones). Read live, they would change after the quarter closed -- an approval
+    or SAP adoption next quarter would show up in this quarter's tables. So when the final report is saved, these rows
+    are saved with it, as they stood at the quarter's end, and never changed afterwards:
+
+    * ``payload`` is the row exactly as ``GET /recommendations`` returns it (``RecommendationSummary``), with the
+      status as it was at the quarter's end;
+    * the flag and filter columns say which list a row is in and let the API filter and page them like the live list.
+    """
+
+    __tablename__ = "i7_quarterly_report_material"
+    __table_args__ = (
+        UniqueConstraint("quarter", "recommendation_row_id", name="uq_i7_quarterly_report_material_row"),
+        Index("ix_i7_quarterly_report_material_quarter_generated", "quarter", "generated_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    quarter: Mapped[str] = mapped_column(String(16))
+    recommendation_row_id: Mapped[int] = mapped_column(Integer)
+    """``i7_recommendation.id`` the row was taken from (traceability; the values are copied, not referenced)."""
+    sap_material_number: Mapped[str] = mapped_column(String(40))
+    sap_plant_code: Mapped[str] = mapped_column(String(8))
+    generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    status_at_period_end: Mapped[str] = mapped_column(String(32))
+    """The recommendation's status on the quarter's last day (from the approval history), not today's."""
+    adopted_by_period_end: Mapped[bool] = mapped_column(Boolean)
+    """SAP held the approved values (an ADOPTED adoption result) on or before the quarter's last day."""
+    adopted_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+
+    in_eligible_oar: Mapped[bool] = mapped_column(Boolean)
+    """In the "OAR materials that can move to Min-Max" list (OAR, conversion ELIGIBLE, with a recommended value)."""
+    in_lists: Mapped[bool] = mapped_column(Boolean)
+    """The report's tables list it (the Recommendations list's own exclusions applied). Every recommendation of the
+    report is saved; one that the lists leave out is kept for completeness but never listed."""
+    type_oar: Mapped[bool] = mapped_column(Boolean)
+    type_stock_item: Mapped[bool] = mapped_column(Boolean)
+    """Membership of the Recommendations list's ``type=oar`` / ``type=stock_item`` filters, as they stood."""
+
+    search_text: Mapped[str] = mapped_column(String(400))
+    """Material number and description, lower case, for the search box."""
+    payload: Mapped[str] = mapped_column(Text)
+    """The ``RecommendationSummary`` JSON served for the row."""

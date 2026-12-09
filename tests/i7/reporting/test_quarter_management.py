@@ -22,7 +22,7 @@ from app.initiatives.i7.reporting.quarter_management import build_quarter_manage
 from app.initiatives.i7.reporting.source_activity import build_source_activity
 from app.initiatives.i7.stockout_risk.counts import StockoutRiskCounts
 from app.models.i7_features import MaterialFeature
-from app.models.i7_reverse import ReverseConversionRequest, ReverseRecommendation, ReverseRun
+from app.models.i7_reverse import ReverseApprovalLedger, ReverseConversionRequest, ReverseRecommendation, ReverseRun
 from app.models.i7_forecast import ForecastBacktestPath, ForecastRun
 from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, SapAdoptionResult
 from app.models.i7_staging import StagedConsumption, StagedMaterial, StagedMaterialPlant, StagedStock, StagingRun
@@ -31,6 +31,7 @@ from app.schemas.i7.reports import AvailabilityStatus, MetricKind, PeriodStatus,
 
 TABLES = (
     ReverseRun, ReverseRecommendation, ReverseConversionRequest,  # the Stock item to OAR working capital figures
+    ReverseApprovalLedger,  # the Stock item to OAR requests handed to SAP, in the SAP adoption figures
    
     Recommendation, ApprovalLedgerEntry, SapAdoptionResult, StagedConsumption, StagedMaterial, StagedMaterialPlant, StagedStock,
     StagingRun, StockoutRiskInput, MaterialFeature, ForecastRun, ForecastBacktestPath,
@@ -361,7 +362,10 @@ def test_the_approval_stages_count_the_materials_with_something_to_change_in_sap
 
     october = month(date(2026, 10, 1), date(2026, 10, 31))
     assert october.total == 1 and october.awaiting_approval == 1  # only A, once, and only October's
-    assert month(date(2026, 11, 1), date(2026, 11, 30)).total == 1  # only D
+    # November: D, plus A carried forward -- A is still awaiting approval and has no newer recommendation, so a run in
+    # November would have left it alone; it stays in the period's work until it is decided (kpi_definitions.carried_forward_ids).
+    november = month(date(2026, 11, 1), date(2026, 11, 30))
+    assert november.total == 2 and november.awaiting_approval == 2
 
 
 def test_stages_separate_approval_from_sap_and_add_up_to_the_records_generated(db):
@@ -555,6 +559,37 @@ def test_adoption_counts_confirmed_results_for_this_periods_recommendations_only
     assert adoption.confirmed_adoptions == 1
     assert (adoption.tracked, adoption.adopted, adoption.not_adopted, adoption.pending) == (3, 1, 1, 1)  # OLD is another period
     assert adoption.adoption_rate == Decimal("0.5")  # 1 adopted of the 2 SAP has evidence for (the Overview's formula); C is pending, not a miss
+
+
+def handed_to_sap(db, request_id: int, on: datetime) -> None:
+    """A Stock item to OAR request whose final approval handed it to SAP on ``on``."""
+    db.add(ReverseApprovalLedger(
+        request_id=request_id, actor_id="u", actor_role="Plant Head", action="APPROVE",
+        previous_status="PENDING_APPROVAL", new_status="SAP_EXECUTION_PENDING", timestamp=on,
+    ))
+
+
+def test_adoption_includes_the_stock_item_to_oar_requests_handed_to_sap_in_the_period(db):
+    db.add(rec("A", at(2026, 10), cur_rop=1, rec_rop=5))
+    handed_to_sap(db, 1, at(2026, 10))  # adopted
+    handed_to_sap(db, 2, at(2026, 11))  # no result yet: pending
+    handed_to_sap(db, 3, at(2026, 6))  # another period
+    db.add_all([
+        SapAdoptionResult(recommendation_id="REV-1", status="ADOPTED", subject_type="STOCK_TO_OAR", evaluated_at=at(2026, 11)),
+        SapAdoptionResult(recommendation_id="REV-3", status="ADOPTED", subject_type="STOCK_TO_OAR", evaluated_at=at(2026, 11)),
+    ])
+    db.commit()
+    adoption = build(db, AFTER_Q4).adoption
+    assert (adoption.tracked, adoption.adopted, adoption.pending) == (3, 1, 2)  # A and REV-2 pending; REV-3 is another period
+
+
+def test_an_adopted_stock_item_to_oar_conversion_counts_in_its_month(db):
+    db.add(SapAdoptionResult(
+        recommendation_id="REV-1", status="ADOPTED", subject_type="STOCK_TO_OAR", evaluated_at=at(2027, 1),
+        adopted_on=date(2026, 10, 3),
+    ))
+    db.commit()
+    assert row(build(db, AFTER_Q4), "sap_adoptions_confirmed").months == [0, 1, 0]
 
 
 def test_a_recommendation_with_nothing_to_adopt_is_not_counted_in_adoption(db):

@@ -536,7 +536,12 @@ def list_adoption(
         .limit(page_size)
     )
     rows = session.execute(statement).scalars().all()
+    return AdoptionListResponse(items=adoption_items(session, rows), total=total, page=page, page_size=page_size)
 
+
+def adoption_items(session: Session, rows: list[Recommendation]) -> list[AdoptionListItem]:
+    """The Adoption Tracking list's rows for these recommendations (Stock item, OAR to Stock item), in their order:
+    today's check of SAP's values against the approved ones, with both sets' Value change. Writes nothing."""
     policy = PolicyDocument()
     handed_off = _handoff_dates(session, [row.recommendation_id for row in rows])
     reader = PlanningValuesReader(session)
@@ -574,8 +579,7 @@ def list_adoption(
                 values=_values_for(row, view, system[row.id], currency),
             )
         )
-
-    return AdoptionListResponse(items=items, total=total, page=page, page_size=page_size)
+    return items
 
 
 #: A Convert to OAR request still in the approval chain: listed as not started, the way the other two toggles list a
@@ -588,6 +592,107 @@ REQUEST_IN_APPROVAL: tuple[str, ...] = (
 
 #: What a Convert to OAR material with no request yet is waiting for.
 NOT_RAISED_DETAIL = "Not reviewed yet: no one has raised Convert to OAR for it, so nothing has been handed to SAP."
+
+
+def _handed_request_ids(session: Session) -> set[int]:
+    """Every Stock item to OAR request a final approval handed to SAP, whatever its status now -- the same handover
+    ``tracker.reverse_subjects(include_past=True)`` dates, without building each request's baseline."""
+    from app.models.i7_reverse import ReverseApprovalLedger
+
+    return set(
+        session.execute(
+            select(ReverseApprovalLedger.request_id)
+            .where(
+                ReverseApprovalLedger.action == "APPROVE",
+                ReverseApprovalLedger.new_status == LifecycleStatus.SAP_EXECUTION_PENDING.value,
+            )
+            .distinct()
+        ).scalars()
+    )
+
+
+def _stock_to_oar_population(
+    session: Session, *, plant: str | None, material: str | None, handed_ids: set[int], run=None
+) -> tuple[set[tuple[str, str]], dict]:
+    """The Stock item to OAR material-plants, ``(keys, newest request per key)``: every one the newest Min-Max -> OAR run
+    puts in Convert to OAR, and every one whose newest request a final approval handed to SAP. One definition for the
+    Adoption Tracking tab and for every SAP adoption count.
+
+    ``run``: one given run (a quarterly report's) instead of the newest -- its Convert to OAR materials and only the
+    requests raised from it."""
+    from app.initiatives.i7.reverse_conversion.snapshot import latest_run
+    from app.initiatives.i7.reverse_conversion.types import ReverseCategory
+    from app.models.i7_reverse import ReverseConversionRequest, ReverseRecommendation
+
+    def wanted(material_number: str, plant_code: str) -> bool:
+        return (plant is None or plant_code == plant) and (material is None or material in material_number)
+
+    one_run = run is not None
+    run = run if one_run else latest_run(session)
+    candidates: set[tuple[str, str]] = set()
+    if run is not None:
+        candidates = {
+            (m, p)
+            for m, p in session.execute(
+                select(ReverseRecommendation.sap_material_number, ReverseRecommendation.sap_plant_code).where(
+                    ReverseRecommendation.run_id == run.id, ReverseRecommendation.category == ReverseCategory.RECOMMENDED_FOR_OAR.value
+                )
+            )
+            if wanted(m, p)
+        }
+    requests = select(ReverseConversionRequest)
+    if one_run:
+        requests = requests.where(ReverseConversionRequest.run_id == run.id)
+    newest: dict[tuple[str, str], ReverseConversionRequest] = {}
+    for request in session.execute(requests).scalars():
+        key = (request.sap_material_number, request.sap_plant_code)
+        if wanted(*key) and (key not in newest or request.id > newest[key].id):
+            newest[key] = request
+    # A material-plant is listed when the run recommends it, or its newest request reached SAP.
+    keys = candidates | {key for key, request in newest.items() if request.id in handed_ids}
+    return keys, newest
+
+
+def stock_to_oar_counts(session: Session, *, plant: str | None = None) -> "AdoptionCounts":
+    """The SAP adoption counts over the Stock item to OAR material-plants -- the same set, and the same state per row, as
+    the Adoption Tracking page's Stock item to OAR tab:
+
+    * newest request handed to SAP -> its result in ``i7_sap_adoption`` (``REV-<request id>``, the newest row), or
+      Pending while there is none;
+    * no request raised -> Not reviewed;
+    * a request still in the approval chain, or rejected -> in no card (as a recommendation in the chain is not).
+    """
+    handed = _handed_request_ids(session)
+    keys, newest = _stock_to_oar_population(session, plant=plant, material=None, handed_ids=handed)
+    not_reviewed = 0
+    handed_keys: list[str] = []
+    for key in keys:
+        request = newest.get(key)
+        if request is None:
+            not_reviewed += 1
+        elif request.id in handed:
+            handed_keys.append(f"{tracker.REVERSE_KEY_PREFIX}{request.id}")
+    latest: dict[str, tuple[int, str]] = {}
+    for start in range(0, len(handed_keys), _ID_CHUNK):
+        for row_id, key, status in session.execute(
+            select(SapAdoptionResult.id, SapAdoptionResult.recommendation_id, SapAdoptionResult.status).where(
+                SapAdoptionResult.recommendation_id.in_(handed_keys[start : start + _ID_CHUNK])
+            )
+        ):
+            if key not in latest or row_id > latest[key][0]:
+                latest[key] = (row_id, status)
+    statuses = [status for _, status in latest.values()]
+    adopted = statuses.count("ADOPTED")
+    partially = statuses.count("PARTIALLY_ADOPTED")
+    not_adopted = statuses.count("NOT_ADOPTED")
+    return AdoptionCounts(
+        tracked=len(keys),
+        adopted=adopted,
+        partially_adopted=partially,
+        not_adopted=not_adopted,
+        pending=len(handed_keys) - (adopted + partially + not_adopted),
+        not_reviewed=not_reviewed,
+    )
 
 
 def _list_stock_to_oar(
@@ -603,34 +708,23 @@ def _list_stock_to_oar(
     request -> not reviewed. Rows with a request come first, newest first (handover day, else the request's last
     change); then the rest by material. No Value change: a conversion to OAR has no reorder point / max stock to value.
     """
-    from app.initiatives.i7.reverse_conversion.snapshot import latest_run
-    from app.initiatives.i7.reverse_conversion.types import ReverseCategory
-    from app.models.i7_reverse import ReverseConversionRequest, ReverseRecommendation
+    items, total = stock_to_oar_adoption_items(session, plant=plant, material=material, page=page, page_size=page_size)
+    return AdoptionListResponse(items=items, total=total, page=page, page_size=page_size)
 
-    def wanted(material_number: str, plant_code: str) -> bool:
-        return (plant is None or plant_code == plant) and (material is None or material in material_number)
 
-    run = latest_run(session)
-    candidates: set[tuple[str, str]] = set()
-    if run is not None:
-        candidates = {
-            (m, p)
-            for m, p in session.execute(
-                select(ReverseRecommendation.sap_material_number, ReverseRecommendation.sap_plant_code).where(
-                    ReverseRecommendation.run_id == run.id, ReverseRecommendation.category == ReverseCategory.RECOMMENDED_FOR_OAR.value
-                )
-            )
-            if wanted(m, p)
-        }
-    newest: dict[tuple[str, str], ReverseConversionRequest] = {}
-    for request in session.execute(select(ReverseConversionRequest)).scalars():
-        key = (request.sap_material_number, request.sap_plant_code)
-        if wanted(*key) and (key not in newest or request.id > newest[key].id):
-            newest[key] = request
+def stock_to_oar_adoption_items(
+    session: Session,
+    *,
+    plant: str | None = None,
+    material: str | None = None,
+    run=None,
+    page: int | None = None,
+    page_size: int | None = None,
+) -> tuple[list[AdoptionListItem], int]:
+    """The Stock item to OAR tab's rows, ``(items, total)``: one page of them, or every one with no ``page``. ``run``
+    narrows them to one Min-Max -> OAR run (see :func:`_stock_to_oar_population`)."""
     handed = {subject.request_id: subject for subject in tracker.reverse_subjects(session, include_past=True)}
-
-    # A material-plant is listed when the run recommends it, or its newest request reached SAP.
-    keys = candidates | {key for key, request in newest.items() if request.id in handed}
+    keys, newest = _stock_to_oar_population(session, plant=plant, material=material, handed_ids=set(handed), run=run)
     with_request: list[tuple[date, str, tuple[str, str]]] = []
     without: list[tuple[str, str]] = []
     for key in keys:
@@ -643,7 +737,7 @@ def _list_stock_to_oar(
         with_request.append((day, f"{tracker.REVERSE_KEY_PREFIX}{request.id}", key))
     with_request.sort(reverse=True)
     ordered = [key for _, _, key in with_request] + sorted(without)
-    window = ordered[(page - 1) * page_size : page * page_size]
+    window = ordered if page is None or page_size is None else ordered[(page - 1) * page_size : page * page_size]
 
     policy = PolicyDocument()
     window_days = policy.adoption.monitoring_window_days
@@ -713,7 +807,7 @@ def _list_stock_to_oar(
                 values=None,
             )
         )
-    return AdoptionListResponse(items=items, total=len(ordered), page=page, page_size=page_size)
+    return items, len(ordered)
 
 
 @dataclass(frozen=True)
@@ -735,6 +829,16 @@ class AdoptionCounts:
     def known(self) -> int:
         return self.adopted + self.partially_adopted + self.not_adopted
 
+    def __add__(self, other: "AdoptionCounts") -> "AdoptionCounts":
+        return AdoptionCounts(
+            tracked=self.tracked + other.tracked,
+            adopted=self.adopted + other.adopted,
+            partially_adopted=self.partially_adopted + other.partially_adopted,
+            not_adopted=self.not_adopted + other.not_adopted,
+            pending=self.pending + other.pending,
+            not_reviewed=self.not_reviewed + other.not_reviewed,
+        )
+
 
 def adoption_counts(
     session: Session,
@@ -744,6 +848,39 @@ def adoption_counts(
     demand_class: str | None = None,
     criticality_level: str | None = None,
     value_change: ValueChange | None = None,
+) -> AdoptionCounts:
+    """The SAP adoption counts every adoption card, chart and rate reads.
+
+    Which items, by the Overview's filters:
+
+    * ``type`` omitted (Recommendation filter All) -> recommendations (Stock item, OAR to Stock item) **plus** the Stock
+      item to OAR conversion requests (``stock_to_oar_counts``);
+    * ``type=oar`` / ``type=stock_item`` -> recommendations of that kind only;
+    * ``type=stock_to_oar``, or Value Change ``released_oar_only`` (Stock Item to OAR) -> the conversion requests only.
+      Their adoption is the request's (SAP's MRP type turned OAR), not the stock item's reorder point change, which is
+      never handed to SAP for a material eligible to convert.
+
+    A conversion request has no demand class, criticality level or reorder point value change, so with any of those
+    filters set (other than ``released_oar_only``) only recommendations are counted."""
+    if demand_type == "stock_to_oar" or value_change == "released_oar_only":
+        return stock_to_oar_counts(session, plant=plant)
+    counts = _recommendation_counts(
+        session, plant=plant, demand_type=demand_type, demand_class=demand_class,
+        criticality_level=criticality_level, value_change=value_change,
+    )
+    if demand_type is None and demand_class is None and criticality_level is None and value_change is None:
+        counts = counts + stock_to_oar_counts(session, plant=plant)
+    return counts
+
+
+def _recommendation_counts(
+    session: Session,
+    *,
+    plant: str | None,
+    demand_type: str | None,
+    demand_class: str | None,
+    criticality_level: str | None,
+    value_change: ValueChange | None,
 ) -> AdoptionCounts:
     def tracked(*columns):
         """The newest recommendation per material-plant that has something to adopt -- the same
@@ -809,7 +946,9 @@ def adoption_counts(
     summary="Portfolio-wide SAP adoption counts, over every recommendation with values",
     description="Counts every material-plant with a recommended value (the newest "
     "recommendation for each, optionally for one plant) -- the same set the "
-    "Adoption Tracking list shows. ADOPTED / PARTIALLY_ADOPTED / NOT_ADOPTED come "
+    "Adoption Tracking list shows -- and, with no type (or type=stock_to_oar, or "
+    "value_change=released_oar_only), the Stock item to OAR conversion requests "
+    "the list's Stock item to OAR tab shows. ADOPTED / PARTIALLY_ADOPTED / NOT_ADOPTED come "
     "from the reconciliation ledger (i7_sap_adoption); everything still waiting "
     "for SAP is counted as unknown_count, shown to people as Pending. "
     "ADOPTED / PARTIALLY_ADOPTED / NOT_ADOPTED are the results already in the "
@@ -821,19 +960,24 @@ def get_adoption_summary(
     session: Annotated[Session, Depends(get_session)],
     plant: Annotated[str | None, Query(description="One SAP plant code; omit for every plant.")] = None,
     demand_type: Annotated[
-        Literal["oar", "stock_item"] | None,
-        Query(alias="type", description="oar, or stock_item (everything that is not OAR); omit for both."),
+        Literal["oar", "stock_item", "stock_to_oar"] | None,
+        Query(
+            alias="type",
+            description="oar (OAR to Stock item), stock_item (everything that is not OAR), or stock_to_oar (the Stock "
+            "item to OAR conversion requests); omit for all three.",
+        ),
     ] = None,
     demand_class: Annotated[str | None, Query(description="The stored demand class.")] = None,
     criticality_level: Annotated[
-        Literal["Critical", "High", "Medium", "Low"] | None,
+        Literal["Critical", "High", "Medium", "Low", "Dormant", "Capital"] | None,
         Query(description="The display level: CRITICAL / IMPACT / INSURANCE; Low is NORMAL, OBSOLETE or no tier."),
     ] = None,
     value_change: Annotated[
         ValueChange | None,
         Query(
             description="released / tied_up: count only recommendations whose Value change releases working capital "
-            "(ROP goes down) or ties more up (ROP goes up)."
+            "(ROP goes down) or ties more up (ROP goes up). released_oar_only (Stock Item to OAR): count the Stock "
+            "item to OAR conversion requests instead."
         ),
     ] = None,
 ) -> AdoptionSummary:

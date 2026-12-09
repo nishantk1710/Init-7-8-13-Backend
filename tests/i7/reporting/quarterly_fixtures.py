@@ -21,25 +21,28 @@ from sqlalchemy.pool import StaticPool
 
 from app.initiatives.i7.reporting import kpi_definitions
 from app.initiatives.i7.stockout_risk.counts import StockoutRiskCounts
-from app.models.i7_features import MaterialFeature
-from app.models.i7_reverse import ReverseConversionRequest, ReverseRecommendation, ReverseRun
+from app.models.i7_features import DecliningDemandEvaluation, MaterialFeature
+from app.models.i7_reverse import ReverseApprovalLedger, ReverseConversionRequest, ReverseRecommendation, ReverseRun
 from app.models.i7_forecast import Forecast, ForecastBacktestPath, ForecastRun
 from app.models.i7_kpi_snapshot import KpiSnapshot, KpiSnapshotLog
 from app.models.i7_pipeline import PipelineRun
-from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, SapAdoptionResult
-from app.models.i7_reporting import QuarterlyReportRecord
+from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, RecommendationVersion, SapAdoptionResult
+from app.models.i7_reporting import QuarterlyReportMaterial, QuarterlyReportRecord
 from app.models.i7_staging import StagedConsumption, StagedMaterial, StagedMaterialPlant, StagedStock, StagingRun
 from app.models.i7_stockout_risk import StockoutRiskInput
-from app.models.ingestion import IngestionRun
+from app.models.ingestion import IngestionRun, ODataRefreshCompletion
 
 UTC = timezone.utc
 
 TABLES = (
     ReverseRun, ReverseRecommendation, ReverseConversionRequest,  # the Stock item to OAR working capital figures
+    ReverseApprovalLedger,  # the Stock item to OAR requests handed to SAP, in the SAP adoption figures
+    ODataRefreshCompletion,  # the MARC refresh the Excel export's adoption check reads
+    RecommendationVersion,  # the approver adjustments the Excel export's adoption values read
    
     Recommendation, ApprovalLedgerEntry, SapAdoptionResult, StagedConsumption, StagedMaterial, StagedMaterialPlant,
-    StagedStock, StagingRun, StockoutRiskInput, MaterialFeature, ForecastRun, ForecastBacktestPath, Forecast,
-    KpiSnapshot, KpiSnapshotLog, QuarterlyReportRecord, PipelineRun, IngestionRun,
+    StagedStock, StagingRun, StockoutRiskInput, MaterialFeature, DecliningDemandEvaluation, ForecastRun, ForecastBacktestPath, Forecast,
+    KpiSnapshot, KpiSnapshotLog, QuarterlyReportRecord, QuarterlyReportMaterial, PipelineRun, IngestionRun,
 )
 
 OCT, NOV, DEC = date(2026, 10, 1), date(2026, 11, 1), date(2026, 12, 1)

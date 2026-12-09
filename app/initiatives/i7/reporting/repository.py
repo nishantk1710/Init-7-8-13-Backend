@@ -118,6 +118,14 @@ def save_report(
 
     session.flush()
 
+    if is_final(row):
+        # The final report's material lists are saved with it, in this same transaction, so its tables, PDF and Excel
+        # no longer change after the quarter has closed (frozen_materials). Once only: a final report is never saved
+        # again by the API, the CLI or the nightly step.
+        from app.initiatives.i7.reporting.frozen_materials import freeze_materials
+
+        freeze_materials(session, row)
+
     logger.info(
         "i7.reporting.quarterly.save",
         extra={"quarter": quarter, "status": status, "report_id": row.id},

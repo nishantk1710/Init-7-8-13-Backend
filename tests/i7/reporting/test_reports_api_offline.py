@@ -249,3 +249,65 @@ def test_the_cli_exits_1_when_persisting_fails_and_records_the_failure(cli_db, c
     assert "Failed to persist report for Q4 2026" in capsys.readouterr().err
     [row] = saved(cli_db)
     assert (row.status, row.error) == ("FAILED", "commit failed")
+
+
+def test_the_cli_never_overwrites_a_final_report(cli_db, clock, monkeypatch, capsys):
+    clock.set(DEC_1)
+    assert cli.main([]) == 0  # 1 Dec: Q4 2026 has closed, so this report is final
+    [first] = saved(cli_db)
+    capsys.readouterr()
+
+    def must_not_run(*args, **kwargs):
+        raise AssertionError("a final report must not be regenerated or saved")
+
+    monkeypatch.setattr(cli, "generate_quarterly_report", must_not_run)
+    monkeypatch.setattr(cli, "save_report", must_not_run)
+    assert cli.main(["--quarter", "Q4 2026"]) == 0
+    assert "is final" in capsys.readouterr().out
+    [again] = saved(cli_db)
+    assert (again.id, again.generated_at, again.report_json) == (first.id, first.generated_at, first.report_json)
+
+
+def test_the_cli_still_replaces_a_partial_report(cli_db, clock):
+    """A report generated while its quarter was running is partial, not final: the CLI may replace it."""
+    clock.set(OCT_27)
+    assert cli.main(["--quarter", "Q4 2026"]) == 0  # Q4 2026 still running on 27 Oct
+    [partial] = saved(cli_db)
+    clock.set(DEC_1)
+    assert cli.main(["--quarter", "Q4 2026"]) == 0
+    [final] = saved(cli_db)
+    assert final.id == partial.id and final.generated_at > partial.generated_at
+
+
+# --- the quarters a client may offer ------------------------------------------------------------
+
+
+def test_the_periods_list_is_the_current_quarter_and_the_ones_before_it(client, monkeypatch):
+    monkeypatch.setattr(reports_api, "_today", lambda: date(2026, 12, 5))
+    body = client.get("/api/v1/i7/reports/quarterly/periods?count=3").json()
+    assert (body["current"], body["latest_closed"]) == ("Q1 2027", "Q4 2026")
+    assert body["items"] == [
+        {"quarter": "Q1 2027", "period_start": "2026-12-01", "period_end": "2027-02-28", "closed": False},
+        {"quarter": "Q4 2026", "period_start": "2026-09-01", "period_end": "2026-11-30", "closed": True},
+        {"quarter": "Q3 2026", "period_start": "2026-06-01", "period_end": "2026-08-31", "closed": True},
+    ]
+
+
+def test_the_periods_follow_the_quarterly_run_settings(client, monkeypatch):
+    from types import SimpleNamespace
+
+    import app.core.config as config
+
+    monkeypatch.setattr(reports_api, "_today", lambda: date(2026, 12, 5))
+    monkeypatch.setattr(
+        config, "get_settings",
+        lambda: SimpleNamespace(i7_pipeline_quarterly_months="1,4,7,10", i7_pipeline_quarterly_day=1),
+    )
+    body = client.get("/api/v1/i7/reports/quarterly/periods?count=2").json()
+    assert (body["current"], body["latest_closed"]) == ("Q4 2026", "Q3 2026")
+    assert body["items"][0]["period_start"] == "2026-10-01" and body["items"][0]["period_end"] == "2026-12-31"
+
+
+@pytest.mark.parametrize("count", [0, 21])
+def test_the_periods_count_is_bounded(client, count):
+    assert client.get(f"/api/v1/i7/reports/quarterly/periods?count={count}").status_code == 422

@@ -141,13 +141,21 @@ class SchedulePolicy:
         # Only checked when the step is on: a setting for a feature that is off must not stop the pipeline watcher.
         if report and not 1 <= window <= 31:
             problems.append(f"I7_QUARTERLY_REPORT_AUTO_WINDOW_DAYS must be 1-31, got {window}")
+        from app.initiatives.i7.reporting.period import QUARTERS_PER_YEAR, parse_run_months
+
         raw_months = getattr(settings, "i7_pipeline_quarterly_months", "3,6,9,12")
         try:
-            months = tuple(sorted({int(part) for part in str(raw_months).split(",") if part.strip()}))
-        except ValueError:
+            months = parse_run_months(raw_months)
+        except ValueError as exc:
             months = ()
-        if not months or not all(1 <= m <= 12 for m in months):
-            problems.append(f"I7_PIPELINE_QUARTERLY_MONTHS must be comma-separated months 1-12, got {raw_months!r}")
+            problems.append(str(exc))
+        # The report quarters (reporting/period.py) are built from these same months, Q1-Q4: any other count would
+        # leave the runs and the report quarters disagreeing, so it is refused here rather than at report time.
+        if months and len(months) != QUARTERS_PER_YEAR:
+            problems.append(
+                f"I7_PIPELINE_QUARTERLY_MONTHS must name exactly {QUARTERS_PER_YEAR} months (one per report quarter), "
+                f"got {raw_months!r}"
+            )
         day = getattr(settings, "i7_pipeline_quarterly_day", 1)
         if not 1 <= day <= MAX_QUARTERLY_DAY:
             problems.append(f"I7_PIPELINE_QUARTERLY_DAY must be 1-{MAX_QUARTERLY_DAY}, got {day}")
@@ -250,8 +258,9 @@ def unsuccessful_since(session: Session, since: datetime) -> int:
 def capture_snapshots(session_factory: Callable[[], Session], now: datetime | None = None) -> str:
     """The nightly KPI-snapshot step: refresh this month's rolling reading and finalise last month's.
 
-    Runs after the night's pipeline run, never during one (a reading taken mid-run would describe a half-built state
-    and, being once a day, would hold until tomorrow). Idempotent and cheap when there is nothing to do: a month that is
+    Runs before the night's pipeline check (so a quarter's last month is final before its report and before a
+    quarterly run rebuilds the recommendations), and never during a run (a reading taken mid-run would describe a
+    half-built state and, being once a day, would hold until tomorrow). Idempotent and cheap when there is nothing to do: a month that is
     final, or already read today, is skipped without being recomputed.
     """
     from app.initiatives.i7.reporting import snapshots
@@ -317,13 +326,38 @@ def quarterly_report_step(
         slot = open_slot(moment, policy)
         period = latest_closed_quarter(moment.astimezone(timezone.utc).date())
         if slot is not None and failed_in_slot.get(period) == slot:
-            return f"{period}: FAILED earlier in the {slot:%H:%M} slot; tries again in the next"
+            return ReportStepLine(f"{period}: FAILED earlier in the {slot:%H:%M} slot; tries again in the next")
         result = generate(session_factory, moment, window_days=window_days)
-        if getattr(result, "action", None) == auto_generate.FAILED and slot is not None:
-            failed_in_slot[period] = slot
-        return str(result)
+        action = getattr(result, "action", None)
+        if action == auto_generate.FAILED:
+            if slot is not None:
+                failed_in_slot[period] = slot
+            logger.warning(
+                "I07 nightly: the %s report could not be generated before the quarterly run; the run is not held "
+                "back by it, and the report is retried in the next slot",
+                period,
+            )
+        return ReportStepLine(str(result), holds_rebuild=action in HOLDING_ACTIONS)
 
     return step
+
+
+#: Report outcomes that hold the quarterly run back for this tick: the closed quarter's report is due and is being
+#: produced (another instance holds the report lock) or waits for a run already in progress. A FAILED generation does
+#: NOT hold it -- a report fault must never stop the quarter's recommendations from being rebuilt -- and is retried in
+#: the next slot instead.
+HOLDING_ACTIONS = frozenset({"BUSY", "WAITING"})
+
+
+class ReportStepLine(str):
+    """The report step's log line, plus whether the quarterly run must wait for the report this tick."""
+
+    holds_rebuild: bool
+
+    def __new__(cls, text: str, *, holds_rebuild: bool = False) -> "ReportStepLine":
+        line = super().__new__(cls, text)
+        line.holds_rebuild = holds_rebuild
+        return line
 
 
 def tick(
@@ -342,35 +376,48 @@ def tick(
     is ``watch.run_now`` in production; tests pass a fake, so nothing
     here can start a real pipeline by accident.
 
-    When the policy asks for snapshots (and a ``capture`` step is given), they are saved after the pipeline check in
-    the same open slot -- on this one timer, never a second. A failed capture is logged and reported in the returned
-    line; it never ends the loop or affects the pipeline.
+    Order, inside an open slot, on this one timer (never a second):
 
-    Likewise the quarterly report (``report``): generated after the snapshots, so the quarter's last month is final
-    before the report reads it. A failure is reported in the line and never raised.
+    1. **Snapshots** (``capture``): last month is finalised before anything below reads or rebuilds it.
+    2. **Quarterly report** (``report``): the quarter that just closed is reported **before** the quarterly run
+       rebuilds the recommendations. A due date is also the first day after a quarter, so on that night the report is
+       generated first and the run starts after it in the same tick. While the report is still being produced (another
+       instance holds its lock) the run waits for a later tick; a FAILED report does not hold the run back.
+    3. **Pipeline**: the quarterly run, when one is due.
+    4. **SAP adoption check** (``adoption``).
+
+    A failed step is logged and reported in the returned line; it never ends the loop.
     """
-    outcome = _tick_pipeline(policy, session_factory=session_factory, runner=runner, now=now)
-    if outcome == "no slot open":
-        return outcome
+    now = now or datetime.now(timezone.utc)
+    if open_slot(now, policy) is None:
+        return "no slot open"
+    parts: list[str] = []
     if capture is not None and policy.snapshots_enabled:
         try:
-            outcome = f"{outcome}; snapshots: {capture(session_factory, now)}"
+            parts.append(f"snapshots: {capture(session_factory, now)}")
         except Exception as exc:  # noqa: BLE001 -- see the docstring
             logger.exception("I07 nightly: the KPI snapshot capture failed (logged in i7_kpi_snapshot_log; retried next tick)")
-            outcome = f"{outcome}; snapshots failed: {type(exc).__name__}"
-    if adoption is not None and policy.adoption_check_enabled:
-        try:
-            outcome = f"{outcome}; adoption: {adoption(session_factory, now)}"
-        except Exception as exc:  # noqa: BLE001 -- see the docstring
-            logger.exception("I07 nightly: the SAP adoption check failed (retried next tick)")
-            outcome = f"{outcome}; adoption failed: {type(exc).__name__}"
+            parts.append(f"snapshots failed: {type(exc).__name__}")
+    hold = False
     if report is not None and policy.quarterly_report_enabled:
         try:
-            outcome = f"{outcome}; quarterly report: {report(session_factory, now)}"
+            line = report(session_factory, now)
+            hold = bool(getattr(line, "holds_rebuild", False))
+            parts.append(f"quarterly report: {line}")
         except Exception as exc:  # noqa: BLE001 -- see the docstring
             logger.exception("I07 nightly: the quarterly report step failed (retried in the next open slot)")
-            outcome = f"{outcome}; quarterly report failed: {type(exc).__name__}"
-    return outcome
+            parts.append(f"quarterly report failed: {type(exc).__name__}")
+    if hold:
+        parts.insert(0, "pipeline check deferred: the closed quarter's report comes first")
+    else:
+        parts.insert(0, _tick_pipeline(policy, session_factory=session_factory, runner=runner, now=now))
+    if adoption is not None and policy.adoption_check_enabled:
+        try:
+            parts.append(f"adoption: {adoption(session_factory, now)}")
+        except Exception as exc:  # noqa: BLE001 -- see the docstring
+            logger.exception("I07 nightly: the SAP adoption check failed (retried next tick)")
+            parts.append(f"adoption failed: {type(exc).__name__}")
+    return "; ".join(parts)
 
 
 def _tick_pipeline(

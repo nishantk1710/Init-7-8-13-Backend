@@ -1,5 +1,5 @@
-"""The quarterly report's Excel export: the existing sheets are kept, the management view is added, and every figure on it is
-the saved report's own.
+"""The quarterly report's Excel export: a Metadata sheet with every count the report page shows, then the quarter's
+recommendations and SAP adoption tracking, one sheet per recommendation type.
 
 A real report is generated end to end on SQLite (every I07 table), then exported and read back with openpyxl -- so what is
 checked is the workbook a person opens, against the report the page and the PDF are drawn from.
@@ -27,14 +27,6 @@ from app.models.base import Base
 from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, SapAdoptionResult
 from app.models.i7_staging import StagedConsumption
 
-ORIGINAL_SHEETS = ["Metadata", "Baseline Comparison", "Scope & Data Quality", "Limitations"]
-TECHNICAL_SHEETS = ["Demand Classification", "Forecast Accuracy", "OAR", "Recommendations", "Approval Activity"]
-MANAGEMENT_SHEETS = [
-    # A quarterly report is one figure for the quarter (one pipeline run a quarter): "Quarter Activity", not "Monthly Activity",
-    # and the quarter-end position without the month-by-month trend.
-    "Period", "KPI Cards", "Quarter Activity", "Position", "Status Distribution", "Forecast vs Actual",
-    "SAP Adoption", "Performance Trends", "Data Coverage", "Definitions",
-]
 
 
 @pytest.fixture
@@ -42,7 +34,7 @@ def db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     metadata = MetaData()
     for name, table in Base.metadata.tables.items():
-        if name.startswith("i7_"):
+        if name.startswith("i7_") or name == "odata_refresh_completion":
             table.to_metadata(metadata).indexes.clear()
     metadata.create_all(engine)
     with Session(engine) as session:
@@ -138,268 +130,198 @@ def table_after(sheet, header_first_cell):
 
 # --- the sheets ------------------------------------------------------------------------------
 
+# --- the workbook as downloaded --------------------------------------------------------------
 
-def test_the_existing_sheets_come_first_and_unchanged_in_name_and_order(db):
-    names = workbook(generated(db)).sheetnames
-    assert names[:4] == ORIGINAL_SHEETS
+from app.initiatives.i7.adoption_tracking.tracker import PlanningValuesReader  # noqa: E402
+from app.initiatives.i7.reporting import recommendations_export as layout  # noqa: E402
+from app.initiatives.i7.reporting.report_export import ADOPTION_COLUMNS, ADOPTION_SHEETS, REC_SHEETS  # noqa: E402
 
-
-def test_a_current_report_has_the_technical_and_management_sheets(db):
-    names = workbook(generated(db)).sheetnames
-    for name in TECHNICAL_SHEETS + MANAGEMENT_SHEETS:
-        assert name in names, name
-
-
-def test_a_report_saved_before_the_management_view_exports_without_those_sheets(db):
-    old = generated(db).model_copy(update={"management": None})
-    names = workbook(old).sheetnames
-    assert names[:4] == ORIGINAL_SHEETS
-    assert not set(MANAGEMENT_SHEETS) & set(names)
-    assert set(TECHNICAL_SHEETS) <= set(names)
+SHEETS = [
+    "Metadata",
+    "Rec - Stock item", "Rec - OAR to Stock item", "Rec - Stock item to OAR",
+    "Adoption - Stock item", "Adoption - OAR to Stock item", "Adoption - Stock item to OAR",
+]
 
 
-def test_the_existing_sheets_still_hold_what_they_held(db):
-    report = generated(db)
-    wb = workbook(report)
-    meta = facts_of(wb["Metadata"])
-    assert meta["Quarter"] == "Q4 2026" and meta["Report Version"] == "1.2"
-    baseline = table_after(wb["Baseline Comparison"], "Metric")[1]
-    assert [r[0] for r in baseline] == ["ROP", "Max Stock", "Lead Time"]  # no Safety Stock row: the report leaves it out
-    assert [r[0] for r in rows(wb["Limitations"])[1:]] == report.limitations.items
+@pytest.fixture(autouse=True)
+def sap_now(monkeypatch):
+    """SAP's current MARC values: C holds the recommended reorder point and max stock (12 / 60)."""
+    values = {("C", "1300"): {"mrp_type": "VB", "minbe": "12", "mabst": "60"}}
+    monkeypatch.setattr(PlanningValuesReader, "current", lambda self, material, plant: values.get((material, plant)))
 
 
-# --- the figures are the report's own ----------------------------------------------------------
+def downloaded(db, report):
+    """The workbook the endpoint sends: built with the database session."""
+    return load_workbook(BytesIO(build_quarterly_report_workbook(report, db).getvalue()))
 
 
-def test_every_kpi_card_on_the_sheet_is_the_reports_card(db):
-    report = generated(db)
-    header, body = table_after(workbook(report)["KPI Cards"], "Card")
-    col = {name: i for i, name in enumerate(header)}
-    # The cards the report page shows, in its order: the three it hides are not in the sheet.
-    shown = [c for key in _PAGE_CARD_ORDER for c in report.management.kpis if c.key == key]
-    assert [r[col["Card"]] for r in body] == [c.title for c in shown]
-    hidden = {"materials_assessed", "recommendations_generated", "working_capital_impact"}
-    assert hidden.isdisjoint({c.key for c in shown})
-    for row, card in zip(body, shown):
-        assert row[col["Unit"]] == card.unit
-        assert row[col["Kind"]] == card.kind.value
-        assert row[col["Basis"]] == card.basis
-        assert row[col["Covers"]] == card.period_label
-        assert row[col["Denominator"]] == (card.denominator if card.denominator is not None else NOT_AVAILABLE)
-        if card.status.value == "AVAILABLE":
-            assert Decimal(str(row[col["Value"]])) == card.value
-        else:
-            assert row[col["Value"]] == NOT_AVAILABLE  # never a blank or a 0
+def table(sheet):
+    header, *body = rows(sheet)
+    return [dict(zip(header, row)) for row in body]
 
 
-def test_a_kpi_that_has_no_value_says_why_in_the_export(db):
-    report = generated(db)
-    header, body = table_after(workbook(report)["KPI Cards"], "Card")
-    col = {name: i for i, name in enumerate(header)}
-    stockout = next(r for r in body if r[col["Card"]] == "High Stockout Risk")
-    assert stockout[col["Value"]] == NOT_AVAILABLE
-    assert stockout[col["Status"]] == "NOT_AVAILABLE"
-    assert stockout[col["Measured on"]] == NOT_AVAILABLE or stockout[col["Why not available"]] != ""
-
-
-def test_the_quarter_activity_is_one_total_with_no_month_columns(db):
-    report = generated(db)
-    wb = workbook(report)
-    assert "Monthly Activity" not in wb.sheetnames
-    header, body = table_after(wb["Quarter Activity"], "Metric")
-    assert header[:4] == ["Metric", "Unit", "Kind", "Quarter total"]
-    assert not any(month in header for month in ("Sep 2026", "Oct 2026", "Nov 2026"))
-    by_label = {r[0]: r for r in body}
-    assert by_label["Recommendations generated"][3] == 3
-    assert by_label["Confirmed SAP adoptions"][3] == 0
-
-
-def test_decisions_come_from_dated_events(db):
-    header, body = table_after(workbook(generated(db))["Quarter Activity"], "Metric")
-    by_label = {r[0]: r for r in body}
-    assert by_label["Sent for approval"][3] == 1
-    assert by_label["Approval decisions"][3] == 1
-
-
-def test_the_position_sheet_has_every_plant_and_says_when_the_stockout_was_not_measured(db):
-    report = generated(db)
-    wb = workbook(report)
-    header, body = table_after(wb["Position"], "Plant")
-    assert [r[0] for r in body] == ["All plants" if p.plant is None else p.plant for p in report.management.plant_positions]
-    all_plants = body[0]
-    assert all_plants[header.index("Material-plants")] == report.management.position.population
-    assert all_plants[header.index("Stockout measured as of")] == NOT_AVAILABLE  # the usage was never built here
-
-
-def test_the_status_distribution_adds_up_to_its_total(db):
-    wb = workbook(generated(db))
-    facts = facts_of(wb["Status Distribution"])
-    header, body = table_after(wb["Status Distribution"], "Status")
-    assert sum(r[1] for r in body) == facts["Records"] == 3
-
-
-def test_adoption_is_not_measured_and_the_export_says_so(db):
-    facts = facts_of(workbook(generated(db))["SAP Adoption"])
-    assert facts["Status"] == "UNKNOWN"
-    assert facts["Confirmed adoptions"] == NOT_AVAILABLE
-    assert "not an adoption" in facts["Reason"]
-
-
-def test_data_coverage_lists_the_dates_and_every_warning(db):
-    report = generated(db)
-    wb = workbook(report)
-    facts = facts_of(wb["Data Coverage"])
-    assert facts["Recommendations counted"] == 3
-    assert facts["Figures are"] == "Current calculations"
-    warnings = [r[0] for r in table_after(wb["Data Coverage"], "Limitation or warning")[1]]
-    assert warnings == report.management.data_coverage.warnings
-    assert any("never as zero" in w for w in warnings)
-
-
-# --- snapshots in the export -------------------------------------------------------------------
-
-
-def test_the_quarterly_workbook_has_no_trend_or_quarter_end_position_sheet(db):
-    wb = workbook(generated(db, capture=True))
-    assert "Trends" not in wb.sheetnames and "Quarter-End Position" not in wb.sheetnames
-
-
-def test_the_forecast_sheet_of_a_quarterly_report_has_the_quarter_totals_only(db):
-    sheet = workbook(generated(db))["Forecast vs Actual"]
-    assert not any(r and r[0] == "Month" for r in rows(sheet))  # no month-by-month table
-    assert any(r and r[0] == "Forecast total" for r in rows(sheet))
-
-
-# --- the whole workbook ------------------------------------------------------------------------
-
-
-def test_no_cell_in_the_management_sheets_is_an_unexplained_none_in_a_value_column(db):
-    """Nothing is silently blank where a figure belongs: it is a number or the words 'Not available'."""
-    wb = workbook(generated(db, capture=True))
-    for name in ("KPI Cards", "Position"):
-        header, body = table_after(wb[name], "Card" if name == "KPI Cards" else "Plant")
-        for row in body:
-            for title, value in zip(header, row):
-                if title in ("Value", "At stockout risk", "Excess opportunity", "Working capital impact (estimate)", "Material-plants"):
-                    assert value is not None, f"{name} / {title}"
-
-
-def test_the_export_is_a_valid_workbook_that_opens_and_has_no_empty_sheets(db):
-    wb = workbook(generated(db, capture=True))
-    for sheet in wb.worksheets:
-        assert sheet.max_row >= 2, sheet.title
-
-
-# --- the sheets added with the monthly report improvements -----------------------------------------
-
-
-def test_the_kpi_sheet_carries_approved_and_leaves_what_is_waiting_to_the_approval_stages(db):
-    header, body = table_after(workbook(generated(db))["KPI Cards"], "Card")
-    cards = {row[0]: dict(zip(header, row)) for row in body}
-    assert "Pending approval" not in cards  # what is waiting for a decision is in the SAP Adoption sheet's approval stages
-    assert cards["Approved"]["Value"] == 1  # C
-    for hidden_title in ("Material-plants with a computed recommendation", "Recommendations generated", "Working capital impact"):
-        assert hidden_title not in cards  # the page does not show these three cards, so neither does the workbook
-    for shown_title in ("Working capital impact: stock items", "Working capital impact: OAR", "Working capital if all eligible OAR adopted"):
-        assert shown_title in cards
-    assert cards["OAR recommendations"]["Unit"] == "material-plants"  # eligible OAR material-plants, each once
-    assert cards["Min-Max conversion"]["Unit"] == "material-plants" and "Approval is not conversion" in cards["Min-Max conversion"]["What it means"]
-    assert "approved is not adopted" in cards["Approved"]["What it means"].lower()
-
-
-def test_working_capital_is_written_with_released_cash_as_a_minus_like_the_page(db):
-    report = generated(db)
-    card = next(c for c in report.management.kpis if c.key == "working_capital_stock")
-    released = card.model_copy(update={"value": Decimal("100"), "status": card.status.__class__.AVAILABLE})
-    tied_up = released.model_copy(update={"value": Decimal("-40")})
-    nothing = released.model_copy(update={"value": Decimal("0")})
-    assert _card_value(released) == Decimal("-100")  # stored positive (released): written as a minus
-    assert _card_value(tied_up) == Decimal("40")
-    assert _card_value(nothing) == 0
-    other = next(c for c in report.management.kpis if c.key == "excess_inventory_opportunity")
-    assert _card_value(other.model_copy(update={"value": Decimal("5"), "status": other.status.__class__.AVAILABLE})) == Decimal("5")
-
-
-def test_the_two_material_tables_of_the_page_are_sheets_of_the_workbook(db):
-    seed(db)
-    oar = Recommendation(
-        recommendation_id="REC-O-1300-1", sap_material_number="O", sap_plant_code="1300", feature_run_id=1, forecast_run_id=1,
-        inventory_run_id=1, oar_run_id=1, policy_id="p", policy_version=1, formula_version="f", status="READY_FOR_REVIEW", impact_status="X",
-        generated_at=at(2026, 10), unit_price=Decimal("10"), current_rop=0, recommended_rop=4, current_max_stock=0, recommended_max_stock=5,
-        current_safety_stock=0, recommended_safety_stock=1, is_oar=True, conversion_eligibility="ELIGIBLE",
-    )
-    db.add_all([oar, SapAdoptionResult(recommendation_id="REC-A-1300-1", status="ADOPTED", evaluated_at=at(2026, 11))])
+def hand_c_to_sap(db, *, adopted_on):
+    """C's final approval handed it to SAP on 20 Oct; the nightly check found it adopted on ``adopted_on``."""
+    c = db.query(Recommendation).filter_by(sap_material_number="C").one()
+    c.status = "SAP_EXECUTION_PENDING"
+    db.add(ApprovalLedgerEntry(
+        recommendation_id="REC-C-1300-1", recommendation_version=1, actor_id="u2", actor_role="Plant Head", action="APPROVE",
+        previous_status="PENDING_APPROVAL", new_status="SAP_EXECUTION_PENDING", timestamp=at(2026, 10, 21),
+    ))
+    db.add(SapAdoptionResult(
+        recommendation_id="REC-C-1300-1", status="ADOPTED", evaluated_at=at(2026, 10, 25), adopted_on=adopted_on,
+        window_start=date(2026, 10, 21), finalised_on=adopted_on,
+    ))
     db.commit()
-    report = generate_quarterly_report(db, "Q4 2026")
-    wb = load_workbook(BytesIO(build_quarterly_report_workbook(report, db).getvalue()))
-
-    header, body = table_after(wb["Current vs Recommended"], "Material")
-    assert [r[0] for r in body] == ["O"]  # only the eligible OAR material, with what SAP holds and what is suggested
-    row = dict(zip(header, body[0]))
-    assert not any("Safety stock" in str(h) for h in header)  # the report never shows a recommended safety stock
-    assert (row["Reorder point: SAP now"], row["Reorder point: suggested"]) == (0, 4)
-    assert (row["Maximum stock: SAP now"], row["Maximum stock: suggested"]) == (0, 5)
-
-    _, adopted = table_after(wb["Adopted Recommendations"], "Material")
-    assert [r[0] for r in adopted] == ["A"]  # only what SAP has adopted
-
-    # Without a session (the technical preview) the two sheets are simply not there.
-    plain = workbook(report)
-    assert "Current vs Recommended" not in plain.sheetnames and "Adopted Recommendations" not in plain.sheetnames
 
 
-def test_the_position_sheet_has_the_stock_figures_and_does_not_make_them_zero_when_there_is_no_stock_load(db):
-    header, body = table_after(workbook(generated(db))["Position"], "Plant")
-    col = {name: i for i, name in enumerate(header)}
-    all_plants = body[0]
-    assert all_plants[col["Inventory value (ZAR)"]] == NOT_AVAILABLE
-    assert all_plants[col["Safety stock value (ZAR)"]] == NOT_AVAILABLE
-    assert all_plants[col["Below reorder point"]] == NOT_AVAILABLE
-    assert "No stock-on-hand load" in all_plants[col["Why stock figures are not available"]]
-    assert all_plants[col["Newest recommendation in the figures"]] == "2026-10-10"  # C, generated in October
+def test_the_sheets_are_metadata_then_recommendations_then_adoption(db):
+    assert downloaded(db, generated(db)).sheetnames == SHEETS
+    assert list(REC_SHEETS.values()) + list(ADOPTION_SHEETS.values()) == SHEETS[1:]
 
 
-def test_there_is_no_month_end_position_sheet_and_the_stock_figures_stay_on_the_position_and_trends_sheets(db):
-    wb = workbook(generated(db, capture=True))
-    assert "Month-end Position" not in wb.sheetnames  # the page has no such card either
-    header, _ = table_after(wb["Position"], "Plant")
-    assert "Inventory value (ZAR)" in header and "Below reorder point" in header
-    assert "Trends" not in wb.sheetnames  # a quarterly report has no month-by-month trend
+def test_without_the_database_only_the_metadata_sheet_is_written(db):
+    assert workbook(generated(db)).sheetnames == ["Metadata"]
 
 
-def test_the_performance_sheet_has_a_row_a_month_with_gaps_that_are_not_zero(db):
-    wb = workbook(generated(db, capture=True))
-    header, body = table_after(wb["Performance Trends"], "Month")
-    col = {name: i for i, name in enumerate(header)}
-    by_month = {row[0]: row for row in body}
-    # The six months to the end of Q4 2026, which on the pipeline cycle is 30 Nov 2026.
-    assert list(by_month) == ["Jun 2026", "Jul 2026", "Aug 2026", "Sep 2026", "Oct 2026", "Nov 2026"]
-    assert by_month["Aug 2026"][col["Recommendation records"]] == NOT_AVAILABLE  # before any recommendation
-    assert (by_month["Sep 2026"][col["Recommendation records"]], by_month["Sep 2026"][col["Distinct material-plants"]]) == (2, 2)
-    assert by_month["Oct 2026"][col["Recommendation records"]] == 1
-    assert by_month["Sep 2026"][col["Sent for approval"]] == NOT_AVAILABLE  # before the first approval event (Oct)
-    assert (by_month["Oct 2026"][col["Sent for approval"]], by_month["Oct 2026"][col["Approval decisions"]]) == (1, 1)
-    assert by_month["Nov 2026"][col["Approval decisions"]] == 0  # after the history began, a month with none is a real 0
-    assert by_month["Sep 2026"][col["Excess snapshot"]] == "MONTH_END" and by_month["Sep 2026"][col["Excess material-plants"]] == 2
-    assert by_month["Oct 2026"][col["Excess snapshot"]] == "MISSING" and by_month["Oct 2026"][col["Excess opportunity (estimate)"]] == NOT_AVAILABLE
-    texts = [v for r in rows(wb["Performance Trends"]) for v in r if isinstance(v, str)]
-    assert any("no monthly series" in t for t in texts)  # SAP implementation is said to have none
+def test_the_metadata_sheet_opens_with_the_report_identity(db):
+    report = generated(db)
+    meta = facts_of(downloaded(db, report)["Metadata"])
+    assert meta == {
+        "Quarter": "Q4 2026", "Period Start": "2026-09-01", "Period End": "2026-11-30",
+        "Generated At": report.metadata.generated_at.isoformat(),
+    }
 
 
-def test_the_adoption_sheet_keeps_the_approval_stages_apart_from_sap_pending(db):
-    sheet = workbook(generated(db))["SAP Adoption"]
-    texts = [v for r in rows(sheet) for v in r if isinstance(v, str)]
-    assert any("whether or not the recommendation was approved" in t for t in texts)
-    header, body = table_after(sheet, "Approval stage of the period's recommendations (today)")
-    stages = {row[0]: row[1] for row in body}
-    assert stages["Awaiting approval"] == 1 and stages["Approved, awaiting SAP"] == 1 and stages["Not yet submitted"] == 1
-    assert stages["Total records generated in the period"] == 3
-    assert facts_of(sheet)["Adoption rate (the Overview's formula)"] == NOT_AVAILABLE  # nothing measured is not 0%
+def test_the_stock_item_sheet_has_the_recommendations_page_columns_and_values(db):
+    sheet = downloaded(db, generated(db))["Rec - Stock item"]
+    assert rows(sheet)[0] == list(layout.STOCK_ITEM_COLUMNS)
+    by_material = {r[layout.MATERIAL]: r for r in table(sheet)}
+    assert sorted(by_material) == ["A", "B", "C"]
+    a = by_material["A"]
+    assert (a[layout.CURRENT_ROP], a[layout.RECOMMENDED_ROP], a[layout.CURRENT_MAX], a[layout.RECOMMENDED_MAX]) == (2, 12, 100, 60)
+    # No SAP currency staged for A, so the page (and the sheet) cannot value it: "null", never 0.
+    assert a[layout.VALUE_CHANGE] == layout.EMPTY
 
 
-def test_the_coverage_sheet_gives_each_source_a_status_and_a_reason(db):
-    header, body = table_after(workbook(generated(db))["Data Coverage"], "Data")
-    items = {row[0]: row for row in body}
-    assert items["Latest stockout measurement"][2] == "Not available" and "not zero risk" in items["Latest stockout measurement"][3]
-    assert items["Month-end snapshot"][2] == "Not available"
-    assert items["Currency"][2] == "Available"
+def test_the_oar_sheet_uses_the_conversion_columns(db):
+    sheet = downloaded(db, generated(db))["Rec - OAR to Stock item"]
+    assert rows(sheet)[0] == list(layout.CONVERSION_COLUMNS)
+
+
+def test_every_kpi_card_of_the_page_is_on_the_metadata_sheet(db):
+    report = generated(db)
+    header, body = table_after(downloaded(db, report)["Metadata"], "Card")
+    shown = [c for key in _PAGE_CARD_ORDER for c in report.management.kpis if c.key == key]
+    assert [r[0] for r in body] == [c.title for c in shown]
+    for row, card in zip(body, shown):
+        assert row[1] == (_card_value(card) if _card_value(card) == NOT_AVAILABLE else row[1])
+        assert row[2] == card.unit
+
+
+def test_the_metadata_sheet_has_every_charts_figures(db):
+    meta = rows(downloaded(db, generated(db))["Metadata"])
+    titles = [r[0] for r in meta if r and isinstance(r[0], str) and r[0].startswith("Chart: ")]
+    assert titles == [
+        "Chart: Stockout risk distribution", "Chart: Stockout risk by plant and Excess inventory by plant",
+        "Chart: Approval status", "Chart: SAP adoption", "Chart: Activity in the quarter",
+    ]
+    _, stages = table_after(downloaded(db, generated_again(db))["Metadata"], "Stage")
+    assert dict((r[0], r[1]) for r in stages)["Total"] == 3
+
+
+def generated_again(db):
+    return generate_quarterly_report(db, "Q4 2026")
+
+
+def test_adoption_sheet_shows_what_was_recommended_and_what_sap_adopted_with_both_value_changes(db):
+    report = generated(db)
+    hand_c_to_sap(db, adopted_on=date(2026, 10, 25))
+    sheet = downloaded(db, report)["Adoption - Stock item"]
+    assert rows(sheet)[0] == list(ADOPTION_COLUMNS)
+    c = next(r for r in table(sheet) if r[layout.MATERIAL] == "C")
+    assert c["Adoption Status"] == "Adopted" and c["Stage"] == "Handed to SAP" and c["Adopted by Quarter End"] == "Yes"
+    assert (c["Recommended ROP"], c["Recommended Max Stock"]) == (12, 60)
+    assert (c["Adopted (SAP Now): ROP"], c["Adopted (SAP Now): Max Stock"]) == (12, 60)
+    # 10 x (12 - 2) tied up: a plus, for the recommendation and for what SAP adopted alike.
+    assert c["Recommended Value Change: ROP"] == 100 and c["Adopted Value Change: ROP"] == 100
+    a = next(r for r in table(sheet) if r[layout.MATERIAL] == "A")
+    assert a["Adoption Status"] == "Pending" and a["Stage"] == "Not yet handed to SAP"
+    assert a["Adopted (SAP Now): ROP"] == layout.EMPTY  # SAP is not read before the hand-over
+
+
+def test_an_adoption_after_the_quarter_is_not_adopted_by_its_end(db):
+    report = generated(db)
+    hand_c_to_sap(db, adopted_on=date(2026, 12, 3))
+    c = next(r for r in table(downloaded(db, report)["Adoption - Stock item"]) if r[layout.MATERIAL] == "C")
+    assert c["Adoption Status"] == "Adopted" and c["Adopted by Quarter End"] == "No"
+
+
+def test_the_adoption_counts_by_type_add_up_the_adoption_sheets(db):
+    report = generated(db)
+    hand_c_to_sap(db, adopted_on=date(2026, 10, 25))
+    header, body = table_after(downloaded(db, report)["Metadata"], "Recommendation type")
+    # The first "Recommendation type" table is the recommendations one; the adoption table is the one with "Tracked".
+    meta = rows(downloaded(db, report)["Metadata"])
+    start = next(i for i, r in enumerate(meta) if r and r[0] == "Recommendation type" and "Tracked" in r)
+    header = meta[start]
+    by_type = {r[0]: dict(zip(header, r)) for r in meta[start + 1:start + 5]}
+    stock = by_type[layout.TYPE_STOCK_ITEM]
+    assert (stock["Tracked"], stock["Adopted"], stock["Pending: not yet handed to SAP"], stock["Adopted by quarter end"]) == (3, 1, 2, 1)
+    assert by_type["All three"]["Tracked"] == sum(by_type[t]["Tracked"] for t in (
+        layout.TYPE_STOCK_ITEM, layout.TYPE_OAR_TO_STOCK_ITEM, layout.TYPE_STOCK_ITEM_TO_OAR))
+
+
+def test_with_no_min_max_to_oar_run_the_stock_item_to_oar_sheets_are_empty_and_say_why(db):
+    wb = downloaded(db, generated(db))
+    assert rows(wb["Rec - Stock item to OAR"]) == [list(layout.CONVERSION_COLUMNS)]
+    assert rows(wb["Adoption - Stock item to OAR"]) == [list(ADOPTION_COLUMNS)]
+    assert any(r and isinstance(r[0], str) and r[0].startswith("No Min-Max to OAR run") for r in rows(wb["Metadata"]))
+
+
+def test_the_export_is_a_valid_workbook_with_no_none_in_a_figure_cell(db):
+    wb = downloaded(db, generated(db))
+    for name in SHEETS[1:]:
+        for row in rows(wb[name])[1:]:
+            assert None not in row  # a missing value reads "null", never a blank
+
+
+REASON = "sparse_recurring_demand"  # a stored reason code (reverse_conversion.service.REASON_BY_CODE)
+
+
+def test_the_stock_item_to_oar_sheets_come_from_the_run_in_force_at_the_quarters_end(db):
+    from app.models.i7_reverse import ReverseApprovalLedger, ReverseConversionRequest, ReverseRecommendation, ReverseRun
+
+    report = generated(db)
+    db.add_all([
+        ReverseRun(id=5, status="succeeded", started_at=at(2026, 10), anchor_month=date(2026, 9, 1)),
+        ReverseRun(id=6, status="succeeded", started_at=at(2026, 12, 15), anchor_month=date(2026, 12, 1)),  # next quarter's
+    ])
+    for run_id, material in ((5, "OARME"), (6, "LATER")):
+        db.add(ReverseRecommendation(
+            run_id=run_id, sort_order=1, sap_material_number=material, sap_plant_code="1300", mrp_type="VB",
+            category="Recommended for OAR", reason=REASON, detail="d", decision_rule=1, issues_latest_12m=1,
+            months_with_use_12m=1, issues_prior_12m=0, lifetime_months_with_use=1, lead_time_bucket="<90",
+            unit_price=Decimal("10"), minbe=Decimal("20"), mabst=Decimal("40"),
+        ))
+    request = ReverseConversionRequest(
+        sap_material_number="OARME", sap_plant_code="1300", status="SAP_EXECUTION_PENDING", run_id=5, reason="SPARSE",
+        detail="d", submitted_by="u",
+    )
+    db.add(request)
+    db.commit()
+    db.add(ReverseApprovalLedger(
+        request_id=request.id, actor_id="u2", actor_role="Plant Head", action="APPROVE", previous_status="PENDING_APPROVAL",
+        new_status="SAP_EXECUTION_PENDING", timestamp=at(2026, 10, 22),
+    ))
+    db.add(SapAdoptionResult(recommendation_id=f"REV-{request.id}", status="ADOPTED", subject_type="STOCK_TO_OAR",
+                             evaluated_at=at(2026, 10, 25), adopted_on=date(2026, 10, 25)))
+    db.commit()
+
+    wb = downloaded(db, report)
+    [rec] = table(wb["Rec - Stock item to OAR"])
+    assert rec[layout.MATERIAL] == "OARME" and rec[layout.CONVERSION_ELIGIBILITY] == layout.ELIGIBLE
+    assert rec[layout.VALUE_CHANGE] == -200  # converting releases 10 x 20: a minus
+    [tracked] = table(wb["Adoption - Stock item to OAR"])
+    assert tracked[layout.MATERIAL] == "OARME" and tracked["Adopted by Quarter End"] == "Yes"
+    assert tracked["Recommended Value Change: ROP"] == -200

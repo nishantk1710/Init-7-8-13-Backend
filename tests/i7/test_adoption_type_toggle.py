@@ -143,6 +143,72 @@ def test_rows_with_a_request_come_first_and_the_rest_by_material(factory, sap) -
     assert order[3:] == ["AAA", "NOREQ"]
 
 
+def counts(factory, **filters):
+    with factory() as session:
+        return adoption_api.adoption_counts(session, **filters)
+
+
+def adopt(factory, key: str, status: str) -> None:
+    with factory() as session:
+        session.add(SapAdoptionResult(recommendation_id=key, status=status, subject_type="STOCK_TO_OAR"))
+        session.commit()
+
+
+def test_stock_item_to_oar_counts_follow_the_tab(factory, sap) -> None:
+    """Handed to SAP -> its ledger result or Pending; no request -> Not reviewed; in the chain or rejected -> no card."""
+    seed_run(factory)
+    with factory() as session:
+        adopted_key = add_stock_to_oar_request(session, "REV2")
+    adopt(factory, adopted_key, "ADOPTED")
+
+    reverse = counts(factory, demand_type="stock_to_oar")
+
+    assert (reverse.tracked, reverse.adopted, reverse.pending, reverse.not_reviewed) == (5, 1, 1, 1)
+    assert reverse.tracked == listing(factory, "stock_to_oar").total
+
+
+def test_all_adds_the_stock_item_to_oar_requests_to_the_recommendations(factory, sap) -> None:
+    seed(factory)  # one stock item, one OAR to Stock item, one Stock item to OAR request -- all handed to SAP
+
+    every = counts(factory)
+    stock = counts(factory, demand_type="stock_item")
+    oar = counts(factory, demand_type="oar")
+    reverse = counts(factory, demand_type="stock_to_oar")
+
+    assert (stock.pending, oar.pending, reverse.pending) == (1, 1, 1)
+    assert every.pending == 3 and every.tracked == stock.tracked + oar.tracked + reverse.tracked
+
+
+def test_value_change_stock_item_to_oar_counts_the_conversion_requests(factory, sap) -> None:
+    seed(factory)
+    adopt(factory, "REV-1", "ADOPTED")
+
+    picked = counts(factory, demand_type="stock_item", value_change="released_oar_only")
+
+    assert (picked.tracked, picked.adopted, picked.pending) == (1, 1, 0)
+
+
+def test_the_newest_ledger_row_decides_a_request(factory, sap) -> None:
+    seed(factory)
+    adopt(factory, "REV-1", "NOT_ADOPTED")
+    adopt(factory, "REV-1", "ADOPTED")
+
+    reverse = counts(factory, demand_type="stock_to_oar")
+
+    assert (reverse.adopted, reverse.not_adopted, reverse.pending) == (1, 0, 0)
+
+
+def test_filters_a_request_does_not_carry_count_only_recommendations(factory, sap) -> None:
+    seed(factory)
+
+    with factory() as session:
+        recommendations_only = adoption_api._recommendation_counts(
+            session, plant=None, demand_type=None, demand_class=None, criticality_level=None, value_change="tied_up",
+        )
+    assert counts(factory, value_change="tied_up") == recommendations_only  # REV1 is not added
+    assert counts(factory, plant="1500").tracked == 0  # the plant filter narrows the requests too
+
+
 def test_only_the_newest_succeeded_run_decides_what_is_recommended(factory, sap) -> None:
     with factory() as session:
         session.add_all([ReverseRun(id=1, status="succeeded"), ReverseRun(id=2, status="succeeded"), ReverseRun(id=3, status="failed")])

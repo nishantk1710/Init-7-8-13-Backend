@@ -146,12 +146,10 @@ def test_snapshots_are_final_and_do_not_move_when_the_report_is_generated_again(
 # --- the export -------------------------------------------------------------------------------
 
 
-def test_the_excel_export_of_the_completed_quarter_carries_the_three_months(session, monkeypatch):
+def test_the_excel_export_of_the_completed_quarter_covers_the_whole_quarter(session, monkeypatch):
     capture_month_ends(session, monkeypatch)
     report = generate_quarterly_report(session, "Q4 2026", today=DEC_1)
-    workbook = load_workbook(BytesIO(build_quarterly_report_workbook(report).getvalue()))
-    text = " ".join(
-        str(cell.value) for sheet in workbook for sheet_row in sheet.iter_rows() for cell in sheet_row if cell.value is not None
-    )
-    for label in ("Sep 2026", "Oct 2026", "Nov 2026"):
-        assert label in text
+    workbook = load_workbook(BytesIO(build_quarterly_report_workbook(report, session).getvalue()))
+    meta = {row[0]: row[1] for row in workbook["Metadata"].iter_rows(values_only=True) if row and row[0]}
+    assert (meta["Quarter"], meta["Period Start"], meta["Period End"]) == ("Q4 2026", "2026-09-01", "2026-11-30")
+    assert "Chart: Activity in the quarter" in meta

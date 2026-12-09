@@ -21,7 +21,7 @@ from app.initiatives.i7.reporting.quarter_management import build_quarter_manage
 from app.initiatives.i7.reporting.source_activity import build_source_activity
 from app.initiatives.i7.stockout_risk.counts import StockoutRiskCounts
 from app.models.i7_features import MaterialFeature
-from app.models.i7_reverse import ReverseConversionRequest, ReverseRecommendation, ReverseRun
+from app.models.i7_reverse import ReverseApprovalLedger, ReverseConversionRequest, ReverseRecommendation, ReverseRun
 from app.models.i7_forecast import ForecastBacktestPath, ForecastRun
 from app.models.i7_kpi_snapshot import KpiSnapshot, KpiSnapshotLog
 from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, SapAdoptionResult
@@ -31,6 +31,7 @@ from app.schemas.i7.reports import AvailabilityStatus, QuarterManagement
 
 TABLES = (
     ReverseRun, ReverseRecommendation, ReverseConversionRequest,  # the Stock item to OAR working capital figures
+    ReverseApprovalLedger,  # Stock item to OAR adoption in the management view
    
     Recommendation, ApprovalLedgerEntry, SapAdoptionResult, StagedConsumption, StagedMaterial, StagedMaterialPlant, StagedStock, StagingRun,
     StockoutRiskInput, MaterialFeature, ForecastRun, ForecastBacktestPath, KpiSnapshot, KpiSnapshotLog,
