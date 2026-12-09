@@ -296,7 +296,9 @@ def test_oar_recommendation_is_routed_through_the_oar_chain(session):
     from app.initiatives.i7.policy import PolicyDocument
     from app.initiatives.i7.recommendations.types import OAR_APPROVAL_CHAIN
 
-    rec = make_recommendation(recommendation_id="REC-LEDGER-OAR-1", is_oar=True)
+    rec = make_recommendation(
+        recommendation_id="REC-LEDGER-OAR-1", is_oar=True, recommended_rop=12, recommended_max_stock=30,
+    )
     session.add(rec)
     session.flush()
 
@@ -316,7 +318,9 @@ def test_oar_chain_cannot_skip_a_step_through_the_ledger(session):
     from app.initiatives.i7.policy import PolicyDocument
     from app.initiatives.i7.recommendations.types import ApprovalRole, WorkflowError
 
-    rec = make_recommendation(recommendation_id="REC-LEDGER-OAR-2", is_oar=True)
+    rec = make_recommendation(
+        recommendation_id="REC-LEDGER-OAR-2", is_oar=True, recommended_rop=12, recommended_max_stock=30,
+    )
     session.add(rec)
     session.flush()
     submit_for_approval(session, rec, "U1", policy=PolicyDocument())

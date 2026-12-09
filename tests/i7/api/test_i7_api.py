@@ -831,6 +831,7 @@ def ready_oar_recommendation():
                 is_oar=True,
                 recommended_safety_stock=5,
                 recommended_rop=12,
+                recommended_max_stock=30,  # an OAR row is only submittable with its ROP and Max
             )
         )
         session.commit()
