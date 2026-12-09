@@ -872,29 +872,46 @@ class SqlSnapshot:
         """(PO, item) -> EKKO-AEDAT and EKKO-ERNAM, for these lines (8 Dec
         2026): the PO step of a procurement line's tracker.
 
-        From the PO work table, as :meth:`ordered_quantities_for` reads it.
-        ``SELECT *`` because a version built before 8 Dec has neither column:
-        its lines get nothing until the next build.
+        From the PO header work table (9 Dec 2026), one row per PO: every
+        item of a PO has its header's date and creator. A version without
+        that table -- built or re-aged from a build before it -- is read the
+        8 Dec way, from the PO work table with ``SELECT *``: a build that old
+        has neither column, so its lines get nothing until the next build.
         """
-        from sqlalchemy import bindparam, text
+        from sqlalchemy import bindparam, inspect, text
 
         from app.integrations.sap.postgres_procurement import _date_or_none, _text_or_none
+
+        def details(r) -> PoDetails:
+            created_on = r.get("po_created_on")
+            return PoDetails(
+                created_on if isinstance(created_on, date) else _date_or_none(created_on),
+                _text_or_none(r.get("po_created_by")),
+            )
 
         lines = set(lines)
         documents = sorted({po for po, _ in lines if po})
         found: dict[Key, PoDetails] = {}
-        stmt = text(f"SELECT * FROM {self._work().po} WHERE purchasing_document IN :docs").bindparams(
+        work = self._work()
+        if inspect(self.db.connection()).has_table(work.pohead):
+            stmt = text(
+                f"SELECT purchasing_document, po_created_by, po_created_on FROM {work.pohead} "
+                "WHERE purchasing_document IN :docs"
+            ).bindparams(bindparam("docs", expanding=True))
+            headers: dict[str, PoDetails] = {}
+            for start in range(0, len(documents), 500):
+                for r in self.db.execute(stmt, {"docs": documents[start : start + 500]}).mappings():
+                    headers[(r["purchasing_document"] or "").strip()] = details(r)
+            return {line: headers[line[0]] for line in lines if line[0] in headers}
+
+        stmt = text(f"SELECT * FROM {work.po} WHERE purchasing_document IN :docs").bindparams(
             bindparam("docs", expanding=True)
         )
         for start in range(0, len(documents), 500):
             for r in self.db.execute(stmt, {"docs": documents[start : start + 500]}).mappings():
                 key = ((r["purchasing_document"] or "").strip(), (r["item"] or "").strip())
                 if key in lines:
-                    created_on = r.get("po_created_on")
-                    found[key] = PoDetails(
-                        created_on if isinstance(created_on, date) else _date_or_none(created_on),
-                        _text_or_none(r.get("po_created_by")),
-                    )
+                    found[key] = details(r)
         return found
 
     def reservation_dates_for(self, lines: Iterable[Key]) -> dict[Key, date | None]:

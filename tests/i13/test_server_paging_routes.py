@@ -292,6 +292,32 @@ def test_a_procurement_line_carries_its_po_date_and_creator(client, stored):  # 
     assert detail["ordered_quantity"] == "6.000"
 
 
+def test_the_po_header_table_gives_every_item_its_date_and_creator(client, stored):  # noqa: F811
+    """9 Dec 2026: EKKO-AEDAT / ERNAM come from their own work table, one row
+    per PO -- folded into the PO query they made the build hang."""
+    from datetime import date
+
+    from sqlalchemy import text
+
+    from app.initiatives.i13.ledger_compat import PoDetails
+
+    _work_po(stored, [("POP1", "10", "6.000")])
+    stored.db.execute(text(
+        "CREATE TABLE i13_w1_pohead (purchasing_document TEXT, po_created_by TEXT, po_created_on TEXT)"
+    ))
+    stored.db.execute(text("INSERT INTO i13_w1_pohead VALUES ('POP1', 'BINCO', '2026-11-20')"))
+    stored.db.execute(text("INSERT INTO i13_w1_pohead VALUES ('POP2', NULL, NULL)"))
+
+    assert stored.po_details_for([("POP1", "10"), ("POP1", "20"), ("POP2", "10"), ("POX", "10")]) == {
+        ("POP1", "10"): PoDetails(date(2026, 11, 20), "BINCO"),
+        ("POP1", "20"): PoDetails(date(2026, 11, 20), "BINCO"),
+        ("POP2", "10"): PoDetails(None, None),
+    }
+    detail = client.get(f"{API}/ledger/P1").json()
+    assert (detail["po_created_on"], detail["po_created_by"]) == ("2026-11-20", "BINCO")
+    assert detail["ordered_quantity"] == "6.000"
+
+
 def test_a_build_from_before_the_po_creator_columns_gives_none(client, stored):  # noqa: F811
     _work_po(stored, [("POP1", "10", "6.000")])
     detail = client.get(f"{API}/ledger/P1").json()
