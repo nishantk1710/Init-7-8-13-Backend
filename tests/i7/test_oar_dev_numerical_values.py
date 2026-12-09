@@ -623,7 +623,7 @@ def oar_recommendation_row(result) -> SimpleNamespace:
     return SimpleNamespace(
         sap_material_number=result.sap_material_number,
         sap_plant_code=result.sap_plant_code,
-        history_status="NO_HISTORY",
+        history_status="SUFFICIENT",  # sized by the similarity estimate; the history gate has its own tests
         criticality="NORMAL",
         non_zero_periods=None,
         consumption_count_12m=None,

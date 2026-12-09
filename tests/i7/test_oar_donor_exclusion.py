@@ -247,7 +247,7 @@ def _seed_recommendation(factory, run_id, target, status="READY_FOR_REVIEW"):
         session.add(
             MaterialFeature(
                 sap_material_number=target, sap_plant_code="1300", feature_run_id=1,
-                history_status="INSUFFICIENT", data_sufficiency="INSUFFICIENT",
+                history_status="SUFFICIENT", data_sufficiency="INSUFFICIENT",
                 adi_status="NA", cv_squared_status="NA", oar_scope="IN_SCOPE", criticality="NORMAL",
                 current_safety_stock=Decimal(4), current_reorder_point=Decimal(8),
                 current_maximum_stock=Decimal(20), unit_price=Decimal(100), total_periods=3,

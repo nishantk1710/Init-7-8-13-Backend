@@ -25,7 +25,7 @@ def oar_row(**overrides) -> SimpleNamespace:
     defaults = dict(
         sap_material_number="4000000001",
         sap_plant_code="1300",
-        history_status="COLD_START",
+        history_status="SUFFICIENT",  # the history gate would otherwise stop the row before the signal under test
         criticality=None,
         non_zero_periods=None,
         consumption_count_12m=0,

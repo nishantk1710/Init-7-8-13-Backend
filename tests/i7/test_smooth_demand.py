@@ -252,6 +252,7 @@ def recommendation(material, demand_class):
         formula_version="f",
         status="READY_FOR_REVIEW",
         impact_status="X",
+        history_status="SUFFICIENT",  # an OAR row with no history status is not listed
         is_oar=False,
         demand_class=demand_class,
         generated_at=datetime(2026, 10, 14, tzinfo=timezone.utc),

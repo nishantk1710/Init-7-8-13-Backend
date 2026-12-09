@@ -302,9 +302,9 @@ def test_run_identities_differ_by_setting_and_the_legacy_one_is_unchanged():
 def test_recommendation_rows_are_keyed_per_category_so_one_switch_does_not_rewrite_the_other():
     stock_off_oar_on = PolicyDocument(safety_stock=SafetyStockPolicy(stock_item_enabled=False, oar_enabled=True))
     assert recommendation_formula_version_for(False, stock_off_oar_on) == RECOMMENDATION_FORMULA_VERSION + "+stock-no-ss"
-    assert recommendation_formula_version_for(True, stock_off_oar_on) == RECOMMENDATION_FORMULA_VERSION  # OAR untouched
+    assert recommendation_formula_version_for(True, stock_off_oar_on) == RECOMMENDATION_FORMULA_VERSION + "+oar-hist-gate"  # OAR: only the history gate
     all_off = PolicyDocument(safety_stock=SafetyStockPolicy(stock_item_enabled=False, oar_enabled=False))
-    assert recommendation_formula_version_for(True, all_off) == RECOMMENDATION_FORMULA_VERSION + "+oar-no-ss"
+    assert recommendation_formula_version_for(True, all_off) == RECOMMENDATION_FORMULA_VERSION + "+oar-no-ss+oar-hist-gate"
     assert recommendation_formula_version_for(None, all_off).endswith("+stock-no-ss")
     assert recommendation_formula_version_for(False, PolicyDocument()) == RECOMMENDATION_FORMULA_VERSION
     assert len(RECOMMENDATION_FORMULA_VERSION + "+stock-no-ss") <= 64  # the column's width
