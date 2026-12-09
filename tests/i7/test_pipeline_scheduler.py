@@ -145,6 +145,8 @@ def test_quarterly_months_are_read_from_the_setting() -> None:
         {"i7_pipeline_quarterly_months": ""},
         {"i7_pipeline_quarterly_months": "3,13"},
         {"i7_pipeline_quarterly_months": "march"},
+        {"i7_pipeline_quarterly_months": "6,12"},  # the report quarters need exactly four
+        {"i7_pipeline_quarterly_months": "1,3,6,9,12"},
         {"i7_pipeline_quarterly_day": 0},
         {"i7_pipeline_quarterly_day": 31},
         {"i7_pipeline_quarterly_catchup_days": 0},

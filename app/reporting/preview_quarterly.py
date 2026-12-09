@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  JSON  -> {args.json_path}")
             if args.xlsx_path:
                 with open(args.xlsx_path, "wb") as handle:
-                    handle.write(build_quarterly_report_workbook(report).getvalue())
+                    handle.write(build_quarterly_report_workbook(report, session).getvalue())
                 print(f"  Excel -> {args.xlsx_path}")
         except OSError as exc:
             print(f"Preview generated, but a file could not be written: {exc}", file=sys.stderr)

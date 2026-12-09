@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -363,9 +363,26 @@ def _parse_excluded(text: str | None) -> dict[str, int]:
     return out
 
 
+def run_in_force_at(session: Session, exclusive_end) -> ReverseRun | None:
+    """The newest succeeded run started before ``exclusive_end`` (a date or datetime): the one in force at a period's
+    end. None when there is none -- before the first run, or it has been pruned (``KEEP_RUNS``)."""
+    end = exclusive_end if isinstance(exclusive_end, datetime) else datetime.combine(exclusive_end, time.min)
+    for run in session.scalars(
+        select(ReverseRun).where(ReverseRun.status == RUN_SUCCEEDED).order_by(ReverseRun.id.desc())
+    ):
+        started = run.started_at
+        if started is not None and started.replace(tzinfo=None) < end.replace(tzinfo=None):
+            return run
+    return None
+
+
 def load_latest_report(session: Session) -> ReverseReport | None:
     """The newest stored run as a report, or None when the stage has not stored one yet."""
-    run = latest_run(session)
+    return load_report_for_run(session, latest_run(session))
+
+
+def load_report_for_run(session: Session, run: ReverseRun | None) -> ReverseReport | None:
+    """One stored run as a report, or None (no run, or a run with no calculation month)."""
     if run is None or run.anchor_month is None:
         return None
     stored = list(
@@ -408,7 +425,9 @@ __all__ = [
     "latest_request_briefs",
     "latest_run",
     "load_latest_report",
+    "load_report_for_run",
     "prune_old_runs",
+    "run_in_force_at",
     "run_reverse_conversion",
     "write_report",
 ]

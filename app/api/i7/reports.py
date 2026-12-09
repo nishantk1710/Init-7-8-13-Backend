@@ -40,19 +40,26 @@ the ``quarter_source`` log field). Retrying this call is always safe, by the
 same idempotency guarantee above.
 """
 
-from typing import Annotated
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.i7.deps import get_session
 from app.core.logging import get_logger
 from app.initiatives.i7.reporting.report_export import build_quarterly_report_workbook
-from app.initiatives.i7.reporting.period import latest_closed_quarter, resolve_quarter
+from app.initiatives.i7.reporting.period import (
+    is_period_complete,
+    latest_closed_quarter,
+    recent_quarters,
+    resolve_quarter,
+)
 from app.initiatives.i7.reporting.repository import get_report, is_final, list_reports, save_report
 from app.initiatives.i7.reporting.service import generate_quarterly_report
 from app.schemas.i7.errors import bad_request, not_found
+from app.schemas.i7.recommendations import RecommendationListResponse
 from app.schemas.i7.reports import (
     GenerateReportRequest,
     GenerationStatus,
@@ -60,6 +67,8 @@ from app.schemas.i7.reports import (
     QuarterlyReport,
     QuarterlyReportListItem,
     QuarterlyReportListResponse,
+    QuarterPeriod,
+    QuarterPeriodsResponse,
 )
 
 router = APIRouter(tags=["i7-reports"])
@@ -67,6 +76,12 @@ router = APIRouter(tags=["i7-reports"])
 logger = get_logger(__name__)
 
 MAX_LIST_LIMIT = 50
+MAX_PERIODS = 20
+
+
+def _today() -> date:
+    """Today's date for the periods list -- a function so a test can move it without touching the OS clock."""
+    return date.today()
 
 
 @router.get(
@@ -86,6 +101,27 @@ def list_quarterly_reports(
         items=[QuarterlyReportListItem.from_summary(s) for s in summaries],
         total=len(summaries),
     )
+
+
+@router.get(
+    "/reports/quarterly/periods",
+    response_model=QuarterPeriodsResponse,
+    summary="The report quarters a client may offer, newest first",
+    description="The current quarter and the ones before it, with their dates, on the pipeline cycle built from "
+    "I7_PIPELINE_QUARTERLY_MONTHS / _DAY -- so a client never computes a quarter itself. Registered before the "
+    "/{quarter} routes so 'periods' is never read as a quarter.",
+)
+def list_quarter_periods(
+    count: Annotated[int, Query(ge=1, le=MAX_PERIODS)] = 6,
+) -> QuarterPeriodsResponse:
+    today = _today()
+    items = []
+    for quarter in recent_quarters(today, count):
+        start, end = resolve_quarter(quarter)
+        items.append(
+            QuarterPeriod(quarter=quarter, period_start=start, period_end=end, closed=is_period_complete(end, today))
+        )
+    return QuarterPeriodsResponse(current=items[0].quarter, latest_closed=latest_closed_quarter(today), items=items)
 
 
 @router.post(
@@ -214,6 +250,68 @@ def export_quarterly_report(
         workbook,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+#: The material lists' largest page, the Recommendations list's own limit.
+MAX_MATERIALS_PAGE = 200
+
+
+@router.get(
+    "/reports/quarterly/{quarter}/materials",
+    response_model=RecommendationListResponse,
+    summary="One page of a quarterly report's material list (frozen once the report is final)",
+    description="The rows behind the report's tables, PDF and Min-Max dialog, in the Recommendations list's shape. "
+    "For a FINAL report these are the rows saved with it -- as they stood at the quarter's end, status included -- so "
+    "nothing that happens after the quarter closed changes them. Otherwise (a report still in progress, or one "
+    "finalised before lists were saved) the live list over the quarter. Header X-Report-Materials says which "
+    "(frozen | live). The list follows from the filters, as on the page: type=oar + conversion_eligibility=ELIGIBLE + "
+    "has_recommended is the eligible OAR list; adopted_in_sap the adopted one; none of them the period's newest.",
+)
+def get_quarterly_report_materials(
+    quarter: str,
+    response: Response,
+    session: Annotated[Session, Depends(get_session)],
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=MAX_MATERIALS_PAGE)] = 50,
+    sort_desc: bool = True,
+    demand_type: Annotated[Literal["oar", "stock_item"] | None, Query(alias="type")] = None,
+    conversion_eligibility: Literal["ELIGIBLE"] | None = None,
+    has_recommended: bool = False,
+    adopted_in_sap: bool = False,
+    search: str | None = None,
+    status_group: Literal["Pending Review", "In Approval", "Returned", "Approved", "Rejected", "Implemented"] | None = None,
+) -> RecommendationListResponse:
+    from app.initiatives.i7.reporting import frozen_materials
+
+    try:
+        period_start, period_end = resolve_quarter(quarter)
+    except ValueError as exc:
+        raise bad_request("INVALID_QUARTER", str(exc), quarter=quarter) from exc
+    filters = dict(
+        demand_type=demand_type, conversion_eligibility=conversion_eligibility, has_recommended=has_recommended,
+        adopted_in_sap=adopted_in_sap, search=search, status_group=status_group,
+    )
+    if frozen_materials.is_frozen(session, quarter):
+        response.headers["X-Report-Materials"] = "frozen"
+        try:
+            items, total = frozen_materials.frozen_page(
+                session, quarter, page=page, page_size=page_size, sort_desc=sort_desc, **filters
+            )
+        except ValueError as exc:
+            raise bad_request("UNSUPPORTED_FILTER", str(exc), quarter=quarter) from exc
+        return RecommendationListResponse(items=items, total=total, page=page, page_size=page_size)
+
+    # Not frozen: the live list over the quarter, with the report's own population rule.
+    from app.api.i7.recommendations import list_recommendations
+
+    response.headers["X-Report-Materials"] = "live"
+    return list_recommendations(
+        session=session, page=page, page_size=page_size, sort="generated_at", sort_desc=sort_desc,
+        generated_from=datetime.combine(period_start, time.min, tzinfo=timezone.utc),
+        generated_to=datetime.combine(period_end + timedelta(days=1), time.min, tzinfo=timezone.utc),
+        latest_in_period=True, demand_type=demand_type, conversion_eligibility=conversion_eligibility,
+        has_recommended=has_recommended, adopted_in_sap=adopted_in_sap, search=search, status_group=status_group,
     )
 
 

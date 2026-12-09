@@ -3,7 +3,8 @@
 Nothing in this application generated the report on its own before this module (see
 ``docs/i07_quarterly_report_scheduling.md``: the Logic App / WebJob it relies on is an Azure resource, not code). This
 is the in-app alternative, and it adds no timer of its own: it is one more step in the nightly I07 watcher
-(``app.initiatives.i7.pipeline_scheduler``), after the pipeline check and the KPI snapshots, **off unless
+(``app.initiatives.i7.pipeline_scheduler``), after the KPI snapshots and **before** the pipeline check -- so on a due
+date the quarter that just closed is reported before the quarterly run rebuilds the recommendations -- **off unless
 ``I7_QUARTERLY_REPORT_AUTO_ENABLED`` is set** and only ever reached when the watcher itself is on.
 
 It calls the same ``generate_quarterly_report`` and ``save_report`` as the API route and the CLI -- a third caller of

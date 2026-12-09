@@ -87,6 +87,29 @@ class QuarterlyReportListResponse(BaseModel):
     total: int
 
 
+class QuarterPeriod(BaseModel):
+    """One report quarter on the pipeline cycle (``reporting/period.py``, built from the quarterly run settings)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    quarter: str
+    period_start: date
+    period_end: date
+    closed: bool
+    """The quarter's last day has passed, so its report can be final."""
+
+
+class QuarterPeriodsResponse(BaseModel):
+    """The quarters a client may offer, newest first, plus the two it most often needs by name. The client never
+    computes a quarter itself, so changing ``I7_PIPELINE_QUARTERLY_MONTHS`` / ``_DAY`` moves the UI with the backend."""
+
+    model_config = ConfigDict(frozen=True)
+
+    current: str
+    latest_closed: str
+    items: list[QuarterPeriod]
+
+
 class GenerateReportRequest(BaseModel):
     model_config = ConfigDict(frozen=True)
 

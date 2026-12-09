@@ -1048,7 +1048,9 @@ class Settings(BaseSettings):
     # slot of each due date (I7_PIPELINE_QUARTERLY_MONTHS / _DAY: 1 Mar, 1 Jun, 1 Sep and 1 Dec by default), whether or
     # not SAP data changed, and SAP data changing between due dates does not start one. E.g. the run of 1 December is
     # what every page shows until 1 March. The watcher still ticks every night for the snapshot, adoption and report
-    # steps below. See app/initiatives/i7/pipeline_scheduler.py and docs/i07_quarterly_pipeline.md.
+    # steps below. See app/initiatives/i7/pipeline_scheduler.py and docs/i07_quarterly_pipeline.md. The report quarters
+    # are built from these same two settings (app/initiatives/i7/reporting/period.py): each quarter runs from one due
+    # date to the day before the next, Q1 being the one containing 1 January. So exactly four months are required.
     #
     # The months (1-12, comma separated) whose I7_PIPELINE_QUARTERLY_DAY is a due date for the quarterly run.
     i7_pipeline_quarterly_months: str = "3,6,9,12"
@@ -1098,7 +1100,7 @@ class Settings(BaseSettings):
     i7_adoption_reminder_every_days: int = 2
 
     # Whether the nightly watcher also generates the Quarterly Report for the quarter that just closed
-    # (app/initiatives/i7/reporting/auto_generate.py), after the pipeline check and the snapshots. OFF by default, and it
+    # (app/initiatives/i7/reporting/auto_generate.py), after the snapshots and BEFORE the quarterly run. OFF by default, and it
     # only acts when the watcher itself is on (i7_pipeline_watch_enabled) -- there is no second timer. Nothing else in the
     # app generates the report on a schedule; the alternative is an Azure Logic App / WebJob calling the API (see
     # docs/i07_quarterly_report_scheduling.md). Turn on I7_KPI_SNAPSHOT_ENABLED with it, or the report has no month-end

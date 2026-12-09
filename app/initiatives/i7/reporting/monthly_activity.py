@@ -95,11 +95,10 @@ def _events_by_month(session: Session, action: str | tuple[str, ...], period_sta
 
 
 def _counted_adoption():
-    """An ADOPTED result that is a recommendation SAP was changed for: not a Stock item to OAR conversion request
-    (tracked in the same table, reported apart), and not one SAP already satisfied (no change was made)."""
+    """An ADOPTED result SAP was changed for -- a recommendation, or a Stock item to OAR conversion request (tracked in
+    the same table) -- and not one SAP already satisfied (no change was made)."""
     return (
         SapAdoptionResult.status == "ADOPTED",
-        or_(SapAdoptionResult.subject_type.is_(None), SapAdoptionResult.subject_type != "STOCK_TO_OAR"),
         or_(SapAdoptionResult.outcome_note.is_(None), SapAdoptionResult.outcome_note != "ALREADY_SATISFIED"),
     )
 

@@ -120,16 +120,54 @@ def test_the_application_has_no_other_scheduler_for_the_report():
 # --- tick -------------------------------------------------------------------------------------
 
 
-def test_the_step_runs_in_an_open_slot_after_the_pipeline_check_and_the_snapshots(factory):
+@pytest.fixture
+def sources_loaded(monkeypatch):
+    """The quarterly run only starts once some I07 source has been loaded; the report tables alone do not say so."""
+    monkeypatch.setattr("app.initiatives.i7.watch.source_fingerprint", lambda session: "loaded")
+
+
+def test_the_report_runs_after_the_snapshots_and_before_the_quarterly_run(factory, sources_loaded):
     order = []
     out = tick(
         SchedulePolicy(20, 2, 300, 0, snapshots_enabled=True, quarterly_report_enabled=True),
-        session_factory=factory, runner=runner, now=night(1, 1),
+        session_factory=factory, runner=lambda reason: order.append("pipeline") or "ran", now=night(12, 1),
         capture=lambda sf, now: order.append("snapshots") or "captured",
         report=lambda sf, now: order.append("report") or "done",
     )
-    assert order == ["snapshots", "report"]  # a quarter's last month is final before the report reads it
-    assert out.endswith("snapshots: captured; quarterly report: done")
+    # A quarter's last month is final before the report reads it, and the report is written before the run rebuilds.
+    assert order == ["snapshots", "report", "pipeline"]
+    assert out == "ran; snapshots: captured; quarterly report: done"
+
+
+def test_on_the_due_date_the_closed_quarter_is_reported_before_the_rebuild(factory, sources_loaded):
+    """1 Dec is both the first day after Q4 2026 and the quarterly run's due date: the report must come first."""
+    seen = []
+
+    def pipeline(reason):
+        seen.append(("pipeline", [r.quarter for r in saved(factory)]))
+        return "ran"
+
+    step = quarterly_report_step(ON, generate=locked_generate)
+    out = tick(ON, session_factory=factory, runner=pipeline, now=night(12, 1, 0, 5), report=step)
+    assert "Q4 2026: GENERATED" in out
+    assert seen == [("pipeline", ["Q4 2026"])]  # the report was already saved when the run started
+
+
+@pytest.mark.parametrize("action", ["BUSY", "WAITING"])
+def test_the_run_waits_while_the_report_is_still_being_produced(factory, sources_loaded, action):
+    started = []
+    step = quarterly_report_step(ON, generate=lambda sf, now, *, window_days: AutoResult("Q4 2026", action))
+    out = tick(ON, session_factory=factory, runner=lambda r: started.append(r) or "ran", now=night(12, 1), report=step)
+    assert started == []
+    assert out.startswith("pipeline check deferred: the closed quarter's report comes first")
+
+
+def test_a_failed_report_never_holds_the_quarterly_run_back(factory, sources_loaded):
+    started = []
+    step = quarterly_report_step(ON, generate=lambda sf, now, *, window_days: AutoResult("Q4 2026", FAILED, "boom"))
+    out = tick(ON, session_factory=factory, runner=lambda r: started.append(r) or "ran", now=night(12, 1), report=step)
+    assert started == ["quarterly"]
+    assert "Q4 2026: FAILED" in out
 
 
 def test_the_step_does_not_run_outside_a_slot_or_when_the_policy_is_off(factory):
