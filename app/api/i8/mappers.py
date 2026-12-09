@@ -51,7 +51,7 @@ from app.initiatives.i8.coding_candidates import (
     ScreenStats,
     meets_confidence_threshold,
 )
-from app.initiatives.i8.config import I8Settings
+from app.initiatives.i8.config import I8Settings, get_i8_settings
 from app.initiatives.i8.declarations import DeclarationRow
 from app.initiatives.i8.models import RepairAttestation
 from app.initiatives.i8.register import (
@@ -279,9 +279,15 @@ def request_chain(
         # and the requisition loader only serves ones whose reservation lines
         # are still open -- so these rows are open by construction.
         line_status=OPEN,
-        # A repair PR row. The requisition loader serves repairs only, whether
-        # it recognises them by reservation or by document type.
-        line_type=REPAIR,
+        # Since 9-Dec-2026 the loader serves BOTH halves, so the row says
+        # which it is rather than assuming. Decided from the PR's own document
+        # type, exactly as a PO line's half is: ZMNP is a repair, anything
+        # else on an 80-series part is a new purchase.
+        line_type=(
+            REPAIR
+            if getattr(request, "document_type", None) == get_i8_settings().repair_pr_doc_type
+            else NEW_PURCHASE
+        ),
         sap_doc_type=getattr(request, "document_type", None),
         flagged=flagged,
         raised_by=getattr(request, "created_by", None),

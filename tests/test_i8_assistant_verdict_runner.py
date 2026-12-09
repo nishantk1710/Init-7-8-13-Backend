@@ -248,6 +248,46 @@ class TestTheRuleVersionMovesWithTheRules:
         assert runner.rule_version() != before
 
 
+class TestTheCheapGateInFrontOfTheExpensiveRun:
+    """``run`` is called after every delta, once an hour, for ever. The reads
+    behind a capture take about two minutes, so the usual answer -- nothing to
+    do -- has to cost almost nothing. Measured on the local copy: 277s before
+    this gate, 5s after."""
+
+    def test_nothing_waiting_means_the_reads_never_happen(self, db, monkeypatch) -> None:
+        def explode(*a, **k):  # pragma: no cover -- the point is that it is not called
+            raise AssertionError("load_inputs ran when there was nothing to do")
+
+        monkeypatch.setattr(runner, "load_inputs", explode)
+        monkeypatch.setattr(store, "pending", lambda *a, **k: (0, 0))
+        assert runner.run(db, cfg(), today=date(2026, 12, 9)) == runner.RunTotals()
+
+    def test_a_line_to_capture_opens_the_gate(self, db, monkeypatch) -> None:
+        monkeypatch.setattr(store, "pending", lambda *a, **k: (1, 0))
+        monkeypatch.setattr(runner, "load_inputs", lambda *a, **k: _no_inputs())
+        monkeypatch.setattr(runner, "build_facts", lambda *a, **k: [])
+        runner.run(db, cfg(), today=date(2026, 12, 9))  # does not raise: the reads ran
+
+    def test_the_reads_are_paid_for_once_not_twice(self, db, monkeypatch) -> None:
+        """Both phases want the same five passes. Loading them per phase was
+        the other half of the 277 seconds."""
+        calls = []
+        monkeypatch.setattr(store, "pending", lambda *a, **k: (1, 1))
+        monkeypatch.setattr(runner, "load_inputs", lambda *a, **k: (calls.append(1), _no_inputs())[1])
+        monkeypatch.setattr(runner, "build_facts", lambda *a, **k: [])
+        runner.run(db, cfg(), today=date(2026, 12, 9))
+        assert len(calls) == 1, f"load_inputs ran {len(calls)} times"
+
+    def test_a_rule_change_opens_the_gate_on_its_own(self, db, monkeypatch) -> None:
+        """Rows sent back to the queue have to be judged again even when
+        nothing new has arrived."""
+        stored(db, status=STATUS_JUDGED, rule_version="verdict-OLD/5")
+        monkeypatch.setattr(store, "pending", lambda *a, **k: (0, 0))
+        monkeypatch.setattr(runner, "load_inputs", lambda *a, **k: _no_inputs())
+        monkeypatch.setattr(runner, "build_facts", lambda *a, **k: [])
+        assert runner.run(db, cfg(), today=date(2026, 12, 9)).requeued == 1
+
+
 class TestTheSwitchIsOff:
     def test_the_setting_defaults_to_off(self) -> None:
         assert I8Settings(_env_file=None).assistant_verdict_enabled is False

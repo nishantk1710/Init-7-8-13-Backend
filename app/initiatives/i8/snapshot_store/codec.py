@@ -110,7 +110,11 @@ from typing import Any
 # (RESB.RSPOS) and RepairLine po_created_by (EKKO.ERNAM). A version-12 payload
 # would show every reservation without its item and every PO without a
 # creator, until the source data next changed.
-CODEC_VERSION = 13
+# 14 since 9-Dec-2026: the Snapshot gained new_purchase_requests -- the 673
+# new-purchase PRs nobody has ordered yet. A version-13 payload holds none of
+# them, so the register would go on showing a new purchase only once it had
+# become a PO line, which is the whole thing this fixes.
+CODEC_VERSION = 14
 _ALLOWED = "app.initiatives.i8."
 
 

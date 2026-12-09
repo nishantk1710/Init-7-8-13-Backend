@@ -327,6 +327,16 @@ async def _tick(trigger: str = "timer") -> bool:
         )
         for error in summary["errors"][:10]:
             logger.error("  %s", error)
+        # Still inside the lock, on purpose. The capture writes one row per
+        # requisition line and two workers running it together would race on
+        # the same keys; the delta's own lock is the single-runner guarantee
+        # this needs, and borrowing it beats inventing a second one.
+        #
+        # Before the snapshot refresh, because that one waits ten minutes for
+        # the I13 store to settle and this should not: the whole point is to
+        # read the shelf while it still looks the way it did when the line was
+        # raised.
+        await asyncio.to_thread(_capture_assistant_verdicts, trigger)
         if summary["loaded"] and get_settings().snapshot_refresh_after_delta:
             _schedule_snapshot_refresh(trigger)
     except Exception:
@@ -334,6 +344,36 @@ async def _tick(trigger: str = "timer") -> bool:
     finally:
         lock.release()
     return True
+
+
+def _capture_assistant_verdicts(trigger: str) -> None:
+    """Write down what the plant held for any line this cycle brought in.
+
+    I08's verdict column (``app.initiatives.i8.assistant_verdict``) rests on
+    stock and open orders as they stood when a line was raised, and SAP keeps
+    no stock history -- so the figures have to be read while they are still
+    current. The delta re-reads the stock of every material whose movements
+    moved, which is exactly when this should run.
+
+    Failure is swallowed, as it is for the snapshot checks below: a verdict
+    nobody captured this hour is caught next hour, and it must not cost the
+    delta its lock release or the snapshots their refresh.
+    """
+    from app.core.db import get_sessionmaker
+    from app.initiatives.i8.assistant_verdict import runner as verdict_runner
+    from app.initiatives.i8.config import get_i8_settings
+
+    cfg = get_i8_settings()
+    if not cfg.assistant_verdict_enabled:
+        return
+    try:
+        db = get_sessionmaker()()
+        try:
+            verdict_runner.run(db, cfg)
+        finally:
+            db.close()
+    except Exception:  # noqa: BLE001 -- see the docstring
+        logger.exception("assistant verdict capture after the delta (%s) failed", trigger)
 
 
 # --- The snapshots, told rather than left to notice -------------------------
