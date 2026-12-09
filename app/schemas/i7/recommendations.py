@@ -454,6 +454,12 @@ class RecommendationSummary(BaseModel):
     """ELIGIBLE / NOT_ELIGIBLE / UNKNOWN for an OAR row -- whether it could move to Min-Max
     ordering; ``None`` for a row that has no conversion decision. Read verbatim from the
     recommendation row, so the table can show it without a detail request per row."""
+    history_status: str | None = None
+    """Phase 3's SUFFICIENT / COLD_START / NO_HISTORY for the material-plant, read verbatim from the row. Independent
+    of ``conversion_eligibility`` and of whether a recommendation was made."""
+    blocking_reason: str | None = None
+    """Why a NOT_EVALUABLE row has no recommended values (``INSUFFICIENT_HISTORY``, ``NO_SIMILAR_MATERIALS_FOUND`` ...),
+    so the table can say so without a detail request per row. ``None`` for a row that is not blocked."""
     generated_at: datetime
     updated_at: datetime
     """When this row last changed -- a submit/hold/approve/reject action
@@ -523,6 +529,8 @@ class RecommendationSummary(BaseModel):
             criticality=row.criticality,
             confidence=row.confidence,
             conversion_eligibility=row.conversion_eligibility,
+            history_status=row.history_status,
+            blocking_reason=row.blocking_reason,
             generated_at=row.generated_at,
             updated_at=row.updated_at,
             chain_index=row.chain_index,

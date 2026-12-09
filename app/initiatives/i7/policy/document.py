@@ -74,6 +74,16 @@ class PolicyDocument(BaseModel):
     approval_routing: ApprovalRoutingPolicy = Field(default_factory=ApprovalRoutingPolicy)
     safety_stock: SafetyStockPolicy = Field(default_factory=SafetyStockPolicy)
 
+    oar_require_sufficient_history: bool = True
+    """Only an OAR material-plant whose Phase 3 ``history_status`` is SUFFICIENT is given a recommended SS / ROP / Max.
+    COLD_START, a missing status, and NO_HISTORY unless it is conversion-ELIGIBLE (through criticality) are NOT_EVALUABLE with no values (``INSUFFICIENT_HISTORY`` /
+    ``HISTORY_STATUS_UNKNOWN``) and are never blended. ``False`` restores the earlier behaviour: every OAR
+    material-plant is sized from similar materials whatever its history.
+
+    This is a recommendation gate only. It does not touch the conversion rule (``conversion_triggers``), which keeps
+    answering "may this material move to Min-Max?" from usage and criticality, nor the similarity run: the OAR run
+    still scores every OAR target, so flipping the switch needs no new similarity run."""
+
     # Unresolved. Default to empty, never to a guess.
     service_level: ServiceLevelPolicy = Field(default_factory=ServiceLevelPolicy)
     max_stock: MaxStockStrategy = Field(default_factory=MaxStockStrategy)

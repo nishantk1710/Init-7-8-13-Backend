@@ -30,7 +30,7 @@ BELT_MONTHS = {date(2025, 12, 1): 6, date(2026, 1, 1): 4, date(2026, 3, 1): 4, d
 
 def oar_row(**overrides) -> SimpleNamespace:
     defaults = dict(
-        sap_material_number=KEY[0], sap_plant_code=KEY[1], history_status="COLD_START", criticality="NORMAL",
+        sap_material_number=KEY[0], sap_plant_code=KEY[1], history_status="SUFFICIENT", criticality="NORMAL",
         non_zero_periods=5, consumption_count_12m=6, demand_class="LUMPY", oar_scope="IN_SCOPE",
         feature_run_id=3, oar_run_id=3, status="SUCCESS", confidence="HIGH", candidates_considered=1628,
         eligible_candidates=1214, neighbour_count=5, best_similarity=Decimal("1.0"), estimate_status="SUCCESS",

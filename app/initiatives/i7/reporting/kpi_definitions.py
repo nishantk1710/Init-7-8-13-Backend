@@ -38,7 +38,7 @@ from typing import NamedTuple
 from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
-from app.api.i7.recommendations import _apply_filters, _not_smooth, _portfolio_currency
+from app.api.i7.recommendations import _apply_filters, _listed_in_app, _portfolio_currency
 from app.initiatives.i7.kpi_formulas.inventory_value import inventory_measurements, stock_date_problem, stock_loaded_at
 from app.initiatives.i7.kpi_formulas.resolved import Formulas, load_active
 from app.initiatives.i7.kpi_formulas.sql import excess_condition_sql, excess_value_sql
@@ -156,7 +156,7 @@ def eligible_oar_material_plants(session: Session, period_start: date, exclusive
         _apply_filters(
             select(Recommendation.id), status=None, plant=None, material=None, demand_class=None, is_oar=None, confidence=None,
             criticality=None, generated_from=period_start, generated_to=exclusive_end, demand_type="oar", has_recommended=True,
-        ).where(_not_smooth()),
+        ).where(_listed_in_app()),
         period_start,
         exclusive_end,
     ).where(Recommendation.conversion_eligibility.in_((ELIGIBLE, NOT_ELIGIBLE)), oar_rule())
@@ -175,7 +175,7 @@ def eligible_oar_rows(session: Session, period_start: date, exclusive_end: date)
             select(Recommendation), status=None, plant=None, material=None, demand_class=None, is_oar=None, confidence=None,
             criticality=None, generated_from=period_start, generated_to=exclusive_end, demand_type="oar", has_recommended=True,
             conversion_eligibility=ELIGIBLE,
-        ).where(_not_smooth()),
+        ).where(_listed_in_app()),
         period_start,
         exclusive_end,
     ).order_by(Recommendation.generated_at.desc(), Recommendation.id.desc()).limit(EXPORT_ROW_CAP)
@@ -189,7 +189,7 @@ def adopted_rows(session: Session, period_start: date, exclusive_end: date) -> l
         _apply_filters(
             select(Recommendation), status=None, plant=None, material=None, demand_class=None, is_oar=None, confidence=None,
             criticality=None, generated_from=period_start, generated_to=exclusive_end, adopted_in_sap=True,
-        ).where(_not_smooth()),
+        ).where(_listed_in_app()),
         period_start,
         exclusive_end,
     ).order_by(Recommendation.generated_at.desc(), Recommendation.id.desc()).limit(EXPORT_ROW_CAP)
@@ -248,7 +248,7 @@ def min_max_conversion(session: Session, period_start: date, exclusive_end: date
             _apply_filters(
                 select(Recommendation.id), status=None, plant=None, material=None, demand_class=None, is_oar=None, confidence=None,
                 criticality=None, generated_from=period_start, generated_to=exclusive_end, demand_type="oar", **more,
-            ).where(_not_smooth()),
+            ).where(_listed_in_app()),
             period_start,
             exclusive_end,
         )
@@ -354,7 +354,7 @@ def _population(period_start: date | None, exclusive_end: date, plant: str | Non
         criticality=None,
         generated_from=None,
         generated_to=None,
-    ).where(Recommendation.id.in_(newest_in_period_ids(period_start, exclusive_end)), _not_smooth())
+    ).where(Recommendation.id.in_(newest_in_period_ids(period_start, exclusive_end)), _listed_in_app())
 
 
 def stockout_position(

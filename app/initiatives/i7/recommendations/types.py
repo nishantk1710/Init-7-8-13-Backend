@@ -64,6 +64,16 @@ explanation rule, a new workflow) without any upstream calculation changing."""
 
 STOCK_NO_SAFETY_STOCK_SUFFIX = "+stock-no-ss"
 OAR_NO_SAFETY_STOCK_SUFFIX = "+oar-no-ss"
+OAR_HISTORY_GATE_SUFFIX = "+oar-hist-gate"
+"""Added to an OAR row's formula version while ``PolicyDocument.oar_require_sufficient_history`` is on, so a row
+stored before the gate (which may carry similarity values for a COLD_START / NO_HISTORY material) is never reused
+as if it had passed it."""
+
+INSUFFICIENT_HISTORY = "INSUFFICIENT_HISTORY"
+"""``blocking_reason`` of an OAR material-plant whose history is COLD_START or NO_HISTORY."""
+
+HISTORY_STATUS_UNKNOWN = "HISTORY_STATUS_UNKNOWN"
+"""``blocking_reason`` of an OAR material-plant with no history status: the gate fails closed."""
 
 
 def recommendation_formula_version_for(is_oar: bool | None, policy) -> str:
@@ -75,11 +85,12 @@ def recommendation_formula_version_for(is_oar: bool | None, policy) -> str:
     ``RECOMMENDATION_FORMULA_VERSION``; deactivated, it carries a suffix, so a row made under one setting is never
     reused under the other and old rows keep the label they were written with."""
     if is_oar:
-        return (
+        version = (
             RECOMMENDATION_FORMULA_VERSION
             if policy.safety_stock.oar_enabled
             else RECOMMENDATION_FORMULA_VERSION + OAR_NO_SAFETY_STOCK_SUFFIX
         )
+        return version + OAR_HISTORY_GATE_SUFFIX if policy.oar_require_sufficient_history else version
     return (
         RECOMMENDATION_FORMULA_VERSION
         if policy.safety_stock.stock_item_enabled
