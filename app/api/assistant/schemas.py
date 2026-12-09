@@ -270,6 +270,9 @@ class PlanModel(AssistantModel):
     plant: str
     #: MARC-DISMM (MRP type) for the material and plant -- see app.shared.material_facts.
     mrp_type: str | None = None
+    #: MARA-MEINS, the material's base unit: what every quantity on the row is
+    #: counted in -- filled by ``with_material_names`` (app.shared.material_facts).
+    unit: str | None = None
     purpose: str
     planned_quantity: str
     window_start: date | None = None

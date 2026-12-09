@@ -82,3 +82,39 @@ def test_the_route_decorator_fills_the_facts_on_response_models():
 
     assert route()[0].mrp_type == "PD"
     assert "mrp_type" in ActExceptionResponse.model_fields
+
+
+def test_every_i13_quantity_response_carries_the_base_unit():
+    """A quantity on any I13 screen is drawn with its unit (9 Dec 2026): each
+    response the screens show quantities from has a ``unit`` the route
+    decorator fills from MARA-MEINS."""
+    from app.api.assistant.schemas import PlanModel
+    from app.schemas.i13 import (
+        GrniEntryResponse,
+        PlanVsIssuedRowResponse,
+        ReservationLedgerEntryResponse,
+        UtilisationLedgerEntryResponse,
+        WatchMetricResponse,
+    )
+
+    for model in (
+        ReservationLedgerEntryResponse,
+        UtilisationLedgerEntryResponse,
+        GrniEntryResponse,
+        WatchMetricResponse,
+        PlanVsIssuedRowResponse,
+        PlanModel,
+    ):
+        assert model.model_fields["unit"].default is None, model.__name__
+
+
+def test_the_route_decorator_fills_the_unit_on_a_ledger_row():
+    from app.api.i13.deps import with_material_names
+
+    facts.set_for_tests({}, {"8000005632": "EA"})
+
+    @with_material_names()
+    def route():
+        return [SimpleNamespace(material="8000005632", plant="1300", material_description=None, mrp_type=None, unit=None)]
+
+    assert route()[0].unit == "EA"
