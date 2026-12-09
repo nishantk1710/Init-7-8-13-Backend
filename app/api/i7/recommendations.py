@@ -258,19 +258,17 @@ def _listed_in_app():
 
 
 def _not_cold_start():
-    """Cold-start materials are never listed or counted, in any workflow status. The UI labels a row "Cold start" when
-    its ``demand_class`` is UNCLASSIFIED (too little history to classify); a ``history_status`` of COLD_START is the
-    same thing seen from the history gate. Either one hides the row, so the list, its export and summary, the Overview,
-    working capital and the quarterly figures all leave these materials out."""
-    return and_(
-        or_(
-            Recommendation.demand_class.is_(None),
-            Recommendation.demand_class != "UNCLASSIFIED",
-        ),
-        or_(
-            Recommendation.history_status.is_(None),
-            Recommendation.history_status != "COLD_START",
-        ),
+    """Cold-start materials (Phase 3 ``history_status`` COLD_START) are never listed or counted, in any workflow
+    status, so the list, its export and summary, the Overview, working capital and the quarterly figures all leave them
+    out.
+
+    Decided on ``history_status`` alone. ``demand_class`` UNCLASSIFIED is NOT a test for it: Phase 3 gives that class to
+    every material without enough history to classify, NO_HISTORY ones included, and a NO_HISTORY material is listed
+    (as NOT_EVALUABLE, or with values when its criticality makes it eligible -- see ``history_visible``). A row with no
+    history status is left to ``history_visible``, which hides an OAR one and keeps any other."""
+    return or_(
+        Recommendation.history_status.is_(None),
+        Recommendation.history_status != "COLD_START",
     )
 
 
