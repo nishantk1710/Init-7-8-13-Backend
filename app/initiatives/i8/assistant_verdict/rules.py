@@ -251,14 +251,34 @@ def _stock_working(facts: LineFacts, day: date) -> EvidenceTable | None:
     if not groups or facts.stock_today is None:
         return None
 
+    # Signed: a movement that took stock OFF the shelf is negative, so the net
+    # is usually negative too. Said as "less -3" the arithmetic was correct and
+    # unreadable -- subtracting a negative is the one sum a reader stops on,
+    # and this card is shown to clients (9-Dec-2026). The sign is turned into
+    # a word instead, so the sentence says what happened rather than how it is
+    # calculated.
     moved = sum((g.quantity for g in groups), Decimal(0))
+    left = -moved
+    if left > 0:
+        sum_said = (
+            f"{_n(facts.stock_today)} on the shelf today, plus the {_n(left)} that have "
+            f"left since {day} = {_n(facts.usable_stock_on_day)} that day"
+        )
+    elif left < 0:
+        sum_said = (
+            f"{_n(facts.stock_today)} on the shelf today, less the {_n(-left)} that have "
+            f"arrived since {day} = {_n(facts.usable_stock_on_day)} that day"
+        )
+    else:
+        sum_said = (
+            f"{_n(facts.stock_today)} on the shelf today, and what has moved since {day} "
+            f"cancels out = {_n(facts.usable_stock_on_day)} that day"
+        )
+
     return EvidenceTable(
         columns=("Movement type", "Postings", "Quantity"),
         rows=tuple((g.movement_type, str(g.count), _n(g.quantity)) for g in groups),
-        total=(
-            f"{_n(facts.stock_today)} on the shelf today, less {_n(moved)} posted on or "
-            f"after {day} = {_n(facts.usable_stock_on_day)} that day"
-        ),
+        total=sum_said,
         note="Movements are taken off from today backwards; SAP keeps no stock history.",
     )
 

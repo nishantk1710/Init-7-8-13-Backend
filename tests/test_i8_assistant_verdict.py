@@ -337,8 +337,31 @@ class TestTheStockFindingShowsItsArithmetic:
 
         assert table is not None
         assert {r[0] for r in table.rows} == {"261", "101"}
-        assert "10 on the shelf today" in table.total
-        assert "= 8 that day" in table.total
+        # -3 out and +5 in nets to 2 MORE on the shelf than there were.
+        assert table.total == (
+            "10 on the shelf today, less the 2 that have arrived since 2026-01-01 = 8 that day"
+        )
+
+    def test_a_shelf_that_lost_units_reads_as_a_plus(self) -> None:
+        """The common case, and the one that used to read "less -3". Stock
+        went OUT since the day, so there were MORE on the shelf back then --
+        said as a plus, never as subtracting a negative."""
+        verdict = rules.judge(
+            facts(
+                quantity=D("1"), usable_stock_on_day=D("12"), reorder_point=D("2"),
+                stock_today=D("9"),
+                moves=(
+                    asof.StockMove(posted=date(2026, 3, 1), movement_type="261", quantity=D("-10")),
+                    asof.StockMove(posted=date(2026, 4, 1), movement_type="101", quantity=D("7")),
+                ),
+            )
+        )
+        table = next(f for f in verdict.findings if f.code == rules.STOCK_COVERED).table
+        assert table.total == (
+            "9 on the shelf today, plus the 3 that have left since 2026-01-01 = 12 that day"
+        )
+        # The exact shape that sent this back: "less -3".
+        assert "less -" not in table.total
 
     def test_a_line_whose_figures_were_read_not_rebuilt_shows_no_arithmetic(self) -> None:
         """Captured within the hour: nothing moved, so there is no sum to

@@ -228,6 +228,40 @@ def capture(db: Session, rows: Sequence[dict]) -> int:
     return len(rows)
 
 
+def findings_json(findings) -> str | None:
+    """Findings as they are stored. **The only place this shape is written.**
+
+    There were two copies until 9-Dec-2026 -- one here, one in the runner --
+    and when findings gained their ``table`` of documents that morning only
+    the runner's was changed. Every row written through this path silently
+    lost its working, which is exactly the half-applied change the table was
+    added to prevent. One function now, called by both.
+    """
+    if not findings:
+        return None
+    return json.dumps(
+        [
+            {
+                "code": f.code,
+                "headline": f.headline,
+                "detail": f.detail,
+                "evidence": list(f.evidence),
+                "table": (
+                    {
+                        "columns": list(f.table.columns),
+                        "rows": [list(r) for r in f.table.rows],
+                        "total": f.table.total,
+                        "note": f.table.note,
+                    }
+                    if getattr(f, "table", None)
+                    else None
+                ),
+            }
+            for f in findings
+        ]
+    )
+
+
 def judge(db: Session, row: R, verdict, *, price_checked: bool, rule_version: str) -> None:
     """Record the verdict on a row already captured."""
     row.status = STATUS_JUDGED
@@ -235,21 +269,7 @@ def judge(db: Session, row: R, verdict, *, price_checked: bool, rule_version: st
     row.outcome = verdict.outcome
     row.reason = verdict.reason[:400] if verdict.reason else None
     row.rule_codes = "|".join(verdict.codes) or None
-    row.findings_json = (
-        json.dumps(
-            [
-                {
-                    "code": f.code,
-                    "headline": f.headline,
-                    "detail": f.detail,
-                    "evidence": list(f.evidence),
-                }
-                for f in verdict.findings
-            ]
-        )
-        if verdict.findings
-        else None
-    )
+    row.findings_json = findings_json(verdict.findings)
     row.price_checked = price_checked
     row.rule_version = rule_version
 

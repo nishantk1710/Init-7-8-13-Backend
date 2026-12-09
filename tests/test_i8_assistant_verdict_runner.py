@@ -218,6 +218,28 @@ class TestJudgingOnceThePriceArrives:
         assert STOCK_COVERED in codes, "the capture sitting's finding was lost"
         assert DEARER_THAN_NEW in codes, "the price sitting's finding is missing"
 
+    def test_a_rejudged_row_keeps_its_working(self, db, monkeypatch) -> None:
+        """Both write paths store the same shape.
+
+        They did not until 9-Dec-2026: the runner's copy gained the findings'
+        ``table`` of documents and ``store.judge``'s did not, so every row
+        written through the price sitting lost its working without a word.
+        Caught on the production copy after a re-judge wrote 3,005 rows.
+        """
+        from app.initiatives.i8.assistant_verdict import store
+        from app.initiatives.i8.assistant_verdict.rules import EvidenceTable
+
+        finding = Finding(
+            code=STOCK_COVERED, headline="h", detail="d", evidence=("e",),
+            table=EvidenceTable(columns=("A",), rows=(("1",),), total="t", note=None),
+        )
+        stored = store.findings_json((finding,))
+
+        assert stored is not None
+        assert '"table"' in stored, "the working was dropped on the way into the row"
+        import json as _json
+        assert _json.loads(stored)[0]["table"]["total"] == "t"
+
     def test_a_carried_finding_is_not_recorded_twice(self, db, monkeypatch) -> None:
         row = stored(
             db,

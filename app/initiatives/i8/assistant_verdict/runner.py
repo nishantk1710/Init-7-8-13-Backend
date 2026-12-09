@@ -71,7 +71,11 @@ ZERO = Decimal("0")
 #: to the dependable one. Bumped so the rows already judged are written again
 #: WITH their working, rather than a line raised today showing its orders and
 #: the line beside it showing a bare assertion.
-RULE_DATE = "2026-12-09"
+RULE_DATE = "2026-12-09b"
+#: The ``b`` is a second bump on the same day. No rule changed -- the stock
+#: working's closing sum was reworded off "less -3" -- but the sentence is
+#: stored on the row, so rows already judged have to be written again to pick
+#: it up. Cheaper than a migration and it uses the machinery that exists.
 
 
 def rule_version() -> str:
@@ -276,34 +280,10 @@ def capture_new_lines(
 
 
 def _as_json(findings) -> str | None:
-    if not findings:
-        return None
-    return json.dumps(
-        [
-            {
-                "code": f.code,
-                "headline": f.headline,
-                "detail": f.detail,
-                "evidence": list(f.evidence),
-                # The working, where the rule had documents to show. Written
-                # out at the sitting that saw them: the orders and movements
-                # behind a line cannot be re-read later without re-reading a
-                # world that has moved, which is the whole reason this table
-                # exists (9-Dec-2026).
-                "table": (
-                    {
-                        "columns": list(f.table.columns),
-                        "rows": [list(r) for r in f.table.rows],
-                        "total": f.table.total,
-                        "note": f.table.note,
-                    }
-                    if f.table
-                    else None
-                ),
-            }
-            for f in findings
-        ]
-    )
+    """The stored shape, from :func:`store.findings_json`. Kept as a name here
+    because the capture path reads better for it; the shape itself lives in
+    one place only."""
+    return store.findings_json(findings)
 
 
 def judge_waiting(
