@@ -30,7 +30,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from sqlalchemy.orm import Session
@@ -176,14 +176,23 @@ def _carried(row) -> tuple[Finding, ...]:
 
 
 def capture_new_lines(
-    db: Session, cfg: I8Settings | None = None, *, today: date | None = None
+    db: Session,
+    cfg: I8Settings | None = None,
+    *,
+    today: date | None = None,
+    inputs=None,
 ) -> RunTotals:
-    """Phase one: every line raised on or after the cutover we have not seen."""
+    """Phase one: every line raised on or after the cutover we have not seen.
+
+    ``inputs`` lets the caller hand over reads it has already paid for -- the
+    five passes behind them take about two minutes, and both phases need the
+    same ones.
+    """
     cfg = cfg or get_i8_settings()
     today = today or date.today()
 
     known = store.captured_keys(db)
-    inputs = load_inputs(db, cfg)
+    inputs = load_inputs(db, cfg) if inputs is None else inputs
     facts = build_facts(inputs, cfg)
 
     captured = judged = waiting = 0
@@ -238,7 +247,11 @@ def _as_json(findings) -> str | None:
 
 
 def judge_waiting(
-    db: Session, cfg: I8Settings | None = None, *, today: date | None = None
+    db: Session,
+    cfg: I8Settings | None = None,
+    *,
+    today: date | None = None,
+    inputs=None,
 ) -> RunTotals:
     """Phase two: repairs whose price has arrived, or whose wait has run out."""
     cfg = cfg or get_i8_settings()
@@ -248,7 +261,7 @@ def judge_waiting(
     if not rows:
         return RunTotals()
 
-    inputs = load_inputs(db, cfg)
+    inputs = load_inputs(db, cfg) if inputs is None else inputs
     prices = {
         ((r["banfn"] or "").strip(), (r["bnfpo"] or "").strip()): r for r in inputs.lines
     }
@@ -291,15 +304,35 @@ def _unit_price(row) -> Decimal | None:
 
 
 def run(db: Session, cfg: I8Settings | None = None, *, today: date | None = None) -> RunTotals:
-    """One cycle: requeue anything the rules have moved past, capture, judge."""
+    """One cycle: requeue anything the rules have moved past, capture, judge.
+
+    Safe to call after every delta. The reads behind a capture are expensive --
+    the whole 80-series, five times, about two minutes -- so the cycle asks a
+    one-count question first and returns without doing any of it when there is
+    nothing waiting, which is the usual answer.
+    """
     cfg = cfg or get_i8_settings()
     if not cfg.assistant_verdict_enabled:
         logger.info("i8 assistant verdict: off (I8_ASSISTANT_VERDICT_ENABLED)")
         return RunTotals()
 
+    today = today or date.today()
     requeued = store.forget(db, rule_version())
-    first = capture_new_lines(db, cfg, today=today)
-    second = judge_waiting(db, cfg, today=today)
+    deadline = today - timedelta(days=cfg.assistant_verdict_price_wait_days)
+    uncaptured, actionable = store.pending(db, cfg.assistant_verdict_cutover, deadline=deadline)
+    if not uncaptured and not actionable and not requeued:
+        logger.debug("i8 assistant verdict: nothing waiting")
+        return RunTotals()
+    logger.info(
+        "i8 assistant verdict: %d line(s) to capture, %d ready to judge",
+        uncaptured, actionable,
+    )
+
+    # Read once, use twice. Both phases want the same five passes and they
+    # cost about two minutes together.
+    inputs = load_inputs(db, cfg)
+    first = capture_new_lines(db, cfg, today=today, inputs=inputs)
+    second = judge_waiting(db, cfg, today=today, inputs=inputs)
     db.commit()
 
     totals = RunTotals(

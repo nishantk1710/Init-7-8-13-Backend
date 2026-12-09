@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.models.i8_assistant_verdict import (
@@ -105,6 +105,62 @@ def read(db: Session, keys: Iterable[Key]) -> dict[Key, StoredVerdict]:
         for row in db.scalars(select(R).where(_any_of(chunk))):
             out[(row.requisition, row.requisition_item)] = _of(row)
     return out
+
+
+#: Requisition lines on or after the cutover that carry no verdict row yet.
+#:
+#: A cheap gate in front of an expensive run. :func:`.sources.load_inputs`
+#: reads the whole 80-series five times over and takes about two minutes; once
+#: an hour, for ever, mostly to find nothing, is not a reasonable thing to do
+#: to the database. This answers "is there anything at all to do" from one
+#: indexed count.
+#:
+#: Deliberately a SUPERSET. The day a line is judged on is its reservation's
+#: creation date where it has one and its requisition date otherwise, and this
+#: tests only the requisition date -- which is the later of the two, so no line
+#: that has work pending is missed. It can say yes when the answer turns out to
+#: be no, which costs one wasted run and never a missed line.
+_PENDING_SQL = """
+select count(*)
+from v_eban b
+left join i8_assistant_verdict v
+       on v.requisition = b.banfn and v.requisition_item = b.bnfpo
+where b.matnr like '80%'
+  and coalesce(b.loekz, '') = ''
+  and b.badat >= :cutover
+  and v.id is null
+"""
+
+
+#: Rows waiting for a price that something can now be DONE about: either the
+#: purchase order has arrived and brought one, or the wait has run out.
+#:
+#: Counting every waiting row instead was the first version, and it was wrong
+#: in a way only a timed run showed: 24 repairs on the local copy have no
+#: purchase order and never will, so the gate opened every hour and paid four
+#: and a half minutes to judge nothing. A gate that is always open is not a
+#: gate.
+_ACTIONABLE_SQL = """
+select count(*)
+from i8_assistant_verdict v
+left join v_ekpo p
+       on p.banfn = v.requisition and p.bnfpo = v.requisition_item
+where v.status = :awaiting
+  and (p.netpr is not null or v.raised_on <= :deadline)
+"""
+
+
+def pending(db: Session, cutover, *, deadline) -> tuple[int, int]:
+    """``(lines never captured, waiting rows worth judging now)``. Both cheap.
+
+    ``deadline`` is the day a repair stops waiting for a price it is never
+    going to get: today less ``I8_ASSISTANT_VERDICT_PRICE_WAIT_DAYS``.
+    """
+    uncaptured = db.execute(text(_PENDING_SQL), {"cutover": cutover}).scalar() or 0
+    actionable = db.execute(
+        text(_ACTIONABLE_SQL), {"awaiting": STATUS_AWAITING_PRICE, "deadline": deadline}
+    ).scalar() or 0
+    return int(uncaptured), int(actionable)
 
 
 def awaiting_price(db: Session, limit: int) -> list[R]:
