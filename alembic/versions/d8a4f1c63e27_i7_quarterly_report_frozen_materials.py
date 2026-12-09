@@ -1,7 +1,7 @@
 """i7 quarterly report: keep the final report's material lists with it
 
 Revision ID: d8a4f1c63e27
-Revises: c5b2e7a91f30
+Revises: e2d7a4c81b95
 Create Date: 2026-12-08 18:00:00.000000
 
 Additive only.
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 
 
 revision: str = "d8a4f1c63e27"
-down_revision: Union[str, Sequence[str], None] = "c5b2e7a91f30"
+down_revision: Union[str, Sequence[str], None] = "e2d7a4c81b95"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
