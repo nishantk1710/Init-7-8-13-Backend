@@ -276,21 +276,26 @@ class I8Settings(BaseSettings):
     """Capture the shelf when a line is raised, and judge it. Off by default,
     like every other switch in this module: the table has to exist first."""
 
-    assistant_verdict_cutover: date = date(2026, 12, 10)
-    """**The day the capture is switched on in THIS environment.** Lines
-    raised before it are never judged and read NA.
+    assistant_verdict_cutover: date = date(2024, 1, 1)
+    """Lines raised BEFORE this are never judged and read NA.
 
-    Set per environment, because each one starts reading on its own day. The
-    default is only a floor for a deployment nobody has set it on.
+    **1-Jan-2024, ruled 9-Dec-2026**, measured rather than picked. MSEG holds
+    movements back to Sep-2013, so depth is not the limit -- accuracy is. The
+    rewind produced a figure on 98% of 2026 lines, 93% of 2025, 80% of 2022
+    and 47% of 2018.
 
-    Ruled 8-Dec-2026 by the TL and the I13 owner: no verdicts on past
-    reservations. Moved to the switch-on day on 9-Dec, when the figures
-    stopped being rewound: the stock on a line is now READ, and a figure read
-    today says nothing about a line raised last month. Before that the cutover
-    could sit in the past because the rewind reached back to it.
+    The money agrees. Over 2024-2026 the repair-dearer-than-new rule finds 41
+    lines worth R3.33m; everything from 2018 to 2023 together adds 23 lines
+    and R139k. Reaching further back buys almost nothing and costs the
+    accuracy above.
 
-    Rows already stored below an environment's cutover keep their figures --
-    they are still a record of that day -- but are no longer served."""
+    It briefly moved to the switch-on day earlier the same day, when the
+    figures were going to be read rather than rewound. That was reversed: the
+    client demo needs savings over lines already raised, and only a rewind
+    reaches those.
+
+    Rows stored below the cutover keep their figures -- still a record of that
+    day -- but are not served."""
 
     assistant_verdict_price_wait_days: int = 60
     """How long a repair waits for its purchase order to bring a price before

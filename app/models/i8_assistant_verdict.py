@@ -57,14 +57,19 @@ from app.models.base import Base
 
 #: How the day's figures were found.
 CAPTURE_CAPTURED = "Captured"
-"""Read from the live tables within the hour of the line appearing. Since
-9-Dec-2026 this is the ONLY kind written: the cutover is the day the capture
-is switched on, so every line stored is one we see while the figure is still
-there to read."""
+"""Nothing has moved since the line's day, so today's balance IS that day's
+and nothing had to be undone.
+
+NOT "read within the hour", which is what this said until 9-Dec-2026 and was
+never what the code did. It is decided by whether any movement was posted on
+or after the line's day, so a month-old line on a dormant part reads
+``Captured`` and a repair captured the same hour can read ``Rebuilt``."""
 CAPTURE_REBUILT = "Rebuilt"
-"""LEGACY, not written since 9-Dec-2026. Today's figures less the movements
-since. Rows raised before their environment's cutover still carry it and are
-no longer served -- the register reads NA for them."""
+"""Today's figures less the movements posted on or after the line's day.
+
+Common on repairs: the 541 posts the same day on 2,701 of 2,985 lines, so
+there is almost always something to undo. Marked so a calculation is never
+mistaken for a reading."""
 
 #: Which date put the line on its day.
 BASIS_CRDAT = "RESB_CRDAT"

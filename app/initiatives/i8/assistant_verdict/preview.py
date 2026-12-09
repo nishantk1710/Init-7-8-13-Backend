@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from app.initiatives.i8.assistant_verdict.asof import (
     dependable_po_as_of,
     open_po_as_of,
+    stock_as_of,
 )
 from app.initiatives.i8.assistant_verdict.rules import (
     CANNOT_TELL,
@@ -157,18 +158,17 @@ def build_facts(inputs: VerdictInputs, cfg: I8Settings) -> list[LineFacts]:
                 stock, floor_hit, type_move = None, False, False
                 open_po, open_lines, open_all = ZERO, 0, ZERO
             else:
-                # READ, not rewound (9-Dec-2026). We used to take today's
-                # balance and undo every movement posted on or after the
-                # line's day. That was built to reach back before the capture
-                # existed; with the cutover moved to the day we switch the
-                # capture on, every line we store is one we see within the
-                # hour, so there is a live figure to read and nothing worth
-                # calculating.
+                # Rewound, not read. Taken out on 9-Dec-2026 when the
+                # cutover was going to be the switch-on day, and PUT BACK the
+                # same day: the client demo needs savings over lines already
+                # raised, so the cutover went back to 1-Jan-2024 and reaching
+                # a past day is the whole job again.
                 #
-                # It also stops the repair's own 541 -- posted the same day on
-                # 2,701 of 2,985 lines -- being subtracted back out and the row
-                # being marked as an inference when it was read.
-                stock, floor_hit, type_move = inputs.stock.get(part), False, False
+                # MSEG holds 3.0M movements back to Sep-2013, so the history
+                # is deep. The limit is accuracy, not depth -- measured 98% of
+                # 2026 lines, 93% of 2025, 80% of 2022, 47% of 2018 -- which
+                # is why the cutover sits at 2024 and not earlier.
+                stock, floor_hit, type_move = stock_as_of(inputs.stock.get(part), moves, day)
                 open_po, open_lines = dependable_po_as_of(po_lines, day)
                 open_all, _ = open_po_as_of(po_lines, day)
 

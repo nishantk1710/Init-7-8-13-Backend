@@ -292,11 +292,11 @@ class TestTheSwitchIsOff:
     def test_the_setting_defaults_to_off(self) -> None:
         assert I8Settings(_env_file=None).assistant_verdict_enabled is False
 
-    def test_the_cutover_default_is_only_a_floor(self) -> None:
-        """It is set per environment -- the day that one switches the capture
-        on. The default exists so a deployment nobody set it on captures
-        nothing from the past rather than everything."""
-        assert I8Settings(_env_file=None).assistant_verdict_cutover == date(2026, 12, 10)
+    def test_the_cutover_defaults_to_the_start_of_2024(self) -> None:
+        """Measured, not picked (9-Dec-2026). The rewind produced a figure on
+        98% of 2026 lines and 93% of 2025 but 47% of 2018, and 2018-2023
+        together carry 23 questioned lines against 41 from 2024 on."""
+        assert I8Settings(_env_file=None).assistant_verdict_cutover == date(2024, 1, 1)
 
     def test_run_does_nothing_at_all_while_it_is_off(self, db) -> None:
         totals = runner.run(db, cfg(assistant_verdict_enabled=False))

@@ -1588,7 +1588,7 @@ class TestFilteringTheRegisterByVerdict:
         with factory() as session:
             session.add(
                 _stored_verdict(
-                    "10000001", raised_on=date(2026, 11, 20), capture_kind="Rebuilt",
+                    "10000001", raised_on=date(2023, 6, 1), capture_kind="Rebuilt",
                     outcome="QUESTIONED", rule_codes="STOCK_COVERED",
                 )
             )

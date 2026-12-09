@@ -106,14 +106,16 @@ def _has_price(facts: LineFacts) -> bool:
 
 
 def _capture_kind(facts: LineFacts, rewound: bool) -> str:
-    """Always ``Captured`` since 9-Dec-2026: the figures are read, never
-    rewound, so there is no second kind to tell apart.
+    """Which of the two the day's figures are.
 
-    ``rewound`` is kept on the signature because the caller still works it out
-    for the log, and because rows written before this date carry ``Rebuilt``
-    and have to keep meaning what they meant.
+    ``rewound`` is "a movement was posted on or after this line's day", so
+    ``Captured`` means **nothing has moved since** and today's balance is
+    still that day's -- not, as the name suggests, that somebody read it
+    within the hour. Worth knowing before either word is shown to a reader:
+    a repair whose own 541 posted the same day (2,701 of 2,985) always reads
+    ``Rebuilt``, and a month-old line on a dormant part reads ``Captured``.
     """
-    return CAPTURE_CAPTURED
+    return CAPTURE_REBUILT if rewound else CAPTURE_CAPTURED
 
 
 def _row(facts: LineFacts, *, rewound: bool) -> dict:

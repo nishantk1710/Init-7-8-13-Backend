@@ -180,10 +180,38 @@ select matnr, werks, minbe from v_marc where matnr like '80%' and minbe > 0
 
 #: MBEW is keyed by valuation area, which is the plant here. The R1.00
 #: placeholder is dropped at this boundary so no rule can ever see it.
+#:
+#: **The NEW row, where the part is split valuated** (9-Dec-2026). 2,525 of
+#: 2,703 80-series parts carry more than one price -- NEW, REFURBISHD, and a
+#: blank aggregate row -- and this query used to take whichever one the server
+#: returned last. On material 8000000028 that is R195,681 (NEW) or R1,675,550
+#: (REFURBISHD), so the same repair could be questioned one day and cleared
+#: the next.
+#:
+#: Picking the lowest would be worse than arbitrary: on 8000002966 the repair
+#: cost R1,275,249 against R2,436,421 new, which is cheaper than new and
+#: nothing to query -- but against the REFURBISHD row it would have invented a
+#: R715,646 "saving".
+#:
+#: NEW is the right row because of what the rule asks. The alternative to
+#: repairing a unit is buying a new one; the refurbished valuation is what the
+#: unit is worth AFTER the repair, not what you would have paid instead.
+#:
+#: Same rule as :mod:`app.initiatives.i8.new_item_price`, which the register's
+#: New Item Price column already uses -- the two were disagreeing about what a
+#: new one costs. A split part with no NEW row is left out rather than guessed
+#: at, exactly as that module's ``NO_NEW_VALUATION`` does.
 _MBEW_SQL = """
-select matnr, bwkey, verpr, peinh
-from v_mbew
-where matnr like '80%' and verpr is not null and verpr > 1
+with rows_per_part as (
+    select matnr, bwkey, count(*) as n
+    from v_mbew where matnr like '80%' group by matnr, bwkey
+)
+select m.matnr, m.bwkey, m.verpr, m.peinh
+from v_mbew m
+join rows_per_part r on r.matnr = m.matnr and r.bwkey = m.bwkey
+where m.matnr like '80%' and m.verpr is not null and m.verpr > 1
+  and ( (r.n > 1 and upper(coalesce(m.bwtar, '')) = :new_valuation)
+     or (r.n = 1 and coalesce(m.bwtar, '') = '') )
 """
 
 
@@ -331,7 +359,9 @@ def load_inputs(db: Session, cfg: I8Settings | None = None) -> VerdictInputs:
         if is_eighty_series(r["matnr"], cfg) and r["minbe"] is not None:
             out.reorder_point[_part(r["matnr"], r["werks"])] = _dec(r["minbe"])
 
-    for r in db.execute(text(_MBEW_SQL)).mappings():
+    for r in db.execute(
+        text(_MBEW_SQL), {"new_valuation": cfg.new_item_valuation_type.upper()}
+    ).mappings():
         if not is_eighty_series(r["matnr"], cfg):
             continue
         peinh = _dec(r["peinh"])
