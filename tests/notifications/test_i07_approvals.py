@@ -40,6 +40,9 @@ def recommendation(db, rec_id="REC-1", *, is_oar=False, plant="1300") -> str:
             recommendation_id=rec_id, sap_material_number="5000092261", sap_plant_code=plant, policy_id="p", policy_version=1,
             formula_version="f", status=LifecycleStatus.READY_FOR_REVIEW.value, impact_status="NOT_EVALUABLE_MISSING_RECOMMENDED",
             is_oar=is_oar,
+            # An OAR row needs recommended values and a sufficient history to be submitted for approval.
+            recommended_rop=4 if is_oar else None, recommended_max_stock=5 if is_oar else None,
+            history_status="SUFFICIENT" if is_oar else None,
         )
     )
     db.commit()

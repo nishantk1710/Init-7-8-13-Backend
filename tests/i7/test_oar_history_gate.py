@@ -396,19 +396,20 @@ def test_pagination_total_follows_the_visibility_rule(db):
     assert response.total == 2
 
 
-def test_a_not_oar_row_is_never_hidden_by_history(db):
+def test_a_not_oar_row_with_cold_start_history_is_hidden_too(db):
     db.add(rec("STOCK", "COLD_START", None, is_oar=False))
+    db.add(rec("STOCK2", "SUFFICIENT", None, is_oar=False))
     db.commit()
-    assert listed(db)[0] == {"STOCK"}
+    assert listed(db)[0] == {"STOCK2"}
 
 
 @pytest.mark.parametrize(
     "status", ["PENDING_APPROVAL", "APPROVED", "SAP_EXECUTION_PENDING", "REJECTED", "ADOPTED", "SENT_BACK", "HELD"]
 )
-def test_a_cold_start_row_already_in_the_workflow_is_not_hidden_or_rewritten(db, status):
+def test_a_cold_start_row_is_hidden_in_every_status_but_never_rewritten(db, status):
     db.add(rec("INFLIGHT", "COLD_START", "ELIGIBLE", status=status, rop=Decimal(5)))
     db.commit()
-    assert listed(db)[0] == {"INFLIGHT"}
+    assert listed(db)[0] == set()
     db.expire_all()
     row = db.query(Recommendation).one()
     assert row.status == status and row.recommended_rop == Decimal(5)

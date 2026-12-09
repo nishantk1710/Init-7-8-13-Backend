@@ -237,7 +237,7 @@ def history_visible():
     rule of its own, and switching the recommendation gate off does not put COLD_START back in the list.
     """
     hidden = and_(
-        # Two terms, not ``is_oar.is_(True)``: SQL Server has no ``IS 1``. A NULL is_oar makes this term false, so
+        # Two terms, not an ``IS TRUE`` test on is_oar: SQL Server has no ``IS 1``. A NULL is_oar makes this term false, so
         # ``not_`` below keeps the row.
         Recommendation.is_oar.is_not(None),
         Recommendation.is_oar,
