@@ -808,6 +808,16 @@ def get_register(
     # their row shows: no vendor, PR Raised, NOT_ORDERED, Required, days from
     # the PR date, no expected return date.
     requests = snapshot.repair_requests if cfg.repair_requests_enabled else ()
+    # The new-purchase half of the same idea (9-Dec-2026): a new purchase was
+    # invisible until purchasing ordered it, which is 673 lines on the
+    # 2-Dec-2026 export and weeks of delay on each. Behind the same switch,
+    # because both are "a requisition nobody has ordered"; built only while
+    # the unified register is on, so with that off this tuple is empty and the
+    # register is exactly what it was.
+    if cfg.repair_requests_enabled:
+        # getattr: a snapshot stored before this field existed, and every
+        # test double, simply has no new purchases waiting.
+        requests = tuple(requests) + tuple(getattr(snapshot, "new_purchase_requests", ()))
 
     # Open/closed first, before the facets are taken: a dropdown offering a
     # vendor that only appears on closed lines would come back empty on the
@@ -839,9 +849,20 @@ def get_register(
                 detail=f"lineType must be one of {', '.join(LINE_TYPES)} -- not {line_type!r}",
             )
         lines = tuple(line for line in lines if line.line_type == wanted_type)
-        # A repair PR with no PO is a repair, so asking for new purchases
-        # empties the PR rows rather than filtering them one by one.
-        requests = requests if wanted_type == REPAIR else ()
+        # Until 9-Dec-2026 every PR row was a repair, so asking for new
+        # purchases simply emptied them. Both halves are served now, so each
+        # row is matched on its own document type -- the same test the mapper
+        # uses to decide what the row says it is.
+        requests = tuple(
+            r
+            for r in requests
+            if (
+                REPAIR
+                if getattr(r, "document_type", None) == cfg.repair_pr_doc_type
+                else NEW_PURCHASE
+            )
+            == wanted_type
+        )
 
     if plant:
         lines = tuple(line for line in lines if line.plant == plant)

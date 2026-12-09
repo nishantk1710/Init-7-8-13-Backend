@@ -606,3 +606,113 @@ def load_repair_requests(
         stats.requisitions_not_found,
     )
     return requests, stats
+
+
+# --- New purchases nobody has ordered yet (9-Dec-2026) ----------------------
+
+#: Every undeleted 80-series requisition line that is NOT a repair.
+#:
+#: Read by material rather than by the PRs some other document names, because
+#: nothing names these. A repair PR is found through its reservation's 543
+#: line; a new purchase has no reservation at all -- 3 of 6,259 carry one
+#: (26-Oct-2026) -- so the only way in is the material number.
+_NEW_PURCHASE_SQL = """
+select banfn, bnfpo, matnr, werks, txz01, menge, meins, badat, lfdat, loekz,
+       statu, bsart, afnam, ernam, rsnum, ebeln, ebelp
+from v_eban
+where matnr like '80%'
+  and coalesce(bsart, '') <> :repair_doc_type
+"""
+
+
+#: Just the request-for-quotation document numbers. One scan, no parameters.
+_RFQ_DOCUMENTS_SQL = """
+select ebeln from v_ekko where bsart = :rfq_doc_type
+"""
+
+
+def load_new_purchase_requests(
+    db: Session,
+    cfg: I8Settings | None = None,
+    *,
+    reference_date: date,
+    candidates: Sequence[Mapping],
+    sources: Sources | None = None,
+) -> tuple[tuple[RepairRequest, ...], int]:
+    """New-purchase PRs nobody has turned into a PO yet.
+
+    The register is built from PO lines, so a new purchase is invisible to I08
+    until purchasing orders it. That is 673 lines on the 2-Dec-2026 export --
+    672 NB and 1 ZMPR -- and five of them were raised since the verdict
+    cutover, judged correctly, and shown to nobody.
+
+    The open rule is the repair one (:func:`load_repair_requests`) less its
+    third condition:
+
+    1. the PR item is not deleted (``EBAN.LOEKZ``);
+    2. no live PO points back to it, and the PO it names itself is not live
+       either (:func:`has_live_purchase_order`).
+
+    The repair rule's third test -- that the reservation still wants the unit
+    repaired -- has nothing to test here. No reservation raised these.
+
+    Returns the requests and how many were left out for having a live PO.
+    """
+    cfg = cfg or get_i8_settings()
+
+    with timed_step("new-purchase PRs (EBAN)"):
+        rows = [
+            row
+            for row in db.execute(
+                text(reading(_NEW_PURCHASE_SQL, sources)),
+                {"repair_doc_type": cfg.repair_pr_doc_type},
+            ).mappings()
+            if is_eighty_series(row["matnr"], cfg)
+        ]
+
+    live = [row for row in rows if not is_requisition_deleted(row, cfg)]
+    keys = {(row["banfn"], row["bnfpo"]) for row in live}
+    back_pointers = index_back_pointers(
+        row for row in candidates if (row["banfn"], row["bnfpo"]) in keys
+    )
+    forward_pointers = index_forward_pointers(live, candidates)
+
+    # The headers, the cheap way round.
+    #
+    # The repair loader reads a header per PO its PRs name, which is fine for
+    # the 2,500 PRs a reservation names. Here it is every non-repair PR in the
+    # series, thousands of purchase orders, chunked into IN-lists against a
+    # view with no index behind it -- it ran for over ten minutes and was
+    # stopped.
+    #
+    # Nothing is actually wanted from a header except whether it is a request
+    # for quotation, so ask for exactly that in one scan. A document missing
+    # from this map reads as "no header", and
+    # :func:`has_live_purchase_order` already treats that as a live PO -- the
+    # same answer a non-RFQ header gives it.
+    with timed_step("RFQ documents (EKKO)"):
+        rfqs = {
+            row[0]
+            for row in db.execute(
+                text(reading(_RFQ_DOCUMENTS_SQL, sources)), {"rfq_doc_type": cfg.rfq_doc_type}
+            )
+        }
+    headers: dict[str, Mapping] = {ebeln: {"bsart": cfg.rfq_doc_type} for ebeln in rfqs}
+
+    requests: list[RepairRequest] = []
+    ordered = 0
+    for row in live:
+        key = (row["banfn"], row["bnfpo"])
+        if has_live_purchase_order(key, back_pointers, headers, cfg, forward_pointers):
+            ordered += 1
+            continue
+        # No reservation lines to hand in: a new purchase has none, and
+        # _build_request already copes with that (3 repair PRs do too).
+        requests.append(_build_request(row, (), reference_date, cfg))
+
+    requests.sort(key=_sort_key)
+    logger.info(
+        "I08 new-purchase PRs: %d with no PO yet (left out: %d deleted, %d already ordered)",
+        len(requests), len(rows) - len(live), ordered,
+    )
+    return tuple(requests), ordered
