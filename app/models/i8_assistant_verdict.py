@@ -57,12 +57,14 @@ from app.models.base import Base
 
 #: How the day's figures were found.
 CAPTURE_CAPTURED = "Captured"
-"""Read from the live tables within the hour of the line appearing. The only
-kind written going forward."""
+"""Read from the live tables within the hour of the line appearing. Since
+9-Dec-2026 this is the ONLY kind written: the cutover is the day the capture
+is switched on, so every line stored is one we see while the figure is still
+there to read."""
 CAPTURE_REBUILT = "Rebuilt"
-"""Today's figures less the movements since, for lines raised between the
-cutover and the day capture went live -- a window of days, where the rewind is
-all but exact. Marked so it is never mistaken for a record."""
+"""LEGACY, not written since 9-Dec-2026. Today's figures less the movements
+since. Rows raised before their environment's cutover still carry it and are
+no longer served -- the register reads NA for them."""
 
 #: Which date put the line on its day.
 BASIS_CRDAT = "RESB_CRDAT"

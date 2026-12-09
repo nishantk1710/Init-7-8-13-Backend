@@ -276,15 +276,21 @@ class I8Settings(BaseSettings):
     """Capture the shelf when a line is raised, and judge it. Off by default,
     like every other switch in this module: the table has to exist first."""
 
-    assistant_verdict_cutover: date = date(2026, 12, 1)
-    """Lines raised BEFORE this are never judged -- they show ``Non-AI``, which
-    is true of them and claims nothing we cannot support.
+    assistant_verdict_cutover: date = date(2026, 12, 10)
+    """**The day the capture is switched on in THIS environment.** Lines
+    raised before it are never judged and read NA.
+
+    Set per environment, because each one starts reading on its own day. The
+    default is only a floor for a deployment nobody has set it on.
 
     Ruled 8-Dec-2026 by the TL and the I13 owner: no verdicts on past
-    reservations. Rebuilding a past day does work for recent lines (measured
-    98% of 2026 lines, 93% of 2025, 47% by 2018) but it is an inference, and a
-    verdict about somebody's decision rests better on a record than on
-    arithmetic over a movement history."""
+    reservations. Moved to the switch-on day on 9-Dec, when the figures
+    stopped being rewound: the stock on a line is now READ, and a figure read
+    today says nothing about a line raised last month. Before that the cutover
+    could sit in the past because the rewind reached back to it.
+
+    Rows already stored below an environment's cutover keep their figures --
+    they are still a record of that day -- but are no longer served."""
 
     assistant_verdict_price_wait_days: int = 60
     """How long a repair waits for its purchase order to bring a price before

@@ -29,7 +29,6 @@ from sqlalchemy.orm import Session
 from app.initiatives.i8.assistant_verdict.asof import (
     dependable_po_as_of,
     open_po_as_of,
-    stock_as_of,
 )
 from app.initiatives.i8.assistant_verdict.rules import (
     CANNOT_TELL,
@@ -158,7 +157,18 @@ def build_facts(inputs: VerdictInputs, cfg: I8Settings) -> list[LineFacts]:
                 stock, floor_hit, type_move = None, False, False
                 open_po, open_lines, open_all = ZERO, 0, ZERO
             else:
-                stock, floor_hit, type_move = stock_as_of(inputs.stock.get(part), moves, day)
+                # READ, not rewound (9-Dec-2026). We used to take today's
+                # balance and undo every movement posted on or after the
+                # line's day. That was built to reach back before the capture
+                # existed; with the cutover moved to the day we switch the
+                # capture on, every line we store is one we see within the
+                # hour, so there is a live figure to read and nothing worth
+                # calculating.
+                #
+                # It also stops the repair's own 541 -- posted the same day on
+                # 2,701 of 2,985 lines -- being subtracted back out and the row
+                # being marked as an inference when it was read.
+                stock, floor_hit, type_move = inputs.stock.get(part), False, False
                 open_po, open_lines = dependable_po_as_of(po_lines, day)
                 open_all, _ = open_po_as_of(po_lines, day)
 

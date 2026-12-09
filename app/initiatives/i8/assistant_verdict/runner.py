@@ -106,7 +106,14 @@ def _has_price(facts: LineFacts) -> bool:
 
 
 def _capture_kind(facts: LineFacts, rewound: bool) -> str:
-    return CAPTURE_REBUILT if rewound else CAPTURE_CAPTURED
+    """Always ``Captured`` since 9-Dec-2026: the figures are read, never
+    rewound, so there is no second kind to tell apart.
+
+    ``rewound`` is kept on the signature because the caller still works it out
+    for the log, and because rows written before this date carry ``Rebuilt``
+    and have to keep meaning what they meant.
+    """
+    return CAPTURE_CAPTURED
 
 
 def _row(facts: LineFacts, *, rewound: bool) -> dict:

@@ -418,8 +418,26 @@ def _with_verdicts(
     for chain in chains:
         key = _requisition_key(chain)
         row = stored.get(key) if key else None
-        out.append(chain.model_copy(update=_verdict_update(chain, row)))
+        out.append(chain.model_copy(update=_verdict_update(chain, _served(row, cfg))))
     return out
+
+
+def _served(row, cfg: I8Settings):
+    """The stored row, or None where this environment does not serve it.
+
+    A row raised before THIS environment's cutover is dropped (9-Dec-2026):
+    rows written before the cutover moved hold figures that were rewound
+    rather than read, and the register must not show a calculated figure as a
+    reading. The row keeps its place in the table -- it is still a record of
+    that day -- and the line simply reads NA.
+
+    Used by BOTH the column and the ``verdict`` filter, for the same reason
+    :func:`_verdict_word` is: a filter that decided this for itself would
+    stop agreeing with the column it filters.
+    """
+    if row is None or row.raised_on is None:
+        return row
+    return None if row.raised_on < cfg.assistant_verdict_cutover else row
 
 
 def _requisition_key(chain: RepairChain) -> tuple[str, str] | None:
@@ -1093,6 +1111,9 @@ def get_register(
         # Only when the filter is actually used: an unfiltered register still
         # reads verdicts by key, for its page alone, and pays nothing for this.
         stored = verdict_store.read_all(db) if cfg.assistant_verdict_enabled else {}
+        # Through the same gate the column uses, or the filter would offer a
+        # verdict the row no longer shows.
+        stored = {k: v for k, v in stored.items() if _served(v, cfg) is not None}
         lines = tuple(
             line for line in lines if _row_verdict_word(line, stored).lower() == wanted_verdict
         )

@@ -292,8 +292,11 @@ class TestTheSwitchIsOff:
     def test_the_setting_defaults_to_off(self) -> None:
         assert I8Settings(_env_file=None).assistant_verdict_enabled is False
 
-    def test_the_cutover_defaults_to_the_first_of_december(self) -> None:
-        assert I8Settings(_env_file=None).assistant_verdict_cutover == date(2026, 12, 1)
+    def test_the_cutover_default_is_only_a_floor(self) -> None:
+        """It is set per environment -- the day that one switches the capture
+        on. The default exists so a deployment nobody set it on captures
+        nothing from the past rather than everything."""
+        assert I8Settings(_env_file=None).assistant_verdict_cutover == date(2026, 12, 10)
 
     def test_run_does_nothing_at_all_while_it_is_off(self, db) -> None:
         totals = runner.run(db, cfg(assistant_verdict_enabled=False))

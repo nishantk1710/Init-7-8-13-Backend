@@ -1389,7 +1389,7 @@ def _stored_verdict(requisition: str, item: str = "10", **overrides):
         material="8000000001",
         plant="1300",
         line_type="REPAIR",
-        raised_on=date(2026, 12, 2),
+        raised_on=date(2026, 12, 12),  # on or after the default cutover
         raised_on_basis="EBAN_BADAT",
         capture_kind="CAPTURED",
         status="JUDGED",
@@ -1498,7 +1498,7 @@ class TestFilteringTheRegisterByVerdict:
         assert figures["reorderPoint"] == "2.000"
         assert figures["openPoOnDay"] == "14.000"
         assert figures["openPoLines"] == 2
-        assert figures["day"] == "2026-12-02"
+        assert figures["day"] == "2026-12-12"
         assert figures["dayBasis"] == "EBAN_BADAT"
 
     def test_a_line_still_waiting_for_its_price_still_shows_its_figures(
@@ -1578,6 +1578,26 @@ class TestFilteringTheRegisterByVerdict:
     def test_a_line_we_do_not_disagree_with_carries_no_value(self, judging) -> None:
         body = judging.client.get(REGISTER, params={"verdict": "NA"}).json()
         assert body["items"][0]["verdictAvoidedValue"] is None
+
+    def test_a_row_raised_before_the_cutover_is_not_served(self, queues, factory) -> None:
+        """Its figures were rewound, not read, and the register must not show
+        a calculated figure as a reading (9-Dec-2026). The row keeps its
+        record and the line reads NA."""
+        queues.cfg = queues.cfg.model_copy(update={"assistant_verdict_enabled": True})
+        queues.lines = (repair_line(1),)
+        with factory() as session:
+            session.add(
+                _stored_verdict(
+                    "10000001", raised_on=date(2026, 11, 20), capture_kind="Rebuilt",
+                    outcome="QUESTIONED", rule_codes="STOCK_COVERED",
+                )
+            )
+            session.commit()
+
+        [item] = queues.client.get(REGISTER, params={"verdict": "NA"}).json()["items"]
+        assert item["verdict"] == "NA"
+        assert item["verdictFigures"] is None
+        assert item["verdictAvoidedValue"] is None
 
     def test_a_line_with_no_stored_row_carries_no_figures(self, judging) -> None:
         body = judging.client.get(REGISTER, params={"verdict": "NA"}).json()
