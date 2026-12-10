@@ -40,7 +40,7 @@ from app.initiatives.i13.models import (
     ReservationLedgerEntry,
     ReservationPrLinkStatus,
 )
-from app.initiatives.i13.ordering import newest_first
+from app.initiatives.i13.ordering import newest_first, newest_reservation_first
 from app.initiatives.i13.snapshot_store import kinds
 from app.initiatives.i13.snapshot_store.reader import SqlSnapshot
 from app.models.i13_snapshot_store import I13SnapshotRecord
@@ -97,10 +97,13 @@ WATCH = [
 ]
 
 RESERVATIONS = [
-    _reservation("R1", date(2016, 1, 1)),
-    _reservation("R2", None),
-    _reservation("R3", date(2026, 7, 1)),
-    _reservation("R4", date(2021, 6, 1)),
+    # In build order. The 2027 planning reservation (829155) would lead by
+    # requirement date; by number the newest reservation does.
+    _reservation("219937", date(2016, 1, 1)),
+    _reservation("829155", date(2027, 1, 1)),
+    _reservation("2044900", date(2026, 12, 3)),
+    _reservation("2044900", date(2026, 12, 3), ledger_id="RESCHAIN-2044900-2", reservation_item="2"),
+    _reservation("999999", None),
 ]
 
 
@@ -267,17 +270,30 @@ def test_the_unstored_paths_apply_the_same_filters():
 # --- reservation ledger -------------------------------------------------------------
 
 
-def test_reservations_come_newest_requirement_first(stored):
-    rows, total = stored.reservation_ledger(limit=2)
-    assert total == 4
-    assert [e.reservation_number for e, _ in rows] == ["R3", "R4"]
-    rows, _ = stored.reservation_ledger(limit=2, offset=2)
-    assert [e.reservation_number for e, _ in rows] == ["R1", "R2"]
+def test_reservations_come_newest_number_first(stored):
+    """Numeric order on SAP's unpadded RSNUM -- 2044900 above 999999 -- not
+    by requirement date; a reservation's items in build order."""
+    rows, total = stored.reservation_ledger(limit=3)
+    assert total == 5
+    assert [(e.reservation_number, e.reservation_item) for e, _ in rows] == [
+        ("2044900", "1"), ("2044900", "2"), ("999999", "1"),
+    ]
+    rows, _ = stored.reservation_ledger(limit=3, offset=3)
+    assert [e.reservation_number for e, _ in rows] == ["829155", "219937"]
 
 
 def test_the_session_filter_keeps_the_same_order(stored):
-    rows, total = stored.reservation_ledger(reservation_keys={("R1", "1"), ("R3", "1"), ("R2", "1")})
-    assert total == 3 and [e.reservation_number for e, _ in rows] == ["R3", "R1", "R2"]
+    rows, total = stored.reservation_ledger(
+        reservation_keys={("219937", "1"), ("2044900", "2"), ("999999", "1")}
+    )
+    assert total == 3 and [e.reservation_number for e, _ in rows] == ["2044900", "999999", "219937"]
+
+
+def test_the_unstored_paths_order_reservations_the_same_way():
+    keys = [(e.reservation_number, e.reservation_item) for e in newest_reservation_first(RESERVATIONS)]
+    assert keys == [("2044900", "1"), ("2044900", "2"), ("999999", "1"), ("829155", "1"), ("219937", "1")]
+    blank = _reservation("", date(2027, 1, 1))
+    assert newest_reservation_first([blank, *RESERVATIONS])[-1] is blank
 
 
 # --- WATCH ---------------------------------------------------------------------------
