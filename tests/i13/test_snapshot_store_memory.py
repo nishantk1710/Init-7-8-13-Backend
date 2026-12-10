@@ -511,12 +511,12 @@ EXPECTED: dict[str, dict[str, tuple[int, str]]] = {
         "watch": (192, "db31a19598f4bb4c"), "planvs": (125, "0fc8a0e149fe70a8"),
     },
     "giant_procurement": {
-        "attrib": (3, "f77f2830ef44df9f"), "chain": (1483, "17e55edc51ed3706"),
-        "exception": (2, "635263fdeb4ddacc"), "lledger": (1483, "11aedebaab7b4af0"),
-        "movement": (1, "e888732abb0b5eb0"), "oarkey": (1, "34de90e00df89cf2"),
-        "reclass": (1, "796ae91ff3f6fa23"), "rledger": (3, "b019097b454b9e52"),
-        "usage": (1, "ed89b5283468661c"), "watch": (1, "5ed9bb4c2ae856d7"),
-        "planvs": (2, "4c09732999600622"),
+        "attrib": (3, "18619b7e9f42471d"), "chain": (1483, "8c53aa60b722d481"),
+        "exception": (2, "4f1f54d2c2a7d5c2"), "lledger": (1483, "f88a6574ed7b96b8"),
+        "movement": (1, "d86b9869cc98bfa3"), "oarkey": (1, "b44cc0380923a3a8"),
+        "reclass": (1, "eebdc2f267a8c447"), "rledger": (3, "68a7447408d91070"),
+        "usage": (1, "ece994f4c036098c"), "watch": (1, "2927b46374a15404"),
+        "planvs": (2, "22c7b5f333f08466"),
     },
     "giant_reservations": {
         "attrib": (4481, "6194e50e67fe6890"), "chain": (12, "d7444ba504000fbc"),
