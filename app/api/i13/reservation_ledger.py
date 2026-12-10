@@ -20,7 +20,7 @@ from app.api.i13.deps import (
 from app.core.db import get_db
 from app.initiatives.i13.attribution import attribute_consumption
 from app.initiatives.i13.models import LifecycleStatus, ReservationLedgerEntry
-from app.initiatives.i13.ordering import newest_requirement_first
+from app.initiatives.i13.ordering import newest_reservation_first
 from app.initiatives.i13.reservation_ledger import build_reservation_ledger
 from collections.abc import Mapping
 
@@ -249,8 +249,8 @@ def list_reservation_ledger(
         entries = [e for e in entries if (e.reservation_number, e.reservation_item) in linked]
     if ai is not None:
         entries = [e for e in entries if ((e.reservation_number, e.reservation_item) in ai_keys) is ai]
-    # Newest requirement date first, as the stored snapshot orders it.
-    entries = newest_requirement_first(entries)
+    # Newest reservation number first, as the stored snapshot orders it.
+    entries = newest_reservation_first(entries)
     # The in-memory snapshot holds the same history start; the live path does not know it.
     history_start = snapshot.movement_history_start if snapshot is not None else None
     shown = page(entries, response, limit=limit, offset=offset)
