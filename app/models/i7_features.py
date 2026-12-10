@@ -93,6 +93,11 @@ class FeatureBuildRun(Base):
     """First and last month of the window: the latest verified complete month, and 24 calendar months back (fewer
     when the delivery is shorter). Forecasting reads the same pair back, so it cannot window differently."""
 
+    history_window_months: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    """The window length ``history_status`` / ``data_sufficiency`` were judged over in this run
+    (``I7_HISTORY_WINDOW_MONTHS``): 24 now, ``0`` the explicit all-time setting, ``None`` a run built before the setting
+    existed (its status is the whole-extract one for an OAR row). Read it before comparing statuses across runs."""
+
     window_missing_months: Mapped[str | None] = mapped_column(String(255), nullable=True)
     """``YYYY-MM`` list of months *inside* the window that are MISSING_DATA. Any makes the window unusable."""
 

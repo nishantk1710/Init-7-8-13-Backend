@@ -7,8 +7,8 @@ What is pinned here, in the order the window is built:
 * the window's boundaries: 24 calendar months, both ends included, ending on the latest complete month;
 * a genuine zero (a complete month with no movement) against a missing month (never zero);
 * that the window moves what classification, forecasting and the stock figures read -- and, for an OAR material-plant,
-  its demand pattern only: **nothing else OAR reads** (the donor gate, the demand-check statistics, the conversion
-  count).
+  its demand pattern and its history verdict (``history_status`` / ``data_sufficiency``): **nothing else OAR reads**
+  (the demand-check statistics, the all-time metrics, the conversion count). See also test_history_window.py.
 """
 
 from __future__ import annotations
@@ -301,25 +301,30 @@ def test_a_stock_item_is_classified_on_the_window_not_the_whole_extract(window):
     assert result.window_history_status_counts == {"SUFFICIENT": 1}
 
 
-def test_the_whole_history_gate_is_kept_because_oar_reads_it(window):
-    """A stock item with plenty of old demand but little in the window: classification follows the window,
-    ``history_status`` -- which decides who may lend a value to OAR -- stays the whole-extract verdict."""
+def test_history_status_follows_the_window_for_a_stock_item_with_old_demand_only(window):
+    """A stock item with plenty of old demand but little in the window: classification AND ``history_status`` follow
+    the window, so it is COLD_START -- a donor gate and a recommendation gate that both read the recent history."""
     row = _attribute_row("1000000011", "VB", "ABC")
     old = [month(i, date(2024, 1, 1)) for i in range(0, 5)]  # 5 months before the window
     recent = [date(2026, 4, 1), date(2026, 5, 1)]  # only 2 inside it
 
     out, _ = build(row, old + recent, window)
 
-    assert out["history_status"] == "SUFFICIENT", "unchanged: the OAR donor gate"
+    assert out["history_status"] == "COLD_START", "judged over the 24-month window, like the donor gate"
     assert out["window_history_status"] == "COLD_START"
     assert out["demand_class"] == "UNCLASSIFIED" and out["baseline_model"] is None
     assert out["routing_reason"].startswith("WINDOW:")
 
 
-# What an OAR row's demand pattern is allowed to move: the pattern and its routing, nothing else.
+# What the window is allowed to move on an OAR row: the demand pattern and its routing, and the history verdict
+# (``history_status`` / ``data_sufficiency``, which are judged over the window). Nothing else: the all-time metrics
+# (``total_periods``, ``non_zero_periods``, ``total_demand``, the means and deviations, ``history_months``,
+# ``first_period`` / ``last_period``) and the conversion count keep their whole-extract meaning, and this set is what
+# fails the build if one of them moves.
 OAR_PATTERN_COLUMNS = {
     "adi", "adi_status", "cv_squared", "cv_squared_status", "demand_class",
     "baseline_model", "challenger_model", "routing_reason",
+    "history_status", "data_sufficiency",
 }
 
 
@@ -366,9 +371,10 @@ def test_an_oar_demand_pattern_follows_the_window_and_nothing_else_does(window):
     assert result.window_history_status_counts == {}
 
 
-def test_an_oar_item_idle_in_the_window_is_unclassified_but_keeps_its_whole_history_gate(window):
+def test_an_oar_item_idle_in_the_window_is_cold_start_whatever_its_old_demand(window):
     """The common case on the real extract: enough old demand to classify over the whole extract, too little in
-    the last 24 months. The pattern says so; ``history_status`` -- the donor gate -- does not move."""
+    the last 24 months. The pattern says so, and so does ``history_status`` (COLD_START, not NO_HISTORY: the material
+    has consumption rows). Its all-time metrics are untouched."""
     row = _attribute_row("4000000022", "ND", "OAR")
     old = [month(i, date(2024, 1, 1)) for i in range(0, 5)]  # 5 months before the window
     recent = [date(2026, 4, 1), date(2026, 5, 1)]  # 2 inside it
@@ -379,7 +385,9 @@ def test_an_oar_item_idle_in_the_window_is_unclassified_but_keeps_its_whole_hist
     assert without["demand_class"] != "UNCLASSIFIED", "classified over the whole extract"
     assert with_window["demand_class"] == "UNCLASSIFIED" and with_window["baseline_model"] is None
     assert with_window["routing_reason"].startswith("WINDOW:")
-    assert with_window["history_status"] == without["history_status"] == "SUFFICIENT"
+    assert without["history_status"] == "SUFFICIENT", "over the whole extract"
+    assert with_window["history_status"] == "COLD_START", "over the window: 2 months with demand"
+    assert with_window["total_periods"] == without["total_periods"] and with_window["non_zero_periods"] == without["non_zero_periods"]
     _same_but_for_the_pattern(without, with_window)
 
 
@@ -393,9 +401,9 @@ def test_an_oar_item_never_consumed_stays_without_history(window):
     assert out["window_history_status"] is None
 
 
-def test_a_missing_data_window_leaves_an_oar_item_unclassified_but_not_blocked():
-    """A month missing inside the window makes a pattern over it meaningless, as for a stock item; the OAR row's
-    other columns are untouched and ``window_history_status`` stays unset, so its recommendation is not blocked."""
+def test_a_missing_data_window_makes_an_oar_item_missing_data_not_a_pass():
+    """A month missing inside the window makes the history over it unusable. The OAR row is MISSING_DATA (consumption
+    exists, so not NO_HISTORY), never the whole-extract SUFFICIENT; its all-time metrics are untouched."""
     broken = resolve_window({**_extract_volumes(), date(2025, 3, 1): 4}, POLICY)
     assert broken.status is WindowStatus.MISSING_DATA
     row = _attribute_row("4000000024", "ND", "OAR")
@@ -407,7 +415,11 @@ def test_a_missing_data_window_leaves_an_oar_item_unclassified_but_not_blocked()
     assert with_broken["demand_class"] == "UNCLASSIFIED" and with_broken["baseline_model"] is None
     assert with_broken["routing_reason"].startswith("MISSING_DATA:")
     assert with_broken["window_history_status"] is None
+    assert with_broken["history_status"] == "MISSING_DATA" and without["history_status"] == "SUFFICIENT"
+    assert with_broken["data_sufficiency"] == "INSUFFICIENT"
+    assert with_broken["total_periods"] == without["total_periods"]
     assert result.window_history_status_counts == {}
+    assert result.history_status_counts == {"MISSING_DATA": 1}
     _same_but_for_the_pattern(without, with_broken)
 
 
@@ -434,7 +446,7 @@ def test_a_missing_data_window_leaves_the_stock_item_unclassified_and_flagged():
     assert out["window_history_status"] == "MISSING_DATA"
     assert out["demand_class"] == "UNCLASSIFIED" and out["baseline_model"] is None
     assert out["routing_reason"].startswith("MISSING_DATA:") and "2025-03" in out["routing_reason"]
-    assert out["history_status"] == legacy["history_status"]
+    assert out["history_status"] == "MISSING_DATA" and legacy["history_status"] == "SUFFICIENT"
     assert out["total_periods"] == legacy["total_periods"], "OAR's inputs are left as they were"
     assert result.window_history_status_counts == {"MISSING_DATA": 1}
 

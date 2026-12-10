@@ -7,7 +7,8 @@
 ``window`` runs the feature builder's own row function twice over the real staged data -- once as it built
 before the window existed, once with it -- and compares the two. It answers, without a rebuild: which months
 the window trusts, who is still classified, who moves to cold-start or MISSING_DATA, what forecasting would
-take, and that OAR's rows come out identical.
+take, and how many donors (history SUFFICIENT) remain. ``history_status`` is judged over the window for every
+row, so an OAR row's status and the donor count DO change; the rest of an OAR row must not.
 
 ``runs`` compares two **inventory runs** -- run the pipeline before the change and again after, then point this
 at both. It reports who still gets a Safety Stock / ROP / Max Stock, and the working-capital movement
@@ -43,6 +44,15 @@ def _forecastable(row: Row) -> bool:
         and row["baseline_model"] is not None
         and row["demand_class"] != "SMOOTH"
     )
+
+
+# What the window is allowed to move on an OAR row besides its demand pattern: the history verdict, which is judged over
+# the window for every row (``history_status`` / ``data_sufficiency``).
+_HISTORY_COLUMNS = ("history_status", "data_sufficiency")
+
+
+def _without_history(row: Row) -> dict[str, Any]:
+    return {k: v for k, v in dict(row).items() if k not in _HISTORY_COLUMNS}
 
 
 def summarise_eligibility(before: Mapping[Key, Row], after: Mapping[Key, Row]) -> dict[str, Any]:
@@ -81,7 +91,7 @@ def summarise_eligibility(before: Mapping[Key, Row], after: Mapping[Key, Row]) -
     return {
         "material_plants": len(keys),
         "oar_material_plants": len(oar),
-        "oar_rows_changed": sum(1 for k in oar if dict(before[k]) != dict(after[k])),
+        "oar_rows_changed": sum(1 for k in oar if _without_history(before[k]) != _without_history(after[k])),
         "stock_material_plants": len(stock),
         "gate_before": dict(sorted(gate_before.items())),
         "gate_after": dict(sorted(gate_after.items())),
@@ -145,7 +155,7 @@ def print_eligibility(summary: dict[str, Any]) -> None:
     print("\n=== Eligibility: built without the window  ->  built with it ===")
     print(f"material-plants compared      : {summary['material_plants']:,}  "
           f"(stock {summary['stock_material_plants']:,}, OAR {summary['oar_material_plants']:,})")
-    print(f"OAR rows that changed         : {summary['oar_rows_changed']:,}   <- must be 0")
+    print(f"OAR rows that changed (beyond the history verdict): {summary['oar_rows_changed']:,}   <- must be 0")
     print(f"OAR donors (history SUFFICIENT): {summary['oar_donors_before']:,} -> {summary['oar_donors_after']:,}   "
           "<- must be equal")
     print("stock history gate  before    :", summary["gate_before"])

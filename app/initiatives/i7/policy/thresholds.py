@@ -61,6 +61,11 @@ class ConsumptionWindowPolicy(BaseModel):
     """Complete months needed before a month can be compared at all. The opening months of a delivery have
     nothing before them, so they are accepted on having any movements (and say so)."""
 
+    history_over_window: bool = True
+    """``history_status`` and ``data_sufficiency`` are judged over this window, for every material-plant (target and donor
+    alike). ``False`` is the earlier behaviour for an OAR row (the whole extract) and exists only as an explicit, approved
+    configuration (``I7_HISTORY_WINDOW_MONTHS=0``); it is never a fallback when the window is unusable."""
+
     completeness_min_ratio: float = Field(default=0.25, gt=0, le=1)
     """A month holding less than this share of its reference volume is incomplete."""
 
