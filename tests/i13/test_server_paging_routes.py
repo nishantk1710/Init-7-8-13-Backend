@@ -344,7 +344,7 @@ def test_the_reservations_tab_filters_ai_and_non_ai(client, stored, monkeypatch)
 
     stored.run.meta = "{}"  # the route reads the history start from the build's meta
 
-    monkeypatch.setattr(route, "_session_links", lambda db: ({("R1", "1"): "S1", ("R3", "1"): "S3"}, {}, {}))
+    monkeypatch.setattr(route, "_session_links", lambda db: ({("219937", "1"): "S1", ("2044900", "1"): "S3"}, {}, {}))
     monkeypatch.setattr(route, "_signed_in", lambda db, entries, sessions: {})
 
     class _NoDates:
@@ -361,9 +361,10 @@ def test_the_reservations_tab_filters_ai_and_non_ai(client, stored, monkeypatch)
         assert response.status_code == 200, response.text
         return [r["reservation_number"] for r in response.json()], response.headers["X-Total-Count"]
 
-    assert numbers(ai="true") == (["R3", "R1"], "2")
-    assert numbers(ai="false") == (["R4", "R2"], "2")
-    assert numbers() == (["R3", "R4", "R1", "R2"], "4")
+    # Newest reservation number first in every view; 2044900/2 was raised in SAP.
+    assert numbers(ai="true") == (["2044900", "219937"], "2")
+    assert numbers(ai="false") == (["2044900", "999999", "829155"], "3")
+    assert numbers() == (["2044900", "2044900", "999999", "829155", "219937"], "5")
     # With a session: AI keeps it, Non-AI has nothing.
-    assert numbers(session_id="S1", ai="true") == (["R1"], "1")
+    assert numbers(session_id="S1", ai="true") == (["219937"], "1")
     assert numbers(session_id="S1", ai="false") == ([], "0")

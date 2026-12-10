@@ -23,7 +23,24 @@ def newest_first(items: Iterable[T], date_of: Callable[[T], date | None]) -> lis
     return dated + [item for item in items if date_of(item) is None]
 
 
-def newest_requirement_first(items: Iterable[T], key: Callable[[T], object] = lambda item: item) -> list[T]:
+def reservation_number_key(number: str | None) -> tuple[int, str] | None:
+    """How a reservation number sorts: by length, then by its text -- for
+    SAP's unpadded RSNUM that is numeric order (2044900 after 999999). Blank
+    is ``None``. The stored snapshot sorts on the same two (``LEN``/``length``
+    of the column, then the column)."""
+    number = (number or "").strip()
+    return (len(number), number) if number else None
+
+
+def newest_reservation_first(items: Iterable[T], key: Callable[[T], object] = lambda item: item) -> list[T]:
     """Reservation ledger entries (or pairs holding one, via ``key``) by
-    requirement date, newest first."""
-    return newest_first(items, lambda item: key(item).requirement_date)
+    reservation number, newest (highest) first; items of one reservation
+    keep their incoming order, and a line with no number comes last.
+
+    The Reservations tab's order since 9 Dec 2026. By requirement date
+    (RESB-BDTER) its first 34 pages were SAP's own planning reservations at
+    plant 1300, dated 2027 and with no CRDAT, USNAM or goods recipient."""
+    items = list(items)
+    numbered = [item for item in items if reservation_number_key(key(item).reservation_number) is not None]
+    numbered.sort(key=lambda item: reservation_number_key(key(item).reservation_number), reverse=True)
+    return numbered + [item for item in items if reservation_number_key(key(item).reservation_number) is None]

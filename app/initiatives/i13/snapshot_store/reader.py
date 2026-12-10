@@ -39,7 +39,7 @@ from app.initiatives.i13.ledger_compat import (
     legacy_ledger_id,
     matches_document,
 )
-from app.initiatives.i13.ordering import newest_requirement_first
+from app.initiatives.i13.ordering import newest_reservation_first
 from app.initiatives.i13.plan_vs_issued import PlanVsIssuedRow, from_payload
 from app.initiatives.i13.models import (
     AgingBand,
@@ -405,15 +405,19 @@ class SqlSnapshot:
             f1=lifecycle_status, f2=reservation_number or None, f3=pr_number or None, extra=extra,
         )
         if reservation_keys is None:
-            # Newest requirement date first; undated lines last, in build order.
+            # Newest reservation number first (``newest_reservation_first``):
+            # by length, then text, which is numeric order for SAP's unpadded
+            # RSNUM; a blank number last; one reservation's items in build order.
+            no_number = case((or_(R.f2.is_(None), R.f2 == ""), 1), else_=0)
             rows, total = self._page(
-                clauses, [*self._newest_first(R.d1), R.seq], limit, offset, columns=(R.payload, R.text1)
+                clauses, [no_number, func.length(R.f2).desc(), R.f2.desc(), R.seq], limit, offset,
+                columns=(R.payload, R.text1),
             )
             return [(codec.decode(ReservationLedgerEntry, json.loads(r.payload)), r.text1) for r in rows], total
         rows = self.db.execute(select(R.payload, R.text1).where(*clauses).order_by(R.seq)).all()
         entries = [(codec.decode(ReservationLedgerEntry, json.loads(r.payload)), r.text1) for r in rows]
         entries = [(e, s) for e, s in entries if (e.reservation_number, e.reservation_item) in reservation_keys]
-        entries = newest_requirement_first(entries, key=lambda pair: pair[0])
+        entries = newest_reservation_first(entries, key=lambda pair: pair[0])
         end = None if limit is None else offset + limit
         return entries[offset:end], len(entries)
 
