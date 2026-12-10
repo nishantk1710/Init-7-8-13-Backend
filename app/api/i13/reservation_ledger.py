@@ -11,6 +11,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from app.api.i13.deps import (
+    CreatedRange,
+    created_range,
+    mark_created_dates,
     page,
     snapshot_or_live,
     with_expected_delivery,
@@ -20,7 +23,7 @@ from app.api.i13.deps import (
 from app.core.db import get_db
 from app.initiatives.i13.attribution import attribute_consumption
 from app.initiatives.i13.models import LifecycleStatus, ReservationLedgerEntry
-from app.initiatives.i13.ordering import newest_reservation_first
+from app.initiatives.i13.ordering import newest_created_first
 from app.initiatives.i13.reservation_ledger import build_reservation_ledger
 from collections.abc import Mapping
 
@@ -32,6 +35,7 @@ from app.initiatives.i13.session_link import (
     session_signed_in_users,
 )
 from app.initiatives.i13.snapshot import I13Snapshot
+from app.initiatives.i13.snapshot_store import kinds
 from app.initiatives.i13.snapshot_store.reader import SqlSnapshot
 from app.initiatives.i13.uat import SIMULATED_RANGE_START
 from app.integrations.sap.postgres_material import fetch_material_scope_index
@@ -176,9 +180,13 @@ def list_reservation_ledger(
     ),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
+    created: CreatedRange = Depends(created_range),
     db: Session = Depends(get_db),
     snapshot: I13Snapshot | SqlSnapshot | None = Depends(snapshot_or_live),
 ) -> list[ReservationLedgerEntryResponse]:
+    """Newest created (RESB-CRDAT) first, then newest reservation number.
+    ``created_from`` / ``created_to`` keep the reservations created in that
+    range, both days included."""
     sessions, references, requesters = _session_links(db)
     sgtxt: Mapping[tuple[str, str], str] | None = None
     wanted_statuses = lifecycle_filter(lifecycle_status)
@@ -198,9 +206,11 @@ def list_reservation_ledger(
             material=material, plant=plant, reservation_number=reservation_number, pr_number=pr_number,
             lifecycle_status=wanted_statuses, oar_only=not include_out_of_scope, reservation_keys=keys,
             excluded_keys=ai_keys if ai is False and keys is None else None,
+            created_from=created.start, created_to=created.end,
             limit=limit, offset=offset,
         )
         response.headers["X-Total-Count"] = str(total)
+        mark_created_dates(response, snapshot, kinds.RLEDGER, created)
         texts = {(e.reservation_number, e.reservation_item): s for e, s in rows if s}
         dates = _Dates(db, [entry for entry, _ in rows], sessions)
         signed_in = _signed_in(db, [entry for entry, _ in rows], sessions)
@@ -249,8 +259,10 @@ def list_reservation_ledger(
         entries = [e for e in entries if (e.reservation_number, e.reservation_item) in linked]
     if ai is not None:
         entries = [e for e in entries if ((e.reservation_number, e.reservation_item) in ai_keys) is ai]
-    # Newest reservation number first, as the stored snapshot orders it.
-    entries = newest_reservation_first(entries)
+    if created:
+        entries = [e for e in entries if created.holds(e.created_on)]
+    # Newest created first, as the stored snapshot orders it.
+    entries = newest_created_first(entries)
     # The in-memory snapshot holds the same history start; the live path does not know it.
     history_start = snapshot.movement_history_start if snapshot is not None else None
     shown = page(entries, response, limit=limit, offset=offset)

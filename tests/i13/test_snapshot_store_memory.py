@@ -335,9 +335,15 @@ class FakeSession:
     def _select(self, sql: str, params: dict[str, str]) -> Iterator[Any]:
         name = sql.split(f"FROM {WORK.name('')}", 1)[1].split()[0]
         lo, hi, plant = params.get("b_lo"), params.get("b_hi"), params.get("b_plant")
-        unknown = set(params) - {"b_lo", "b_hi", "b_plant", "material", "plant"}
+        unknown = set(params) - {"b_lo", "b_hi", "b_plant", "material", "plant", "docs"}
         if unknown:
             raise NotImplementedError(f"fake session: filter {unknown} on {name}")
+        if "docs" in params:
+            # builder.po_created_dates: the PO header table, by PO number.
+            # These tenants hold no PO headers, so a direct PO's line is undated.
+            docs = set(params["docs"])
+            yield from (r for r in self.tables.get(name, lambda: iter(()))() if r.purchasing_document in docs)
+            return
         issues = "movement_type IN ('201', '261')" in sql
         issues_or_reversals = "movement_type IN ('201', '261', '202', '262')" in sql
         by_reservation = "reservation <> ''" in sql
