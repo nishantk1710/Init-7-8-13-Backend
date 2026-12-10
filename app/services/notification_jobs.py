@@ -188,9 +188,18 @@ def _detect_everything(settings, *, session_factory, now: datetime) -> str:
         raise
     _last_detection_date = now.date()
     scope = "all types" if types is None else ", ".join(sorted(t.value for t in types)) or "no types"
+    # The owner counts (11 Dec 2026) only when there are any, so a quiet run reads as it always did.
+    extra = "".join(
+        part
+        for count, part in (
+            (result.reassigned, f", {result.reassigned} handed to a new owner"),
+            (result.to_hod, f", {result.to_hod} sent to the HOD with no owner"),
+        )
+        if count
+    )
     return (
-        f"{result.created} created, {result.reused} kept, {result.resolved} resolved, {result.routed} routed, "
-        f"{result.reassigned} handed to a new owner, {result.to_hod} sent to the HOD with no owner ({scope})"
+        f"{result.created} created, {result.reused} kept, {result.resolved} resolved, {result.routed} routed"
+        f"{extra} ({scope})"
     )
 
 
