@@ -55,16 +55,25 @@ def test_a_missing_data_window_is_reported_as_missing_data_not_as_a_class_change
     assert summary["forecastable_after"] == 0
 
 
-def test_the_whole_history_gate_that_oar_reads_is_reported_unchanged():
+def test_the_donor_count_follows_the_window_verdict():
+    """``history_status`` is judged over the window, so a donor with too little recent demand stops being one."""
     before = {("A", "1"): feature(), ("B", "1"): feature(gate="COLD_START")}
     after = {
-        ("A", "1"): feature(window_gate="COLD_START", cls="UNCLASSIFIED", baseline=None),
+        ("A", "1"): feature(gate="COLD_START", window_gate="COLD_START", cls="UNCLASSIFIED", baseline=None),
         ("B", "1"): feature(gate="COLD_START", window_gate="COLD_START"),
     }
 
     summary = summarise_eligibility(before, after)
 
-    assert summary["oar_donors_before"] == summary["oar_donors_after"] == 1
+    assert summary["oar_donors_before"] == 1 and summary["oar_donors_after"] == 0
+
+
+def test_an_oar_rows_history_verdict_may_change_but_nothing_else_may():
+    base = feature(oar="IN_SCOPE")
+    history_moved = {**base, "history_status": "COLD_START", "data_sufficiency": "FULL"}
+    mean_moved = {**base, "mean": "99"}
+    assert summarise_eligibility({("A", "1"): base}, {("A", "1"): history_moved})["oar_rows_changed"] == 0
+    assert summarise_eligibility({("A", "1"): base}, {("A", "1"): mean_moved})["oar_rows_changed"] == 1
 
 
 def test_the_drivers_are_compared_only_where_both_sides_are_classified_and_priced():

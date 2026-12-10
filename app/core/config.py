@@ -1153,6 +1153,15 @@ class Settings(BaseSettings):
     # extract is the other way out of MISSING_DATA.
     i7_demand_validated_months: str = ""
 
+    # --- I07 history window -----------------------------------------------------
+    #
+    # How many complete months ``history_status`` (and ``data_sufficiency``) look at, for EVERY material-plant, target
+    # and donor alike, ending at the same latest verified complete month as the demand window. 24 is the approved
+    # setting. A window that cannot be used (a month inside it is missing or incomplete) is MISSING_DATA, never a
+    # fallback to the whole extract. 0 is the earlier all-time behaviour for OAR rows: an explicit configuration that
+    # needs approval, never applied by itself. Any value from 1 to 5 is refused: the history gate needs 6 months.
+    i7_history_window_months: int = 24
+
     # --- I07 Min-Max -> OAR recommendations: the calculation anchor -----------
     #
     # The anchor is the latest COMPLETE month; every consumption window of the Min-Max -> OAR
@@ -1252,6 +1261,16 @@ class Settings(BaseSettings):
     # Raise with care: the provider's rate limit is retried, then falls back to
     # the template text for that recommendation.
     i7_rationale_concurrency: int = 8
+
+    @field_validator("i7_history_window_months")
+    @classmethod
+    def _history_window_months(cls, value: int) -> int:
+        if value != 0 and value < 6:
+            raise ValueError(
+                "I7_HISTORY_WINDOW_MONTHS must be 0 (the all-time history, by approval only) or at least 6: "
+                "the history gate needs 6 months of history"
+            )
+        return value
 
     @field_validator("i7_rationale_concurrency")
     @classmethod

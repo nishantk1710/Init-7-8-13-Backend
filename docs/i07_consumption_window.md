@@ -56,38 +56,68 @@ The feature builder resolves the window once per build and records it on `i7_fea
 * **Inventory**: reads the statistics the builder stored, so safety stock, ROP and max stock follow the same window.
 * **Recommendations** (`recommendations/builder.py::build_normal_recommendation`): blocks on `MISSING_DATA`.
 
-## What OAR still sees
+## The history window: `history_status` over the same 24 months, for every row
 
-OAR reads the feature store, so the window is kept away from the columns it reads:
+`history_status` and `data_sufficiency` are judged over the window -- the latest 24 complete months, ending at the run's
+latest verified complete month -- for **every** material-plant, OAR and stock item, target and donor alike. One window and
+one anchor per feature run, so a target and a donor are always read on the same months.
 
-* `history_status` stays the gate over the whole extract. A donor is a material-plant with
-  `history_status = 'SUFFICIENT'`; recomputing it over 24 months would have cut the material-plants that pass it by
-  about 80% on the July extract (8,573 to 1,562), and with them the pool OAR draws donors from. `window_history_status` is the new, separate gate for classification and forecasting.
-* An OAR material-plant follows the window for its demand **pattern only**: `adi`, `adi_status`, `cv_squared`,
-  `cv_squared_status`, `demand_class`, `baseline_model`, `challenger_model` and `routing_reason`. Every other column is
-  built over the whole extract as before -- `total_periods`, `non_zero_periods`, `total_demand`, the means and
-  deviations (the OAR demand check reads these), `history_status`, `data_sufficiency` and `first_period` /
-  `last_period`. A test compares the whole row with and without the window and fails if any column outside that list
-  moves, so an OAR recommendation's numbers and checks are the same as before.
-* The pattern uses the same history gate as a stock item (5 months with demand, 6 months of history) **over the
-  window**. An OAR item with old demand but fewer than 5 issue months in the last 24 gets `demand_class =
-  UNCLASSIFIED` and `routing_reason = 'WINDOW: ...'` while its `history_status` stays `SUFFICIENT`. A dry run on the
-  July 2026 extract (24 months ending 2026-08, staged consumption) found about 3,300 of the 10,701 OAR material-plants
-  with consumption would lose their class this way; the rebuilt run, whose window ends 2026-05, may differ.
-* `window_history_status` stays unset for OAR rows. It exists to block a stock item's recommendation on a missing
-  month; an OAR recommendation does not use the pattern, so it is never blocked by it. On a `MISSING_DATA` window an
-  OAR row is `UNCLASSIFIED` (`routing_reason` starts `MISSING_DATA:`) and keeps its whole-history ADI / CV-squared
-  numbers, as a stock item does.
-* `consumption_count_12m` (the conversion trigger) still ends at the extract's last staged month.
-* `oar/`, `policy/oar.py`, `features/oar_scope.py` and the OAR branch of the recommendation builder are unchanged.
-* The I07 report counts material-plants by `demand_class` over every feature row, OAR included, so its classified /
-  unclassified split and per-class counts move when OAR rows are rebuilt with this change.
+| Situation | `history_status` | `data_sufficiency` | Effect |
+| --- | --- | --- | --- |
+| No consumption rows at all | `NO_HISTORY` | `INSUFFICIENT` | No-history treatment |
+| Window usable, 5+ months with demand and 6+ months | `SUFFICIENT` | `FULL` | Passes the history gate; may be a donor |
+| Window usable, fewer than 5 months with demand | `COLD_START` | `FULL` | Fails the gate. Old rows but no recent demand is COLD_START, **not** NO_HISTORY |
+| A month inside the window is missing or incomplete | `MISSING_DATA` | `INSUFFICIENT` | `NOT_EVALUABLE`, blocking reason `INCOMPLETE_HISTORY_WINDOW`, still listed |
+
+* **No fallback.** An unusable window is `MISSING_DATA`. It is never answered from the whole extract, and never read as
+  zero consumption: a material that would be SUFFICIENT over all time does not pass on a window nobody can vouch for.
+* **Clearing it.** List the month in `I7_DEMAND_VALIDATED_MONTHS` (`YYYY-MM`, comma-separated) after checking SAP and
+  finding it genuinely quiet, or reload the extract; then rebuild the features. A malformed entry is refused at start-up
+  of the build, not skipped. Because completeness is judged per month for the whole extract, one missing month makes
+  every row `MISSING_DATA` at once -- which is why those rows are listed, with the reason, and not hidden.
+* **`data_sufficiency`** keeps its definition (FULL from 24 months of history, LIMITED from 12, else INSUFFICIENT),
+  now over the window. A window is 24 months long, so every material with consumption rows reads FULL; it no longer tells
+  a rich history from a thin one. Nothing reads it.
+* **The setting.** `I7_HISTORY_WINDOW_MONTHS` (default **24**). A value from 1 to 5 is refused (the gate needs 6
+  months). `0` is the earlier all-time verdict for OAR rows: an explicit configuration that needs approval, logged as a
+  warning on every build, and never applied by itself. Each feature run records the length it used in
+  `i7_feature_run.history_window_months` (24, 0, or NULL for a run built before the setting existed, whose status is the
+  whole-extract one for an OAR row) -- read it before comparing statuses across runs.
+* **The recommendation gate and visibility** read this status: only SUFFICIENT is given a recommended ROP / Max
+  (a NO_HISTORY material that is eligible through its criticality is the one exception); COLD_START is hidden;
+  NO_HISTORY and MISSING_DATA are listed as `NOT_EVALUABLE` with their reason.
+* **Donors** are material-plants with `history_status = 'SUFFICIENT'` (plus SAP ROP and Max above 0, the same
+  criticality tier, active, and the 12-month donor minimum). They are now judged on recent demand: on the July 2026
+  extract that is 925 donors, not 2,097 (CRITICAL 88, IMPACT 75, INSURANCE 2, NORMAL 760, OBSOLETE 0).
+* `window_history_status` (stock items) is kept. For a stock item it equals `history_status`; for an OAR row it is NULL.
+
+## What is still over the whole extract (OAR rows)
+
+Only the OAR rows keep whole-extract statistics, because the OAR demand check and the donor's history length read them:
+`total_periods`, `non_zero_periods`, `total_demand`, the means and deviations, `history_months`, `first_period` /
+`last_period`. A test fails if any other OAR column moves with the window (`OAR_PATTERN_COLUMNS` in
+`tests/i7/test_consumption_window.py`: the demand pattern, its routing and the history verdict). A stock item's
+statistics are over the window, as before.
+
+* **Window-based:** `history_status`, `data_sufficiency`, the demand pattern (`adi`, `cv_squared`, `demand_class`,
+  routing), and every statistic of a stock item.
+* **All-time (OAR rows):** the metrics above. A row can therefore show 12 months with demand (all-time) and still be
+  COLD_START (2 months in the window).
+* **Ends at the extract's last staged month, not the window anchor:** `consumption_count_12m` (the conversion trigger).
+  The conversion rule is unchanged.
+* The demand pattern's UNCLASSIFIED class is not `COLD_START`. The recommendations table labels it "Unclassified".
+* The I07 report counts by `history_status` and by `demand_class` over every feature row, so its splits move when rows
+  are rebuilt with this change.
 
 ## Rollout
 
 1. Apply migration `e6a3c91d5b28` (`alembic upgrade head`): adds the run columns and
    `i7_material_feature.window_history_status`. All nullable; before it is applied, readers fall back to the old window.
-2. Re-run the pipeline: features, forecasting, inventory, recommendations.
+   Then apply `b7c9e2f4a1d3` (adds the nullable `i7_feature_run.history_window_months`), which records the history window
+   length a run used. Nothing existing is rewritten.
+2. Re-run the pipeline: features, **OAR similarity** (its donors changed), forecasting, inventory, recommendations. Do it in
+   non-prod first and compare the status counts, the donor pool per criticality tier and the recommendation coverage with
+   the previous run before anything else.
 3. Audit it, read-only:
 
 ```bash

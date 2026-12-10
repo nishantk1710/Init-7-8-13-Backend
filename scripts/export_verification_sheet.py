@@ -299,7 +299,7 @@ def main() -> None:
         legend_rows = [
             ("Color", "Meaning"),
             ("Red", "NULL / missing value (criticality, lead_time_days)"),
-            ("Orange", "history_status is not SUFFICIENT -- not enough consumption history to classify (consumption_count_12m can still be 0 even on a SUFFICIENT/green row -- that is a real trailing-12-month count, not missing data)"),
+            ("Orange", "history_status is not SUFFICIENT -- not enough demand in the latest 24 complete months (or MISSING_DATA: a month in that window is missing) (consumption_count_12m can still be 0 even on a SUFFICIENT/green row -- that is a real trailing-12-month count, not missing data)"),
             ("Amber", "lead_time_status starts with NOT_EVALUABLE -- lead time blocked, even if a raw days value exists"),
             ("Green", "A real, present value"),
         ]

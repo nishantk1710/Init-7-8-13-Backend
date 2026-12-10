@@ -44,6 +44,7 @@ from app.initiatives.i7.features.classification import (
     HistoryStatus,
     assess_history,
     classify_demand,
+    missing_window_assessment,
     route_models,
 )
 from app.initiatives.i7.features.consumption_window import ConsumptionWindow, resolve_window_for_run
@@ -556,7 +557,10 @@ def build_features(policy: PolicyDocument | None = None) -> FeatureBuildResult:
     feature run rather than raised to the caller, so an operator asking "what
     happened at 02:00?" finds the answer in the same table as every other run.
     """
-    policy = policy or PolicyDocument()
+    if policy is None:
+        # The deployed policy: the history window is the configured one (``I7_HISTORY_WINDOW_MONTHS``, 24). A caller
+        # that passes its own policy has chosen its window and keeps it.
+        policy = apply_history_window(PolicyDocument(), get_settings().i7_history_window_months)
     session_factory = get_sessionmaker()
 
     with session_factory() as session:
@@ -676,7 +680,7 @@ def build_features(policy: PolicyDocument | None = None) -> FeatureBuildResult:
             stored.status = STATUS_SUCCEEDED
             stored.features_built = result.features
             stored.finished_at = datetime.now(timezone.utc)
-            _record_window(stored, result.window)
+            _record_window(stored, result.window, policy)
             session.commit()
 
         logger.info(
@@ -705,15 +709,46 @@ def build_features(policy: PolicyDocument | None = None) -> FeatureBuildResult:
         return result
 
 
+def apply_history_window(policy: PolicyDocument, months: int) -> PolicyDocument:
+    """``policy`` with the history window set to ``months`` (``I7_HISTORY_WINDOW_MONTHS``).
+
+    ``months`` is the one window every material-plant's ``history_status`` is judged over, with the same anchor as the
+    demand window. ``0`` is the explicit all-time setting (an OAR row's status over the whole extract, as before):
+    it must be chosen on purpose and is logged loudly; nothing falls back to it. Anything from 1 to 5 is refused,
+    because the history gate itself needs 6 months.
+    """
+    gate = policy.history_gate.minimum_history_months
+    window = policy.consumption_window
+    if months == 0:
+        logger.warning(
+            "I7_HISTORY_WINDOW_MONTHS=0: history_status is judged over the WHOLE extract for OAR rows. This is the "
+            "earlier behaviour and needs approval; it is not the approved setting."
+        )
+        return policy.model_copy(update={"consumption_window": window.model_copy(update={"history_over_window": False})})
+    if months < gate:
+        raise ValueError(f"history window of {months} months is shorter than the {gate} months the history gate needs")
+    if months == window.window_months and window.history_over_window:
+        return policy
+    return policy.model_copy(
+        update={"consumption_window": window.model_copy(update={"window_months": months, "history_over_window": True})}
+    )
+
+
 def _month_list(months: tuple[date, ...]) -> str | None:
     """``YYYY-MM`` list for a run column (255 characters, so about 36 months), or ``None`` when empty."""
     return ", ".join(month.strftime("%Y-%m") for month in months)[:255] or None
 
 
-def _record_window(stored: FeatureBuildRun, window: ConsumptionWindow | None) -> None:
-    """Write the demand window onto the run, so forecasting and the audit read the same one."""
+def _record_window(stored: FeatureBuildRun, window: ConsumptionWindow | None, policy: PolicyDocument | None = None) -> None:
+    """Write the demand window onto the run, so forecasting and the audit read the same one.
+
+    Also the history window length the statuses were judged over, so a run can be read correctly later.
+    """
     if window is None:
         return
+    if policy is not None:
+        policy_window = policy.consumption_window
+        stored.history_window_months = policy_window.window_months if policy_window.history_over_window else 0
     stored.window_status = window.status.value
     stored.window_start = window.start
     stored.window_end = window.end
@@ -777,6 +812,11 @@ def _build_one(
     # literal. The stored column is still called consumption_count_12m -- a historical name; it holds this count.
     count_12m = consumption_count(event_rows, reference_date, policy.conversion_triggers.consumption_count_months)
     history = assess_history(statistics, policy.history_gate, policy.confidence)
+    # What ``history_status`` / ``data_sufficiency`` store. Over the history window for EVERY row when a window is
+    # given -- target and donor alike, on one anchor -- and the whole-extract ``history`` above otherwise (older callers
+    # and the explicit all-time setting). Classification below and the declining-demand rule keep reading ``history``.
+    stored_history = history
+    over_window = consumption_window is not None and policy.consumption_window.history_over_window
 
     # Classification only runs when the gate passed. A cold-start material has
     # too little evidence for ADI and CV-squared to mean anything, and labelling
@@ -822,6 +862,8 @@ def _build_one(
             window_statistics = demand_statistics(window_series)
             window_history = assess_history(window_statistics, policy.history_gate, policy.confidence)
             window_history_status = window_history.status.value
+            if over_window:
+                stored_history = window_history
             if window_history.status is HistoryStatus.SUFFICIENT:
                 demand_class = classify_demand(
                     window_statistics.adi.value, window_statistics.cv_squared.value, policy.classification
@@ -837,6 +879,10 @@ def _build_one(
             # evidence: the row keeps its (whole-history) numbers for OAR's sake and is not classified, so it
             # is not forecast and its recommendation cannot be finalised.
             window_history_status = "MISSING_DATA"
+            if over_window and rows:
+                # Consumption exists but the window cannot be vouched for: MISSING_DATA, not NO_HISTORY (which is "no
+                # consumption rows at all") and never the whole-extract answer.
+                stored_history = missing_window_assessment(consumption_window.describe(), policy.confidence)
             demand_class = DemandPattern.UNCLASSIFIED
             routing = route_models(demand_class)
             routing_reason = f"MISSING_DATA: {consumption_window.describe()}"
@@ -855,6 +901,8 @@ def _build_one(
             )
             pattern_statistics = demand_statistics(pattern_series)
             pattern_history = assess_history(pattern_statistics, policy.history_gate, policy.confidence)
+            if over_window:
+                stored_history = pattern_history
             if pattern_history.status is HistoryStatus.SUFFICIENT:
                 demand_class = classify_demand(
                     pattern_statistics.adi.value, pattern_statistics.cv_squared.value, policy.classification
@@ -865,7 +913,10 @@ def _build_one(
                 routing_reason = f"WINDOW: {pattern_history.reason}"
         else:
             # A month of the window is missing or incomplete: a pattern over it is not evidence, as for a stock
-            # item. The row keeps its whole-history ADI / CV-squared numbers and is simply not classified.
+            # item. The row keeps its whole-history ADI / CV-squared numbers and is simply not classified. Its history
+            # status is MISSING_DATA (when it has consumption at all) -- never the whole-extract verdict.
+            if over_window and rows:
+                stored_history = missing_window_assessment(consumption_window.describe(), policy.confidence)
             demand_class = DemandPattern.UNCLASSIFIED
             routing_reason = f"MISSING_DATA: {consumption_window.describe()}"
         routing = route_models(demand_class)
@@ -883,8 +934,8 @@ def _build_one(
 
     lead_time = resolve_lead_time(key, row.planned_delivery_time_days)
 
-    result.history_status_counts[history.status.value] = (
-        result.history_status_counts.get(history.status.value, 0) + 1
+    result.history_status_counts[stored_history.status.value] = (
+        result.history_status_counts.get(stored_history.status.value, 0) + 1
     )
     result.demand_class_counts[demand_class.value] = (
         result.demand_class_counts.get(demand_class.value, 0) + 1
@@ -902,10 +953,10 @@ def _build_one(
         "first_period": series.observations[0].period if series.observations else None,
         "last_period": series.observations[-1].period if series.observations else None,
         "history_months": statistics.total_periods,
-        "history_status": history.status.value,
+        "history_status": stored_history.status.value,
         "window_history_status": window_history_status,
-        "data_sufficiency": history.sufficiency.value,
-        "required_history_months": history.required_months,
+        "data_sufficiency": stored_history.sufficiency.value,
+        "required_history_months": stored_history.required_months,
         "total_demand": statistics.total_demand if statistics.total_periods else None,
         "mean_demand_all_periods": statistics.mean_all_periods,
         "std_dev_demand_all_periods": statistics.std_dev_all_periods,

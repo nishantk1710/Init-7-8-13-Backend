@@ -33,6 +33,10 @@ class HistoryStatus(StrEnum):
     SUFFICIENT = "SUFFICIENT"
     COLD_START = "COLD_START"
     NO_HISTORY = "NO_HISTORY"
+    MISSING_DATA = "MISSING_DATA"
+    """The history window is unusable (a month inside it is missing or incomplete), so no verdict can be given. Never
+    NO_HISTORY (that is "no consumption rows at all") and never a fallback to the whole extract: the material is not
+    evaluable until the month is validated (``I7_DEMAND_VALIDATED_MONTHS``) or the extract is reloaded."""
 
 
 class DataSufficiency(StrEnum):
@@ -130,6 +134,20 @@ def assess_history(
 
     return HistoryAssessment(
         status, sufficiency, confidence.high_minimum_history_months, reason
+    )
+
+
+def missing_window_assessment(reason: str, confidence: ConfidencePolicy) -> HistoryAssessment:
+    """The assessment of a material-plant with consumption whose history window is unusable.
+
+    MISSING_DATA, with INSUFFICIENT data. It never reads the whole extract to find a verdict: a window that cannot be
+    vouched for is not evidence of sufficient history, and the old all-time answer must not let the material pass.
+    """
+    return HistoryAssessment(
+        HistoryStatus.MISSING_DATA,
+        DataSufficiency.INSUFFICIENT,
+        confidence.high_minimum_history_months,
+        reason,
     )
 
 

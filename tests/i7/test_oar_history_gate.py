@@ -29,6 +29,7 @@ from app.initiatives.i7.recommendations import blend_path, builder, ledger
 from app.initiatives.i7.recommendations.conversion import evaluate as evaluate_conversion
 from app.initiatives.i7.recommendations.types import (
     HISTORY_STATUS_UNKNOWN,
+    INCOMPLETE_HISTORY_WINDOW,
     INSUFFICIENT_HISTORY,
     ConversionEligibility,
     LifecycleStatus,
@@ -482,3 +483,41 @@ def test_a_cold_start_row_is_hidden_whatever_its_demand_class(db):
         db.add(row)
     db.commit()
     assert listed(db)[0] == set()
+
+
+# --- MISSING_DATA: an unusable history window ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("criticality", ["NORMAL", "CRITICAL"])
+def test_missing_data_history_gets_no_values_and_the_window_reason(criticality):
+    built = builder.build_oar_recommendation(oar_row("MISSING_DATA", criticality=criticality), GATED)
+    assert_no_values(built)
+    assert built.blocking_reason == INCOMPLETE_HISTORY_WINDOW
+    assert "missing or incomplete" in built.factors[0].detail
+
+
+def test_missing_data_is_never_blended_and_a_deferred_row_says_the_same():
+    row = oar_row("MISSING_DATA", consumption_count_12m=9, criticality="CRITICAL")
+    assert blend_path.evaluate_rows(_NeverTouchedSession(), [row], GATED) == {}
+    deferred = SimpleNamespace(
+        sap_material_number="4000000030", sap_plant_code="1300", history_status="MISSING_DATA", criticality="CRITICAL",
+        feature_run_id=1, unit_price=None,
+    )
+    assert builder.deferred_recommendation(deferred, GATED).blocking_reason == INCOMPLETE_HISTORY_WINDOW
+
+
+@pytest.mark.parametrize("eligibility", ["ELIGIBLE", "NOT_ELIGIBLE", "UNKNOWN", None])
+def test_missing_data_rows_stay_listed_as_not_evaluable_so_the_data_problem_is_visible(db, eligibility):
+    db.add(rec("GAP", "MISSING_DATA", eligibility))
+    db.commit()
+    shown, response = listed(db)
+    assert shown == {"GAP"}
+    item = response.items[0]
+    assert item.status == "NOT_EVALUABLE" and item.history_status == "MISSING_DATA"
+    assert item.recommended.rop is None
+
+
+def test_the_switch_off_still_lets_nothing_through_for_missing_data_only_when_explicit():
+    # With the gate switched off the earlier behaviour is restored deliberately (that is what the switch is for).
+    assert builder.history_gate_reason("MISSING_DATA", UNGATED) is None
+    assert builder.history_gate_reason("MISSING_DATA", GATED) == INCOMPLETE_HISTORY_WINDOW

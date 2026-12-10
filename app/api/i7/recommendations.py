@@ -216,8 +216,9 @@ def _not_smooth():
 PRE_WORKFLOW_STATUSES = ("NOT_EVALUABLE", "READY_FOR_REVIEW")
 """Statuses of a recommendation nobody has acted on. A row in any other status is in (or through) the approval chain."""
 
-HISTORY_VISIBLE_STATUSES = ("SUFFICIENT", "NO_HISTORY")
-"""``history_status`` values whose OAR rows the application lists. COLD_START is not one of them."""
+HISTORY_VISIBLE_STATUSES = ("SUFFICIENT", "NO_HISTORY", "MISSING_DATA")
+"""``history_status`` values whose OAR rows the application lists. COLD_START is not one of them. MISSING_DATA (the history
+window is unusable) is listed, as NOT_EVALUABLE with its reason: hiding it would hide a data problem that blocks every row."""
 
 
 def history_visible():
@@ -226,6 +227,8 @@ def history_visible():
 
     * SUFFICIENT -- listed.
     * NO_HISTORY -- listed (as NOT_EVALUABLE with its reason), whatever its conversion verdict.
+    * MISSING_DATA -- listed (as NOT_EVALUABLE, ``INCOMPLETE_HISTORY_WINDOW``): the history window is unusable, which is a data
+      problem to show, not a material to hide.
     * COLD_START, any other value, or no history status at all -- not listed, whatever its conversion verdict. A missing
       status fails closed.
 

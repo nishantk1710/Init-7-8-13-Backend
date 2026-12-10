@@ -26,6 +26,7 @@ from app.initiatives.i7.recommendations import explanation
 from app.initiatives.i7.recommendations.conversion import evaluate as evaluate_conversion
 from app.initiatives.i7.recommendations.types import (
     HISTORY_STATUS_UNKNOWN,
+    INCOMPLETE_HISTORY_WINDOW,
     INSUFFICIENT_HISTORY,
     RECOMMENDATION_FORMULA_VERSION,
     ConversionDecision,
@@ -118,11 +119,16 @@ class BuiltRecommendation:
 
 SUFFICIENT_HISTORY = "SUFFICIENT"
 NO_HISTORY = "NO_HISTORY"
+MISSING_DATA = "MISSING_DATA"
 
 _HISTORY_BLOCK_TEXT = {
     NO_HISTORY: "This material has no consumption history. OAR stock recommendations cannot be generated.",
     INSUFFICIENT_HISTORY: "This material does not have sufficient consumption history. OAR stock recommendations are not generated.",
     HISTORY_STATUS_UNKNOWN: "The consumption history of this material is not known. OAR stock recommendations are not generated.",
+    INCOMPLETE_HISTORY_WINDOW: (
+        "A month in this material's recent history window is missing or incomplete in the SAP data, so its history "
+        "cannot be assessed. OAR stock recommendations are not generated until the data is corrected."
+    ),
 }
 
 
@@ -150,6 +156,10 @@ def history_gate_reason(
         return HISTORY_STATUS_UNKNOWN
     if status == SUFFICIENT_HISTORY:
         return None
+    if status == MISSING_DATA:
+        # The history window is unusable. Not NO_HISTORY, and never a pass: a window that cannot be vouched for is
+        # not evidence of sufficient history.
+        return INCOMPLETE_HISTORY_WINDOW
     if (
         status == NO_HISTORY
         and conversion is not None
