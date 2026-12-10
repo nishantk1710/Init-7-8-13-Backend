@@ -190,11 +190,15 @@ OptionalDbDep = Annotated[Session | None, Depends(optional_db_dependency)]
 
 #: What the register can be sorted by. One entry today; the shape is here so
 #: adding a second is a line rather than a design.
-SORTABLE_FIELDS: frozenset[str] = frozenset({"daysOpen"})
+SORTABLE_FIELDS: frozenset[str] = frozenset({"daysOpen", "avoidedValue"})
 
 
 def _sorted_rows(
-    rows: tuple[RepairLine | RepairRequest, ...], field: str, *, descending: bool
+    rows: tuple[RepairLine | RepairRequest, ...],
+    *,
+    descending: bool,
+    value_of,
+    group_of=None,
 ) -> tuple[RepairLine | RepairRequest, ...]:
     """The rows in the order asked for, PO rows and PR rows together.
 
@@ -213,11 +217,34 @@ def _sorted_rows(
     "open" for any number of days to sort by.
     """
     def key(row: RepairLine | RepairRequest):
-        closed = getattr(row, "line_status", None) == CLOSED
-        value = None if closed else getattr(row, "days_open", None)
-        return (closed, value is None, -value if (descending and value is not None) else value or 0, row.key)
+        group = group_of(row) if group_of else False
+        value = value_of(row)
+        return (
+            group,
+            value is None,
+            -value if (descending and value is not None) else value or 0,
+            row.key,
+        )
 
     return tuple(sorted(rows, key=key))
+
+
+def _days_open_of(row: RepairLine | RepairRequest):
+    """None on a closed line: the register shows it as Received or Closed
+    rather than a count of days, so there is no number to sort it by."""
+    if getattr(row, "line_status", None) == CLOSED:
+        return None
+    return getattr(row, "days_open", None)
+
+
+def _row_avoided_value(row: RepairLine | RepairRequest, stored: dict):
+    """What this row's decision would have avoided, from verdicts in hand.
+
+    Read off the same stored rows the column is served from, so the order a
+    reader sorts into matches the figures they then read. Rows with no verdict
+    -- most of them -- have no value and sort last either way."""
+    key = _row_requisition_key(row)
+    return _avoided_value(stored.get(key)) if key else None
 
 
 def _paginate(
@@ -539,7 +566,7 @@ def _avoided_value(row) -> Decimal | None:
     repair rule -- but the point stands if a third is ever added: two rules
     firing on one line does not mean two purchases were avoidable.
     """
-    if row.status != "JUDGED" or row.outcome != "QUESTIONED":
+    if row is None or row.status != "JUDGED" or row.outcome != "QUESTIONED":
         return None
     quantity = row.quantity
     if quantity is None or quantity <= 0:
@@ -990,6 +1017,20 @@ def get_register(
     # vendor that only appears on closed lines would come back empty on the
     # open register. A repair PR with no PO has nothing SAP can have closed,
     # so "closed" empties the PR rows rather than filtering them.
+    # The stored verdicts, read at most once per request and only when
+    # something asks for them -- the verdict filter, or sorting on what a
+    # decision would have avoided. Both need a value for every matching row
+    # before the page is cut, and both must agree with the column, so they
+    # share one read and one gate.
+    verdict_rows_cache: dict | None = None
+
+    def _verdict_rows() -> dict:
+        nonlocal verdict_rows_cache
+        if verdict_rows_cache is None:
+            raw = verdict_store.read_all(db) if cfg.assistant_verdict_enabled else {}
+            verdict_rows_cache = {k: v for k, v in raw.items() if _served(v, cfg) is not None}
+        return verdict_rows_cache
+
     wanted_line_status = (line_status or "open").strip().lower()
     if wanted_line_status not in {"open", "closed", "all"}:
         raise HTTPException(
@@ -1123,10 +1164,9 @@ def get_register(
         #
         # Only when the filter is actually used: an unfiltered register still
         # reads verdicts by key, for its page alone, and pays nothing for this.
-        stored = verdict_store.read_all(db) if cfg.assistant_verdict_enabled else {}
         # Through the same gate the column uses, or the filter would offer a
         # verdict the row no longer shows.
-        stored = {k: v for k, v in stored.items() if _served(v, cfg) is not None}
+        stored = _verdict_rows()
         lines = tuple(
             line for line in lines if _row_verdict_word(line, stored).lower() == wanted_verdict
         )
@@ -1280,7 +1320,24 @@ def get_register(
                 detail=f"sort must be one of {', '.join(sorted(SORTABLE_FIELDS))}, "
                 f"optionally with a leading '-' -- not {sort!r}",
             )
-        rows = _sorted_rows(rows, field, descending=descending)
+        if field == "avoidedValue":
+            # Needs a value for EVERY matching row before the page is cut, for
+            # the same reason the verdict filter does -- sorting the 25 rows a
+            # page already holds would order each page against itself.
+            judged = _verdict_rows()
+            rows = _sorted_rows(
+                rows,
+                descending=descending,
+                value_of=lambda row: _row_avoided_value(row, judged),
+            )
+        else:
+            rows = _sorted_rows(
+                rows,
+                descending=descending,
+                value_of=_days_open_of,
+                # A closed line after every open one (7-Dec-2026).
+                group_of=lambda row: getattr(row, "line_status", None) == CLOSED,
+            )
 
     page_rows, total = _paginate(rows, page, page_size)
     return RegisterResponse(

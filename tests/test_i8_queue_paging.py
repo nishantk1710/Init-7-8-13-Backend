@@ -1480,6 +1480,33 @@ class TestFilteringTheRegisterByVerdict:
             assert [item["verdict"] for item in body["items"]] == [word] * len(body["items"])
             assert body["items"], f"{word} matched nothing, so this proves nothing"
 
+    def test_sorting_on_what_was_avoided_orders_every_row_not_the_page(
+        self, queues, factory
+    ) -> None:
+        """The same rule the days-open sort follows. A row with no verdict --
+        most of them -- has no value and sorts last whichever way it points."""
+        queues.cfg = queues.cfg.model_copy(update={"assistant_verdict_enabled": True})
+        queues.lines = (repair_line(1), repair_line(2), repair_line(3))
+        with factory() as session:
+            session.add(_stored_verdict(
+                "10000001", outcome="QUESTIONED", rule_codes="DEARER_THAN_NEW",
+                quantity=Decimal(1), line_value=Decimal(500), new_price=Decimal(100)))
+            session.add(_stored_verdict(
+                "10000002", outcome="QUESTIONED", rule_codes="DEARER_THAN_NEW",
+                quantity=Decimal(1), line_value=Decimal(900), new_price=Decimal(100)))
+            session.commit()
+
+        def order(sort: str) -> list[str]:
+            body = queues.client.get(REGISTER, params={"sort": sort}).json()
+            return [i["repairPr"]["documentNumber"] for i in body["items"]]
+
+        assert order("avoidedValue") == ["10000001", "10000002", "10000003"]
+        assert order("-avoidedValue") == ["10000002", "10000001", "10000003"]
+
+    def test_an_unknown_sort_is_refused(self, queues) -> None:
+        queues.lines = (repair_line(1),)
+        assert queues.client.get(REGISTER, params={"sort": "money"}).status_code == 422
+
     def test_an_unknown_verdict_is_refused_not_crashed(self, queues) -> None:
         queues.lines = (repair_line(1),)
         response = queues.client.get(REGISTER, params={"verdict": "Looks fine"})
