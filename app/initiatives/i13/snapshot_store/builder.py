@@ -269,13 +269,12 @@ def po_created_dates(db: Session, work: WorkTables, po_numbers: Iterable[str]) -
         f"SELECT purchasing_document, po_created_on FROM {work.pohead} WHERE purchasing_document IN :docs"
     ).bindparams(bindparam("docs", expanding=True))
     for start in range(0, len(documents), 500):
-        for r in db.execute(stmt, {"docs": documents[start : start + 500]}).mappings():
-            value = r["po_created_on"]
+        for document, value in db.execute(stmt, {"docs": documents[start : start + 500]}):
             if isinstance(value, datetime):
                 value = value.date()
             elif not isinstance(value, date):
                 value = _date_or_none(str(value).strip()) if value is not None else None
-            found[(r["purchasing_document"] or "").strip()] = value
+            found[(document or "").strip()] = value
     return found
 
 
