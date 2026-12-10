@@ -1400,6 +1400,14 @@ class Settings(BaseSettings):
     # requester not listed (and not already an object id) is recorded as a failed notification, never guessed.
     i13_requester_recipients: str = ""
 
+    # An exception's owner is the SAP user who created the reservation (RKPF-USNAM) first (11 Dec 2026;
+    # app.initiatives.i13.act_owner). These SAP user IDs -- comma-separated, "*" patterns allowed -- are system
+    # accounts, never an owner: the next source (the assistant's requester, then the goods recipient) is used.
+    i13_system_users: str = "MII_*"
+    # An exception with no owner at all goes straight to the plant's HOD (I13_HOD_RECIPIENTS) instead of waiting
+    # OPEN for an owner who never appears. false keeps the old behaviour.
+    i13_ownerless_to_hod: bool = True
+
     # --- Shared notifications (I07, I08, I13) -----------------------------
     #
     # Only technical values have defaults. No business value (reminder timing,

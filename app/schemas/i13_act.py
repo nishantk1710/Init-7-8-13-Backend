@@ -39,6 +39,15 @@ class ActExceptionResponse(BaseModel):
     ledger_entry_id: str | None
 
     owner_requester_id: str | None
+    #: Where the owner came from (11 Dec 2026): SAP_CREATOR (RKPF-USNAM),
+    #: ASSISTANT, GOODS_RECIPIENT (RESB-WEMPF), or NONE -- nobody, so it went
+    #: straight to the HOD. None on an exception from before then.
+    owner_source: str | None = None
+    #: The owner's name as SAP gives it (UserDetailsSet), for a SAP user ID.
+    owner_name: str | None = None
+    #: Whether a notification to the owner reaches anybody: an Entra account
+    #: matched by e-mail, or named in I13_REQUESTER_RECIPIENTS. None with no owner.
+    owner_reachable: bool | None = None
 
     detected_at: datetime
     requester_due_at: datetime | None
@@ -122,6 +131,10 @@ class DetectionRunResponse(BaseModel):
     reused: int
     resolved: int
     routed: int
+    #: Waiting exceptions handed to a different owner (11 Dec 2026).
+    reassigned: int = 0
+    #: Exceptions with no owner, sent straight to the plant's HOD.
+    to_hod: int = 0
 
 
 class EscalationRunRequest(BaseModel):
