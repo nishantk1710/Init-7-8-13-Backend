@@ -112,8 +112,8 @@ class BuildStats:
 
 _INSERT = (
     "INSERT INTO i13_snapshot_record "
-    "(version, kind, seq, material, plant, rec_key, oar, f1, f2, f3, n1, d1, text1, payload) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "(version, kind, seq, material, plant, rec_key, oar, f1, f2, f3, n1, d1, d2, text1, payload) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 
@@ -145,7 +145,7 @@ class RecordWriter:
                 (
                     self.version, r.kind, self.seq[r.kind], r.material[:40], r.plant[:10],
                     (r.rec_key or None) and r.rec_key[:100], bool(r.oar),
-                    _clip40(r.f1), _clip40(r.f2), _clip40(r.f3), r.n1, r.d1,
+                    _clip40(r.f1), _clip40(r.f2), _clip40(r.f3), r.n1, r.d1, r.d2,
                     (r.text1 or None) and r.text1[:400], r.payload,
                 )
             )
@@ -177,6 +177,7 @@ class RecordWriter:
                         (pyodbc.SQL_WVARCHAR, 40, 0),
                         (pyodbc.SQL_DECIMAL, 28, 6),
                         (pyodbc.SQL_TYPE_DATE, 0, 0),
+                        (pyodbc.SQL_TYPE_DATE, 0, 0),
                         (pyodbc.SQL_WVARCHAR, 400, 0),
                         (pyodbc.SQL_VARCHAR, PAYLOAD_MAX, 0),
                     ]
@@ -186,7 +187,7 @@ class RecordWriter:
                 cursor.close()
         else:  # pragma: no cover - the app runs on SQL Server only
             columns = ("version", "kind", "seq", "material", "plant", "rec_key", "oar", "f1", "f2", "f3",
-                       "n1", "d1", "text1", "payload")
+                       "n1", "d1", "d2", "text1", "payload")
             self.db.execute(I13SnapshotRecord.__table__.insert(), [dict(zip(columns, row)) for row in rows])
 
 
@@ -253,6 +254,28 @@ def cut_batches(
     if lo is not None:
         batches.append(Batch(lo, hi))
     return batches
+
+
+def po_created_dates(db: Session, work: WorkTables, po_numbers: Iterable[str]) -> dict[str, date | None]:
+    """PO -> EKKO-AEDAT, from the PO header work table, for these POs only --
+    a batch's direct POs, a few hundred at most."""
+    from sqlalchemy import bindparam
+
+    from app.integrations.sap.postgres_procurement import _date_or_none
+
+    documents = sorted({po for po in po_numbers if po})
+    found: dict[str, date | None] = {}
+    stmt = text(
+        f"SELECT purchasing_document, po_created_on FROM {work.pohead} WHERE purchasing_document IN :docs"
+    ).bindparams(bindparam("docs", expanding=True))
+    for start in range(0, len(documents), 500):
+        for document, value in db.execute(stmt, {"docs": documents[start : start + 500]}):
+            if isinstance(value, datetime):
+                value = value.date()
+            elif not isinstance(value, date):
+                value = _date_or_none(str(value).strip()) if value is not None else None
+            found[(document or "").strip()] = value
+    return found
 
 
 def _monthly(movements, keep_months: int, as_of: date):
@@ -393,11 +416,18 @@ def _build_batch(
         pr_dates = {
             (pr["Banfn"], pr["Bnfpo"]): pr.get("Badat") for pr in procurement_repo.get_purchase_requisitions()
         }
+        # EKKO-AEDAT for the POs raised without a PR: their lines' created date.
+        po_dates = po_created_dates(
+            db, work, {e.po_number for e in procurement_lines if e.po_number and not e.pr_number}
+        )
         writer.write(
-            kinds.lledger(e, is_oar(e.material, e.plant), pr_dates.get((e.pr_number, e.pr_item)))
+            kinds.lledger(
+                e, is_oar(e.material, e.plant), pr_dates.get((e.pr_number, e.pr_item)),
+                po_dates.get(e.po_number) if e.po_number else None,
+            )
             for e in procurement_lines
         )
-        del pr_dates
+        del pr_dates, po_dates
     # GRNI per PO line -- snapshot.I13Snapshot.grni_entries' rule.
     writer.write(
         kinds.grni(entry, classify_material_scope(index.get((entry.material, entry.plant))).value, outstanding, age)
@@ -643,8 +673,8 @@ def _copy_kinds(db: Session, source: int, target: int, names: Iterable[str]) -> 
             copied += db.execute(
                 text(
                     "INSERT INTO i13_snapshot_record "
-                    "(version, kind, seq, material, plant, rec_key, oar, f1, f2, f3, n1, d1, text1, payload) "
-                    "SELECT :target, kind, seq, material, plant, rec_key, oar, f1, f2, f3, n1, d1, text1, payload "
+                    "(version, kind, seq, material, plant, rec_key, oar, f1, f2, f3, n1, d1, d2, text1, payload) "
+                    "SELECT :target, kind, seq, material, plant, rec_key, oar, f1, f2, f3, n1, d1, d2, text1, payload "
                     "FROM i13_snapshot_record "
                     "WHERE version = :source AND kind = :kind AND seq > :lo AND seq <= :hi"
                 ),

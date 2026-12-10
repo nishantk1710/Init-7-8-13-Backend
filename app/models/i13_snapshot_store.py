@@ -95,6 +95,10 @@ class I13SnapshotRecord(Base):
     f3: Mapped[str | None] = mapped_column(Unicode(40), nullable=True)
     n1: Mapped[Decimal | None] = mapped_column(Numeric(28, 6), nullable=True)
     d1: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # When the item was created in SAP, for the Ledger tabs' created-date
+    # range (10 Dec 2026): rledger RESB-CRDAT; lledger its PR's EBAN-BADAT,
+    # or for a direct PO its EKKO-AEDAT (kinds.rledger / kinds.lledger).
+    d2: Mapped[date | None] = mapped_column(Date, nullable=True)
     text1: Mapped[str | None] = mapped_column(Unicode(400), nullable=True)
     payload: Mapped[str] = mapped_column(String(PAYLOAD_MAX))
 
@@ -105,4 +109,5 @@ class I13SnapshotRecord(Base):
         Index("ix_i13_snaprec_f1", "version", "kind", "f1"),
         Index("ix_i13_snaprec_f2", "version", "kind", "f2"),
         Index("ix_i13_snaprec_f3", "version", "kind", "f3"),
+        Index("ix_i13_snaprec_d2", "version", "kind", "d2"),
     )

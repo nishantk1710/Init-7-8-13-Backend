@@ -37,10 +37,21 @@ def newest_reservation_first(items: Iterable[T], key: Callable[[T], object] = la
     reservation number, newest (highest) first; items of one reservation
     keep their incoming order, and a line with no number comes last.
 
-    The Reservations tab's order since 9 Dec 2026. By requirement date
+    The Reservations tab's order from 9 to 10 Dec 2026, and still how one
+    created day is ordered (:func:`newest_created_first`). By requirement date
     (RESB-BDTER) its first 34 pages were SAP's own planning reservations at
     plant 1300, dated 2027 and with no CRDAT, USNAM or goods recipient."""
     items = list(items)
     numbered = [item for item in items if reservation_number_key(key(item).reservation_number) is not None]
     numbered.sort(key=lambda item: reservation_number_key(key(item).reservation_number), reverse=True)
     return numbered + [item for item in items if reservation_number_key(key(item).reservation_number) is None]
+
+
+def newest_created_first(items: Iterable[T], key: Callable[[T], object] = lambda item: item) -> list[T]:
+    """Reservation ledger entries (or pairs holding one, via ``key``) newest
+    created (RESB-CRDAT) first; one created day by reservation number, newest
+    first (:func:`newest_reservation_first`); no created date last.
+
+    The Reservations tab's order since 10 Dec 2026 -- the stored snapshot
+    sorts on ``d2`` the same way."""
+    return newest_first(newest_reservation_first(items, key), lambda item: key(item).created_on)

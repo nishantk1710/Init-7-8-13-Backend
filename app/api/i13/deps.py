@@ -3,6 +3,7 @@
 import functools
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -24,6 +25,49 @@ T = TypeVar("T")
 
 #: Seconds a client should wait before retrying while the snapshot builds.
 SNAPSHOT_RETRY_AFTER_SECONDS = 10
+
+
+@dataclass(frozen=True)
+class CreatedRange:
+    """The Ledger tabs' created-date range (10 Dec 2026), both ends inclusive:
+    RESB-CRDAT on the Reservations tab; on Procurement lines the PR's date
+    (EBAN-BADAT), or the PO's (EKKO-AEDAT) for a PO raised without a PR."""
+
+    start: date | None = None
+    end: date | None = None
+
+    def __bool__(self) -> bool:
+        return self.start is not None or self.end is not None
+
+    def holds(self, created_on: date | None) -> bool:
+        """Whether an item created on ``created_on`` is in the range. With no
+        range everything is; with one, an undated item never is."""
+        if not self:
+            return True
+        if created_on is None:
+            return False
+        return (self.start is None or created_on >= self.start) and (self.end is None or created_on <= self.end)
+
+
+def created_range(
+    created_from: date | None = Query(None, description="Created on or after this day (YYYY-MM-DD)."),
+    created_to: date | None = Query(None, description="Created on or before this day (YYYY-MM-DD)."),
+) -> CreatedRange:
+    """``?created_from=`` / ``?created_to=``; **422** when they are the wrong way round."""
+    if created_from is not None and created_to is not None and created_from > created_to:
+        raise HTTPException(status_code=422, detail="created_from is after created_to")
+    return CreatedRange(created_from, created_to)
+
+
+#: Says, on a stored-snapshot answer to a created-date range, whether the
+#: served version holds created dates: ``missing`` until the first build with
+#: RECORD_LAYOUT 13, when the range matches nothing however wide it is.
+CREATED_DATES_HEADER = "X-I13-Created-Dates"
+
+
+def mark_created_dates(response: Response, snapshot: Any, kind: str, created: CreatedRange) -> None:
+    if created and isinstance(snapshot, SqlSnapshot):
+        response.headers[CREATED_DATES_HEADER] = "stored" if snapshot.has_created_dates(kind) else "missing"
 
 
 def snapshot_or_live(

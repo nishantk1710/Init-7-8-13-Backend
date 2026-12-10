@@ -59,8 +59,6 @@ def _summary_sheet(sheet: Worksheet, meta: dict[str, Any], facts: dict[str, Any]
     ]:
         sheet.append([label, value])
         sheet.cell(row=sheet.max_row, column=1).font = _BOLD
-    if facts.get("valuation_is_mocked"):
-        sheet.append(["Note", "Stock valuation is not yet live; no money values are reported."])
     sheet.append([])
 
     def block(title: str, lines: list[str]) -> None:

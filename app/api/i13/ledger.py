@@ -27,7 +27,15 @@ from collections import Counter
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
-from app.api.i13.deps import page, snapshot_or_live, with_expected_delivery, with_material_names
+from app.api.i13.deps import (
+    CreatedRange,
+    created_range,
+    mark_created_dates,
+    page,
+    snapshot_or_live,
+    with_expected_delivery,
+    with_material_names,
+)
 from app.core.db import get_db
 from app.core.logging import get_logger
 from app.initiatives.i13.ledger_compat import (
@@ -36,9 +44,12 @@ from app.initiatives.i13.ledger_compat import (
     delivery_state,
     document_numbers,
     matches_document,
+    po_details_by_line,
+    pr_details_by_line,
     procurement_view,
 )
 from app.initiatives.i13.snapshot import I13Snapshot
+from app.initiatives.i13.snapshot_store import kinds
 from app.initiatives.i13.snapshot_store.reader import SqlSnapshot
 from app.integrations.sap.postgres_material import fetch_material_scope_index
 from app.integrations.sap.postgres_movements import PostgresMovementRepository
@@ -199,6 +210,39 @@ def _with_line_details(
     return _with_reservation_dates(_with_po_details(rows, snapshot), snapshot)
 
 
+def _created_in(
+    db: Session,
+    snapshot: I13Snapshot | None,
+    entries: list[LegacyLedgerEntry],
+    created: CreatedRange,
+    *,
+    plant: str | None,
+    material: str | None,
+) -> list[LegacyLedgerEntry]:
+    """The in-memory and live paths' created-date range: each line's PR date,
+    or its PO's for a PO raised without a PR (``kinds.line_created_on``, the
+    stored ``d2``). The in-memory snapshot holds both from its build; the
+    live path reads the PR and PO rows for the same plant and material."""
+    if not created:
+        return entries
+    if snapshot is not None:
+        pr = snapshot.pr_details_for((e.pr_number, e.pr_item) for e in entries if e.pr_number and e.pr_item)
+        po = snapshot.po_details_for((e.po_number, e.po_item) for e in entries if e.po_number and e.po_item)
+    else:
+        repo = PostgresProcurementRepository(db)
+        pr = pr_details_by_line(repo.get_purchase_requisitions(material=material, plant=plant))
+        po = po_details_by_line(repo.get_purchase_order_items(material=material, plant=plant))
+
+    def created_on(e: LegacyLedgerEntry):
+        pr_found = pr.get((e.pr_number, e.pr_item))
+        po_found = po.get((e.po_number, e.po_item))
+        return kinds.line_created_on(
+            e, pr_found.created_on if pr_found else None, po_found.created_on if po_found else None
+        )
+
+    return [e for e in entries if created.holds(created_on(e))]
+
+
 def _unstored_entries(
     db: Session, snapshot: I13Snapshot | None, *, plant, material, include_out_of_scope
 ) -> list[LegacyLedgerEntry]:
@@ -231,12 +275,15 @@ def list_ledger_entries(
     ),
     limit: int = Query(100, ge=1, le=1000, description="Not in the original contract -- see module docstring."),
     offset: int = Query(0, ge=0),
+    created: CreatedRange = Depends(created_range),
     db: Session = Depends(get_db),
     snapshot: I13Snapshot | SqlSnapshot | None = Depends(snapshot_or_live),
 ) -> list[UtilisationLedgerEntryResponse]:
     """Procurement lines, filtered and paged over the whole ledger. On the
     stored snapshot they come newest first (PR date, else first goods
-    receipt); the in-memory and live paths keep build order."""
+    receipt); the in-memory and live paths keep build order.
+    ``created_from`` / ``created_to`` keep the lines created in that range:
+    the PR's date, or the PO's for a PO raised without a PR."""
     filters = dict(
         procurement_status=procurement_status, utilisation_status=utilisation_status,
         delivery_status=delivery_status, has_reservation=has_reservation, document=document,
@@ -244,15 +291,22 @@ def list_ledger_entries(
     if isinstance(snapshot, SqlSnapshot):
         rows, total = snapshot.legacy_ledger(
             plant=plant, material=material, oar_only=not include_out_of_scope, limit=limit, offset=offset,
-            **filters,
+            created_from=created.start, created_to=created.end, **filters,
         )
         response.headers["X-Total-Count"] = str(total)
+        mark_created_dates(response, snapshot, kinds.LLEDGER, created)
         return _with_line_details(
             [UtilisationLedgerEntryResponse.model_validate(procurement_view(row)) for row in rows], snapshot
         )
-    entries = _matching(
-        _unstored_entries(db, snapshot, plant=plant, material=material, include_out_of_scope=include_out_of_scope),
-        plant=plant, material=material, **filters,
+    entries = _created_in(
+        db, snapshot,
+        _matching(
+            _unstored_entries(
+                db, snapshot, plant=plant, material=material, include_out_of_scope=include_out_of_scope
+            ),
+            plant=plant, material=material, **filters,
+        ),
+        created, plant=plant, material=material,
     )
     return _with_line_details(
         [
@@ -273,6 +327,7 @@ def count_ledger_entries(
     has_reservation: bool | None = _STATUS_FILTERS["has_reservation"],
     document: str | None = _STATUS_FILTERS["document"],
     include_out_of_scope: bool = Query(False, description="See /ledger."),
+    created: CreatedRange = Depends(created_range),
     db: Session = Depends(get_db),
     snapshot: I13Snapshot | SqlSnapshot | None = Depends(snapshot_or_live),
 ) -> LedgerCountsResponse:
@@ -285,12 +340,19 @@ def count_ledger_entries(
     if isinstance(snapshot, SqlSnapshot):
         return LedgerCountsResponse(
             **snapshot.legacy_ledger_counts(
-                plant=plant, material=material, oar_only=not include_out_of_scope, **filters
+                plant=plant, material=material, oar_only=not include_out_of_scope,
+                created_from=created.start, created_to=created.end, **filters,
             )
         )
-    entries = _matching(
-        _unstored_entries(db, snapshot, plant=plant, material=material, include_out_of_scope=include_out_of_scope),
-        plant=plant, material=material, **filters,
+    entries = _created_in(
+        db, snapshot,
+        _matching(
+            _unstored_entries(
+                db, snapshot, plant=plant, material=material, include_out_of_scope=include_out_of_scope
+            ),
+            plant=plant, material=material, **filters,
+        ),
+        created, plant=plant, material=material,
     )
     by_linkage = Counter(e.linkage_status.value for e in entries)
     return LedgerCountsResponse(total=len(entries), by_linkage_status=dict(by_linkage))

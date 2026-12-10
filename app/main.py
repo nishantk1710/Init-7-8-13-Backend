@@ -36,6 +36,7 @@ EXPOSED_HEADERS = [
     "X-I13-Data-As-Of",
     "X-I13-Snapshot-Status",
     "X-I13-History-Months",
+    "X-I13-Created-Dates",
     "Retry-After",
 ]
 
