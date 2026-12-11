@@ -24,6 +24,7 @@ from app.api.i13 import reclassification as reclassification_routes
 from app.api.i13 import report as report_routes
 from app.api.i13 import reservation_ledger as reservation_ledger_routes
 from app.api.i13 import validation as validation_routes
+from app.api.i13 import verdict_preview as verdict_preview_routes
 from app.api.i13 import watch as watch_routes
 from app.api.i13 import session_links as session_link_routes
 from app.api.i13 import usage as usage_routes
@@ -56,6 +57,7 @@ router.include_router(watch_routes.router)
 router.include_router(exceptions_routes.router)
 router.include_router(reclassification_routes.router)
 router.include_router(validation_routes.router)
+router.include_router(verdict_preview_routes.router)  # 404 unless I13_VERDICT_PREVIEW_ENABLED
 router.include_router(act_routes.router)
 router.include_router(plan_vs_issued_routes.router)
 # WS7's I13 paths: the FR-4 consumption-plan capture, and the FR-3 suggestion
