@@ -77,7 +77,7 @@ not from SAP.
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date
@@ -89,14 +89,11 @@ from sqlalchemy.orm import Session
 from app.core.db import MSSQL
 from app.core.logging import get_logger
 from app.initiatives.i8.aging import (
-    BEYOND_LEAD_TIME,
     OVERDUE,
     aging_bucket,
     days_between,
-    days_over_lead_time,
     days_remaining,
     elapsed_days,
-    lead_time_state,
     overdue_state,
 )
 from app.initiatives.i8.config import I8Settings, get_i8_settings
@@ -196,6 +193,17 @@ class RepairLine:
 
     # --- lifecycle timestamps -------------------------------------------
     raised_at: date | None
+    """When this line was asked for: its requisition's EBAN.BADAT, set by
+    :func:`with_raised_dates`. None where the line was raised from no
+    requisition -- a framework-order release, which is dateless rather than old.
+
+    Everything time-shaped on the line is measured from it: ``days_open``,
+    ``days_elapsed``, ``aging_bucket`` and the register's raised-date filter. They are recomputed together, so none of them can drift
+    onto a different clock.
+
+    NOT the PO's date -- that is ``po_date``, which the lifecycle timeline
+    shows as "Repair PO raised"."""
+
     po_date: date | None
     due_date: date | None
     schedule_lines: int
@@ -214,11 +222,13 @@ class RepairLine:
     # --- derived --------------------------------------------------------
     repair_status: str
     overdue_status: str
-    lead_time_status: str
-    """WITHIN_LEAD_TIME, BEYOND_LEAD_TIME or NO_LEAD_TIME. Independent of
-    ``overdue_status``: one measures the date somebody promised, the other the
-    time this material normally takes. A line can be ON_TIME and already
-    BEYOND_LEAD_TIME, and that disagreement is a finding, not an error."""
+    # No lead-time verdict (removed 11-Dec-2026, user). "Beyond lead time" was
+    # a second, softer kind of late sitting beside the real one, and the FRS
+    # never asked for it -- the FRS audit lists it under "added beyond the
+    # FRS". It was also the noisier of the two by a distance: 1,718 of the
+    # 1,858 lines it flagged were contract releases with nothing on order.
+    # ``lead_time_days`` stays: how long a part normally takes is a neutral
+    # fact, and FR-9/FR-10's turnaround analytics will want it.
 
     qty_under_repair: Decimal
     """The units still out: EKPO.MENGE less what has been received against the
@@ -228,11 +238,7 @@ class RepairLine:
     """The same clock as ``days_elapsed``: raised to today. The line is open in
     SAP, so it keeps ageing until SAP closes it and it leaves the register."""
     days_elapsed: int | None
-    """Raised to today. What the lead-time check measures."""
-
-    days_over_lead_time: int | None
-    """Positive once past the planned time, negative while inside it, None when
-    there is no lead time to measure against."""
+    """Raised to today."""
 
     days_at_vendor: int | None
     """Dispatch (the 541) to today. None when no dispatch is attributable."""
@@ -332,10 +338,6 @@ class RepairLine:
     @property
     def is_overdue(self) -> bool:
         return self.overdue_status == OVERDUE
-
-    @property
-    def is_beyond_lead_time(self) -> bool:
-        return self.lead_time_status == BEYOND_LEAD_TIME
 
     @property
     def key(self) -> tuple[str, str]:
@@ -636,6 +638,19 @@ _MOVEMENTS_SQL = """
 --
 -- Received (4-Nov-2026): 101 less 102, less 122 (back to the vendor) plus 123.
 -- One row per receipt, on any special stock, so nothing is filtered by sobkz.
+--
+-- Only the receipts that NAME A VENDOR count (11-Dec-2026). A closed repair
+-- line carries TWO 101 documents, same day, consecutive numbers: one naming
+-- the vendor (beside the 543 that consumes the faulty unit from vendor stock
+-- -- the real goods receipt against the PO) and one naming nobody. Counting
+-- both doubled every completed repair: 3,076 of the 3,084 over-received lines
+-- were EXACTLY 2x ordered, and all 3,084 were closed repairs. With the vendor
+-- test, repair lines over-receiving fall from 3,168 to 183, and 4,331 of
+-- 4,517 land exactly on the ordered quantity.
+--
+-- Safe on the new-purchase half: every 101 there names a vendor, so not one
+-- line loses its receipt and the exact-match count is identical either way
+-- (4,146 of 4,267). On open lines it moves 4 lines, 4 units in total.
 select
     ebeln,
     ebelp,
@@ -644,8 +659,8 @@ select
     sum(case when bwart = :dispatch and sobkz = :vendor_stock then menge else 0 end)
       - sum(case when bwart = :dispatch_reversal and sobkz = :vendor_stock then menge else 0 end) as qty,
     sum(case when bwart = :dispatch and sobkz = :vendor_stock then 1 else 0 end) as postings,
-    sum(case when bwart = :receipt then menge else 0 end)
-      - sum(case when bwart = :receipt_reversal then menge else 0 end)
+    sum(case when bwart = :receipt and lifnr is not null and lifnr <> '' then menge else 0 end)
+      - sum(case when bwart = :receipt_reversal and lifnr is not null and lifnr <> '' then menge else 0 end)
       - sum(case when bwart = :return_to_vendor then menge else 0 end)
       + sum(case when bwart = :return_reversal then menge else 0 end) as received
 from v_mseg
@@ -683,7 +698,7 @@ def movement_params(cfg: I8Settings) -> dict[str, str]:
 # universe query runs in). The query above then runs over that table unchanged,
 # so its rules stay in one place. Postgres reads v_mseg directly; it has none of
 # this cost.
-_MOVEMENTS_STAGE_COLUMNS = "ebeln, ebelp, budat, menge, bwart, sobkz"
+_MOVEMENTS_STAGE_COLUMNS = "ebeln, ebelp, budat, menge, bwart, sobkz, lifnr"
 _MOVEMENTS_STAGE_FILTER = (
     "ebelp is not null and bwart in "
     "(:dispatch, :dispatch_reversal, :receipt, :receipt_reversal, :return_to_vendor, :return_reversal)"
@@ -877,6 +892,7 @@ def _build_line(
     line_type: str = REPAIR,
 ) -> RepairLine:
     ordered_qty = row["menge"] if row["menge"] is not None else ZERO
+    line_status = CLOSED if is_delivery_completed(row, cfg) else OPEN
 
     # The 541s less their 542s: a dispatch SAP reversed in full does not put
     # the line at the vendor (4-Nov-2026).
@@ -894,9 +910,15 @@ def _build_line(
     # EKKO.ERNAM (8-Dec-2026). .get: a header row from before the column.
     po_created_by = header.get("ernam") if header else None
 
-    # ERDAT is the line's own creation date and is populated on every repair
-    # line; the header date is a fallback for a shape where it is not.
-    raised_at = row["erdat"] or po_date
+    # The PO header's date, as a starting value only: with_raised_dates
+    # replaces it with the requisition's date once the PRs have been read.
+    #
+    # It used to read `row["erdat"] or po_date` with a comment claiming ERDAT
+    # is populated on every repair line. It is not populated on ANY of them --
+    # SAP does not send it, it is not among raw_ekpo's 20 columns, and the view
+    # serves it null on all 543,308 rows (checked 11-Dec-2026). So this was
+    # always the header date, which on a framework order is the contract.
+    raised_at = po_date
 
     # The stage clock: time since whatever most recently happened to this line.
     stage_started = max(
@@ -923,7 +945,7 @@ def _build_line(
         pr_number=row["banfn"],
         pr_item=row["bnfpo"],
         line_type=line_type,
-        line_status=CLOSED if is_delivery_completed(row, cfg) else OPEN,
+        line_status=line_status,
         # Filled in by load_repair_lines once the requisitions are keyed by
         # PR; _build_line sees one row and has no reservation to read.
         reservation=None,
@@ -948,15 +970,16 @@ def _build_line(
             grace_days=cfg.overdue_grace_days,
         ),
         lead_time_days=lead_time,
-        # No grace_days argument, and that is the ruling rather than an
-        # oversight -- see the note in aging.py.
-        lead_time_status=lead_time_state(elapsed=elapsed, lead_time_days=lead_time),
         days_elapsed=elapsed,
-        days_over_lead_time=days_over_lead_time(
-            elapsed=elapsed, lead_time_days=lead_time
-        ),
-        # What is still out: a line received in full is never built.
-        qty_under_repair=max(ordered_qty - received_qty, ZERO),
+        # What is still to come. ZERO on a closed line, whatever the receipts
+        # say (user, 11-Dec-2026): SAP's "Delivery completed" means nothing
+        # more is expected, so nothing is outstanding. 826 closed lines carried
+        # a leftover here because no goods receipt was ever posted against
+        # them -- 1,219 units that read as "still out" on lines SAP shut years
+        # ago. Those units are not lost from the screen: ``received_qty`` is
+        # served beside this now, so a closed line with nothing received shows
+        # "Ordered 1, Received 0, Outstanding 0" and says so plainly.
+        qty_under_repair=ZERO if line_status == CLOSED else max(ordered_qty - received_qty, ZERO),
         days_open=elapsed,
         days_at_vendor=days_between(dispatched_at, today),
         days_in_current_stage=days_between(stage_started, today),
@@ -1007,7 +1030,6 @@ class RegisterStats:
     without the population it was measured over.
     """
 
-    lines_beyond_lead_time: int = 0
     lines_on_eighty_series: int = 0
     lines_with_po_header: int = 0
     lines_corroborated_by_doc_type: int = 0
@@ -1097,7 +1119,6 @@ def combine_register_stats(
         overdue_lines=repair.overdue_lines + purchase.overdue_lines,
         no_due_date_lines=repair.no_due_date_lines + purchase.no_due_date_lines,
         lines_with_lead_time=repair.lines_with_lead_time + purchase.lines_with_lead_time,
-        lines_beyond_lead_time=repair.lines_beyond_lead_time + purchase.lines_beyond_lead_time,
         lines_on_eighty_series=repair.lines_on_eighty_series + purchase.lines_on_eighty_series,
         lines_with_po_header=repair.lines_with_po_header + purchase.lines_with_po_header,
         lines_corroborated_by_doc_type=(
@@ -1260,7 +1281,6 @@ def load_repair_lines(
             1 for line in open_rows if line.overdue_status == "NO_DUE_DATE"
         ),
         lines_with_lead_time=sum(1 for line in lines if line.lead_time_days),
-        lines_beyond_lead_time=sum(1 for line in open_rows if line.is_beyond_lead_time),
         # Measured, not assumed: this is how the register proves the two
         # signals agree rather than taking it on trust.
         lines_on_eighty_series=sum(
@@ -1359,6 +1379,65 @@ def with_requisition_details(
                 reservation_created_on=reservation.created_on if reservation else None,
                 reservation_created_by=reservation.created_by if reservation else None,
                 reservation_goods_recipient=reservation.goods_recipient if reservation else None,
+            )
+        )
+    return out
+
+
+def with_raised_dates(
+    lines: Iterable[RepairLine], cfg: I8Settings, *, today: date
+) -> list[RepairLine]:
+    """Date every line by its requisition, and un-date the ones with none.
+
+    **Why this exists.** A PO line used to be dated ``row["erdat"] or po_date``.
+    SAP does not send EKPO.ERDAT -- it is not among raw_ekpo's 20 columns, so
+    the view serves it null on all 543,308 rows -- which made the fallback the
+    rule: every PO line was dated by its PO HEADER (EKKO.AEDAT). On a framework
+    order that header is the contract, not the order. PO 4600001566 carries
+    4,348 lines under a 2022-10-31 header and PO 4600000235's are all dated
+    2016-07-09, so lines were being aged from the day somebody set up a
+    contract (measured 11-Dec-2026).
+
+    **The rule, ruled by the user 11-Dec-2026:** a line is dated by the
+    requisition it was raised from (EBAN.BADAT), and a line with no requisition
+    is not dated at all. Not dated means no raised date, no days open, no aging
+    band and no lead-time verdict -- rather than a number computed off the
+    wrong event. ``_raised_in`` already drops an undated row from a date
+    window, so the register's date filter follows without changing.
+
+    That is not the loss it sounds like. Of the 2,787 rows on the 2-Dec-2026
+    copy, the 988 with a requisition are the ones with anything on order --
+    982 of them carry an outstanding quantity. The 1,799 without one carry
+    ZERO outstanding on 1,798, no promised date on 1,798, and were supplying
+    1,718 of the register's 1,858 "beyond lead time" verdicts purely because a
+    2016 contract header made them look ten years old.
+
+    Runs after :func:`with_requisition_details`, which is what puts
+    ``pr_requested_on`` on the line; before it every line still carries the
+    header date and this would un-date all of them.
+    """
+    out: list[RepairLine] = []
+    for line in lines:
+        raised_at = line.pr_requested_on
+        if raised_at == line.raised_at:
+            out.append(line)
+            continue
+
+        # Every figure below is derived from the raised date, so they move
+        # together or they disagree -- which is the bug this fixes.
+        elapsed = elapsed_days(raised_at=raised_at, today=today)
+        stage_started = max(
+            (d for d in (raised_at, line.dispatched_at) if d is not None),
+            default=None,
+        )
+        out.append(
+            replace(
+                line,
+                raised_at=raised_at,
+                days_open=elapsed,
+                days_elapsed=elapsed,
+                days_in_current_stage=days_between(stage_started, today),
+                aging_bucket=aging_bucket(elapsed, cfg.aging_band_boundaries_list),
             )
         )
     return out

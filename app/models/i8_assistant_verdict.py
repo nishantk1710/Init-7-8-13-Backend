@@ -57,12 +57,19 @@ from app.models.base import Base
 
 #: How the day's figures were found.
 CAPTURE_CAPTURED = "Captured"
-"""Read from the live tables within the hour of the line appearing. The only
-kind written going forward."""
+"""Nothing has moved since the line's day, so today's balance IS that day's
+and nothing had to be undone.
+
+NOT "read within the hour", which is what this said until 9-Dec-2026 and was
+never what the code did. It is decided by whether any movement was posted on
+or after the line's day, so a month-old line on a dormant part reads
+``Captured`` and a repair captured the same hour can read ``Rebuilt``."""
 CAPTURE_REBUILT = "Rebuilt"
-"""Today's figures less the movements since, for lines raised between the
-cutover and the day capture went live -- a window of days, where the rewind is
-all but exact. Marked so it is never mistaken for a record."""
+"""Today's figures less the movements posted on or after the line's day.
+
+Common on repairs: the 541 posts the same day on 2,701 of 2,985 lines, so
+there is almost always something to undo. Marked so a calculation is never
+mistaken for a reading."""
 
 #: Which date put the line on its day.
 BASIS_CRDAT = "RESB_CRDAT"

@@ -515,28 +515,36 @@ def test_the_staged_universe_query_returns_what_the_direct_one_does() -> None:
 
 _MSEG_COLUMNS = (
     "ebeln nvarchar(40), ebelp nvarchar(10), budat date, menge decimal(18, 3),"
-    " bwart nvarchar(4), sobkz nvarchar(2)"
+    " bwart nvarchar(4), sobkz nvarchar(2), lifnr nvarchar(20)"
 )
+# Receipts carry LIFNR since 11-Dec-2026: only a 101/102 that names a vendor
+# counts. A closed repair line in production carries TWO 101 documents, one
+# naming the vendor and one naming nobody, and counting both doubled every
+# completed repair (3,076 lines read exactly 2x ordered). The vendor-less twin
+# is in these rows so the query is held to ignoring it.
 _MSEG_ROWS = (
     # Two dispatches on one line, and the plant-side twin each 541 posts.
     "insert into i8t_mseg values"
-    " ('4100000372', '10', '2026-07-01', 1, '541', 'O'),"
-    " ('4100000372', '10', '2026-07-09', 2, '541', 'O'),"
-    " ('4100000372', '10', '2026-07-01', 1, '541', null),"
+    " ('4100000372', '10', '2026-07-01', 1, '541', 'O', '400093'),"
+    " ('4100000372', '10', '2026-07-09', 2, '541', 'O', '400093'),"
+    " ('4100000372', '10', '2026-07-01', 1, '541', null, '400093'),"
     # A second line on the same PO, a receipt, a dispatch with no PO item,
     # and a dispatch on a PO the register did not ask for.
-    " ('4100000372', '20', '2026-07-03', 4, '541', 'O'),"
-    " ('4100000372', '10', '2026-07-20', 3, '101', null),"
-    " ('4100000410', null, '2026-07-05', 5, '541', 'O'),"
-    " ('4100009999', '10', '2026-07-06', 6, '541', 'O'),"
+    " ('4100000372', '20', '2026-07-03', 4, '541', 'O', '400093'),"
+    " ('4100000372', '10', '2026-07-20', 3, '101', null, '400093'),"
+    " ('4100000410', null, '2026-07-05', 5, '541', 'O', '400093'),"
+    " ('4100009999', '10', '2026-07-06', 6, '541', 'O', '400093'),"
     # Since 4-Nov-2026: a 542 reversing one unit of line 10's dispatches (with
     # its plant-side twin, which must not count), a receipt reversed by a 102,
     # and a return to the vendor on line 20.
-    " ('4100000372', '10', '2026-07-10', 1, '542', 'O'),"
-    " ('4100000372', '10', '2026-07-10', 1, '542', null),"
-    " ('4100000372', '10', '2026-07-21', 1, '102', null),"
-    " ('4100000372', '20', '2026-07-22', 2, '101', null),"
-    " ('4100000372', '20', '2026-07-23', 1, '122', null)"
+    " ('4100000372', '10', '2026-07-10', 1, '542', 'O', '400093'),"
+    " ('4100000372', '10', '2026-07-10', 1, '542', null, '400093'),"
+    " ('4100000372', '10', '2026-07-21', 1, '102', null, '400093'),"
+    " ('4100000372', '20', '2026-07-22', 2, '101', null, '400093'),"
+    " ('4100000372', '20', '2026-07-23', 1, '122', null, '400093'),"
+    # The vendor-less 101 twin SAP posts beside the real one. Same line, same
+    # day, no LIFNR: it must NOT be added to line 10's receipts.
+    " ('4100000372', '10', '2026-07-20', 3, '101', null, null)"
 )
 
 
@@ -582,7 +590,9 @@ def test_the_staged_dispatch_query_returns_what_the_direct_one_does() -> None:
         assert line["postings"] == 2
         assert str(line["first_dispatch"]) == "2026-07-01"
         assert str(line["last_dispatch"]) == "2026-07-09"
-        assert line["received"] == 2  # 3 received, 1 reversed by the 102
+        # 3 received, 1 reversed by the 102. The vendor-less 101 twin posted
+        # the same day for the same 3 units is ignored, or this would read 5.
+        assert line["received"] == 2
         assert other["qty"] == 4
         assert other["received"] == 1  # 2 received, 1 returned to the vendor
     finally:

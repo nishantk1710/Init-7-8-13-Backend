@@ -202,17 +202,29 @@ class TestResponseShapeMatchesTheFrontend:
         # its exceptions or its justification (the Justifications page does).
         assert not wire & {"exceptions", "justification"}
 
-    def test_a_row_carries_nothing_about_receipts_or_closure(self) -> None:
-        """Since 19-Oct-2026 every row is open in SAP and goods receipts are not
-        read, so the fields that described a receipt or a closed line are gone
-        rather than served empty."""
+    def test_a_row_carries_no_receipt_narrative(self) -> None:
+        """Written on 19-Oct-2026, when no row was closed and no receipt was
+        read. Both halves of that have since changed and the test says only
+        what is still true.
+
+        Receipts ARE read (4-Nov-2026): 101 less 102, less 122 plus 123 is what
+        ``qtyUnderRepair`` is netted against, and ``receivedQty`` joined the
+        wire on 11-Dec-2026 because outstanding is forced to zero on a closed
+        line -- without it, a line that came back and a line SAP shut with
+        nothing received both read 0 and nothing on the row tells them apart.
+
+        What stays off the wire is the receipt NARRATIVE: when it arrived, what
+        status it was given, how many reversals there were. None of that is
+        extracted, and serving an empty field would read as "none" rather than
+        "never asked for".
+        """
         from app.api.i8.schemas import RepairChain
 
         wire = {field.alias or name for name, field in RepairChain.model_fields.items()}
+        assert "receivedQty" in wire
         assert not wire & {
             "receiptStatus",
             "receivedAt",
-            "receivedQty",
             "reversals",
             "deliveryCompleted",
             "poBlocked",

@@ -85,11 +85,9 @@ def repair_line(n: int, **overrides) -> RepairLine:
         lead_time_days=None,
         repair_status="At Vendor",
         overdue_status="ON_TIME",
-        lead_time_status="NO_LEAD_TIME",
         qty_under_repair=Decimal(1),
         days_open=47,
         days_elapsed=47,
-        days_over_lead_time=None,
         days_at_vendor=None,
         days_in_current_stage=47,
         days_remaining=14,
@@ -152,13 +150,17 @@ def factory():
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
-    # Only the sessions table, which the register reads to quote a
-    # declaration's session as ``R.../n`` (4-Nov-2026). Everything else these
-    # routes read comes from the view and the snapshot, which are replaced below.
+    # The sessions table, which the register reads to quote a declaration's
+    # session as ``R.../n`` (4-Nov-2026), and the verdict table, which the
+    # Verdict filter reads whole (9-Dec-2026). Everything else these routes
+    # read comes from the view and the snapshot, which are replaced below.
     from app.assistant.models import AssistantSession
     from app.models.base import Base
+    from app.models.i8_assistant_verdict import AssistantVerdictRecord
 
-    Base.metadata.create_all(engine, tables=[AssistantSession.__table__])
+    Base.metadata.create_all(
+        engine, tables=[AssistantSession.__table__, AssistantVerdictRecord.__table__]
+    )
     return sessionmaker(bind=engine)
 
 
@@ -215,7 +217,6 @@ def queues(factory):
             purchase_lines=(),
             acquisitions=(),
             history_for_material=lambda material_id, plant=None: (),
-            signals_for_material=lambda material_id, plant=None: (),
         )
 
     app.dependency_overrides[get_db] = _db
@@ -637,7 +638,6 @@ class TestQuickViews:
             "atVendor": 1,
             # Repair PRs with no PO yet: none served while the switch is off.
             "notOrdered": 0,
-            "needsLook": 0,
         }
 
     def test_a_view_narrows_the_list_but_not_the_counts(self, queues) -> None:
@@ -1027,7 +1027,6 @@ class TestNotOrderedView:
             "undeclared": 4,
             "atVendor": 2,
             "notOrdered": 2,
-            "needsLook": 0,
         }
 
     def test_lists_the_prs_and_the_other_views_leave_them_out(self, queues) -> None:
@@ -1375,6 +1374,268 @@ class TestTheUnifiedRegisterListing:
     def test_an_unknown_line_type_is_refused_not_crashed(self, queues) -> None:
         queues.lines = (repair_line(1),)
         assert queues.client.get(REGISTER, params={"lineType": "SPARES"}).status_code == 422
+
+
+def _stored_verdict(requisition: str, item: str = "10", **overrides):
+    """One row of ``i8_assistant_verdict``, judged and clear unless a test
+    says otherwise."""
+    from app.models.i8_assistant_verdict import AssistantVerdictRecord
+
+    fields = dict(
+        requisition=requisition,
+        requisition_item=item,
+        material="8000000001",
+        plant="1300",
+        line_type="REPAIR",
+        raised_on=date(2026, 12, 12),  # on or after the default cutover
+        raised_on_basis="EBAN_BADAT",
+        capture_kind="CAPTURED",
+        status="JUDGED",
+        outcome="NO_CONCERN",
+        price_checked=True,
+        stock_on_day=Decimal(4),
+        reorder_point=Decimal(2),
+        open_po_on_day=Decimal(14),
+        open_po_lines=2,
+        quantity=Decimal(1),
+    )
+    fields.update(overrides)
+    return AssistantVerdictRecord(**fields)
+
+
+class TestFilteringTheRegisterByVerdict:
+    """``?verdict=`` narrows on the word the Session / Verdict column prints.
+
+    The column arrived on 8-Dec-2026 with no filter, so the only way to reach
+    the questioned lines was to page through the whole register looking for a
+    red chip. Asked for on 9-Dec-2026.
+
+    The filter runs over every matching row and BEFORE the page is cut -- the
+    verdicts the response carries are read for the page alone, and filtering
+    on those would have narrowed 25 rows and called the rest excluded.
+    """
+
+    @pytest.fixture
+    def judging(self, queues, factory):
+        """The register with the verdict switch on and a judged line in the
+        table, so the filter has something to agree or disagree with."""
+        queues.cfg = queues.cfg.model_copy(update={"assistant_verdict_enabled": True})
+        queues.lines = (repair_line(1), repair_line(2))
+        with factory() as session:
+            # repair_line(1) is questioned, repair_line(2) is left unjudged:
+            # its PR has no row at all, which is the register's commonest
+            # case and must read NA rather than matching the filter above it.
+            session.add(
+                _stored_verdict(
+                    "10000001",
+                    outcome="QUESTIONED",
+                    reason="Enough was already on order that day",
+                    rule_codes="OPEN_PO_COVERS",
+                )
+            )
+            session.commit()
+        return queues
+
+    def test_only_the_questioned_line_comes_back(self, judging) -> None:
+        body = judging.client.get(REGISTER, params={"verdict": "We disagree"}).json()
+
+        assert [item["repairPr"]["documentNumber"] for item in body["items"]] == ["10000001"]
+        assert body["total"] == 1
+
+    def test_the_word_matches_whatever_case_it_is_typed_in(self, judging) -> None:
+        """A hand-typed URL works like the chip, as ``assistantUse`` does."""
+        body = judging.client.get(REGISTER, params={"verdict": "we disagree"}).json()
+        assert body["total"] == 1
+
+    def test_a_line_with_no_verdict_row_reads_na(self, judging) -> None:
+        body = judging.client.get(REGISTER, params={"verdict": "NA"}).json()
+
+        assert [item["repairPr"]["documentNumber"] for item in body["items"]] == ["10000002"]
+
+    def test_a_captured_line_still_waiting_for_its_price(self, queues, factory) -> None:
+        queues.cfg = queues.cfg.model_copy(update={"assistant_verdict_enabled": True})
+        queues.lines = (repair_line(1),)
+        with factory() as session:
+            session.add(
+                _stored_verdict("10000001", status="AWAITING_PRICE", outcome=None, price_checked=False)
+            )
+            session.commit()
+
+        body = queues.client.get(REGISTER, params={"verdict": "Awaiting price"}).json()
+
+        assert body["total"] == 1
+        assert body["items"][0]["verdict"] == "Awaiting price"
+
+    def test_the_filter_agrees_with_the_column_it_filters(self, judging) -> None:
+        """Every row the filter returns prints the word that was asked for.
+
+        The point of deciding the word in one place: the filter reads the
+        verdict table itself, and the column is hung on the chain afterwards,
+        so nothing but a shared helper keeps the two saying the same thing.
+        """
+        for word in ("We disagree", "NA"):
+            body = judging.client.get(REGISTER, params={"verdict": word}).json()
+            assert [item["verdict"] for item in body["items"]] == [word] * len(body["items"])
+            assert body["items"], f"{word} matched nothing, so this proves nothing"
+
+    def test_sorting_on_what_was_avoided_orders_every_row_not_the_page(
+        self, queues, factory
+    ) -> None:
+        """The same rule the days-open sort follows. A row with no verdict --
+        most of them -- has no value and sorts last whichever way it points."""
+        queues.cfg = queues.cfg.model_copy(update={"assistant_verdict_enabled": True})
+        queues.lines = (repair_line(1), repair_line(2), repair_line(3))
+        with factory() as session:
+            session.add(_stored_verdict(
+                "10000001", outcome="QUESTIONED", rule_codes="DEARER_THAN_NEW",
+                quantity=Decimal(1), line_value=Decimal(500), new_price=Decimal(100)))
+            session.add(_stored_verdict(
+                "10000002", outcome="QUESTIONED", rule_codes="DEARER_THAN_NEW",
+                quantity=Decimal(1), line_value=Decimal(900), new_price=Decimal(100)))
+            session.commit()
+
+        def order(sort: str) -> list[str]:
+            body = queues.client.get(REGISTER, params={"sort": sort}).json()
+            return [i["repairPr"]["documentNumber"] for i in body["items"]]
+
+        assert order("avoidedValue") == ["10000001", "10000002", "10000003"]
+        assert order("-avoidedValue") == ["10000002", "10000001", "10000003"]
+
+    def test_an_unknown_sort_is_refused(self, queues) -> None:
+        queues.lines = (repair_line(1),)
+        assert queues.client.get(REGISTER, params={"sort": "money"}).status_code == 422
+
+    def test_an_unknown_verdict_is_refused_not_crashed(self, queues) -> None:
+        queues.lines = (repair_line(1),)
+        response = queues.client.get(REGISTER, params={"verdict": "Looks fine"})
+
+        assert response.status_code == 422
+        assert "We disagree" in response.text
+
+    def test_the_day_figures_reach_the_screen(self, judging) -> None:
+        """Stored since 8-Dec-2026, served since 9-Dec. The card said "we
+        disagree" and never said what it had looked at."""
+        body = judging.client.get(REGISTER, params={"verdict": "We disagree"}).json()
+        figures = body["items"][0]["verdictFigures"]
+
+        # Served as SAP stores them, to three places: the screen formats.
+        assert figures["stockOnDay"] == "4.000"
+        assert figures["reorderPoint"] == "2.000"
+        assert figures["openPoOnDay"] == "14.000"
+        assert figures["openPoLines"] == 2
+        assert figures["day"] == "2026-12-12"
+        assert figures["dayBasis"] == "EBAN_BADAT"
+
+    def test_a_line_still_waiting_for_its_price_still_shows_its_figures(
+        self, queues, factory
+    ) -> None:
+        """The shelf behind it is a record whether or not a verdict has been
+        reached over it yet."""
+        queues.cfg = queues.cfg.model_copy(update={"assistant_verdict_enabled": True})
+        queues.lines = (repair_line(1),)
+        with factory() as session:
+            session.add(
+                _stored_verdict(
+                    "10000001", status="AWAITING_PRICE", outcome=None,
+                    price_checked=False, stock_on_day=Decimal(7),
+                )
+            )
+            session.commit()
+
+        [item] = queues.client.get(REGISTER, params={"verdict": "Awaiting price"}).json()["items"]
+
+        assert item["verdict"] == "Awaiting price"
+        assert item["verdictFigures"]["stockOnDay"] == "7.000"
+
+    def test_the_shelf_rule_values_the_whole_purchase(self, queues, factory) -> None:
+        """It need not have been raised at all, so the whole line was
+        avoidable: quantity x unit price."""
+        queues.cfg = queues.cfg.model_copy(update={"assistant_verdict_enabled": True})
+        queues.lines = (repair_line(1),)
+        with factory() as session:
+            session.add(
+                _stored_verdict(
+                    "10000001", outcome="QUESTIONED", rule_codes="STOCK_COVERED",
+                    quantity=Decimal(3), line_value=Decimal(250), new_price=Decimal(900),
+                )
+            )
+            session.commit()
+
+        [item] = queues.client.get(REGISTER, params={"verdict": "We disagree"}).json()["items"]
+        assert Decimal(item["verdictAvoidedValue"]) == Decimal(750)
+
+    def test_the_price_rule_values_only_the_excess(self, queues, factory) -> None:
+        """Repairing was not itself avoidable; paying more than a replacement
+        was. 3 x (250 - 100)."""
+        queues.cfg = queues.cfg.model_copy(update={"assistant_verdict_enabled": True})
+        queues.lines = (repair_line(1),)
+        with factory() as session:
+            session.add(
+                _stored_verdict(
+                    "10000001", outcome="QUESTIONED", rule_codes="DEARER_THAN_NEW",
+                    quantity=Decimal(3), line_value=Decimal(250), new_price=Decimal(100),
+                )
+            )
+            session.commit()
+
+        [item] = queues.client.get(REGISTER, params={"verdict": "We disagree"}).json()["items"]
+        assert Decimal(item["verdictAvoidedValue"]) == Decimal(450)
+
+    def test_a_new_purchase_with_no_order_yet_falls_back_to_sap_price(
+        self, queues, factory
+    ) -> None:
+        """A new purchase is judged before its PO exists, so it often has no
+        price of its own. What SAP says one costs is the honest stand-in."""
+        queues.cfg = queues.cfg.model_copy(update={"assistant_verdict_enabled": True})
+        queues.lines = (repair_line(1),)
+        with factory() as session:
+            session.add(
+                _stored_verdict(
+                    "10000001", outcome="QUESTIONED", rule_codes="STOCK_COVERED",
+                    quantity=Decimal(2), line_value=None, new_price=Decimal(900),
+                )
+            )
+            session.commit()
+
+        [item] = queues.client.get(REGISTER, params={"verdict": "We disagree"}).json()["items"]
+        assert Decimal(item["verdictAvoidedValue"]) == Decimal(1800)
+
+    def test_a_line_we_do_not_disagree_with_carries_no_value(self, judging) -> None:
+        body = judging.client.get(REGISTER, params={"verdict": "NA"}).json()
+        assert body["items"][0]["verdictAvoidedValue"] is None
+
+    def test_a_row_raised_before_the_cutover_is_not_served(self, queues, factory) -> None:
+        """Its figures were rewound, not read, and the register must not show
+        a calculated figure as a reading (9-Dec-2026). The row keeps its
+        record and the line reads NA."""
+        queues.cfg = queues.cfg.model_copy(update={"assistant_verdict_enabled": True})
+        queues.lines = (repair_line(1),)
+        with factory() as session:
+            session.add(
+                _stored_verdict(
+                    "10000001", raised_on=date(2023, 6, 1), capture_kind="Rebuilt",
+                    outcome="QUESTIONED", rule_codes="STOCK_COVERED",
+                )
+            )
+            session.commit()
+
+        [item] = queues.client.get(REGISTER, params={"verdict": "NA"}).json()["items"]
+        assert item["verdict"] == "NA"
+        assert item["verdictFigures"] is None
+        assert item["verdictAvoidedValue"] is None
+
+    def test_a_line_with_no_stored_row_carries_no_figures(self, judging) -> None:
+        body = judging.client.get(REGISTER, params={"verdict": "NA"}).json()
+        assert body["items"][0]["verdictFigures"] is None
+
+    def test_with_the_switch_off_nothing_is_judged(self, queues) -> None:
+        """The verdict table is not read at all while the switch is off -- on a
+        deployment without the table that query would be an error, and every
+        line is honestly NA there anyway."""
+        queues.lines = (repair_line(1),)
+
+        assert queues.client.get(REGISTER, params={"verdict": "We disagree"}).json()["total"] == 0
+        assert queues.client.get(REGISTER, params={"verdict": "NA"}).json()["total"] == 1
 
 
 class TestSortingTheRegister:
