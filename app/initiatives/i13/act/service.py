@@ -109,7 +109,13 @@ from app.initiatives.i13.act.ports import (
     NotificationPort,
 )
 from app.initiatives.i13.act.state_machine import validate_transition
-from app.initiatives.i13.act_owner import OwnerSource, sap_creator, source_rank
+from app.initiatives.i13.act_owner import (
+    OwnerSource,
+    assistant_requester,
+    is_placeholder_requester,
+    sap_creator,
+    source_rank,
+)
 from app.integrations.notifications.templates import (
     EXCEPTION_ESCALATED,
     EXCEPTION_REMINDER,
@@ -553,6 +559,10 @@ def _apply_detection(
     routed = 0
     if not route:
         return (0, 1, 0, 0)
+    # An owner saved as the not-signed-in placeholder (before 11 Dec 2026) is
+    # nobody: a real owner takes over whatever their source, and with none the
+    # exception goes to the HOD rather than waiting out its deadline on nobody.
+    held_by_nobody = is_placeholder_requester(existing.owner_requester_id)
     if existing.status is ExceptionStatus.OPEN:
         if owner_requester_id and owner_requester_id != existing.owner_requester_id:
             with_owner = dataclasses.replace(existing, owner_requester_id=owner_requester_id)
@@ -563,15 +573,22 @@ def _apply_detection(
             routed = 1
         elif (
             not owner_requester_id
-            and not existing.owner_requester_id
+            and held_by_nobody
             and escalation_recipient_provider is not None
             and _escalate_ownerless(existing, escalation_recipient_provider, as_of_time, repository, notification_port)
         ):
             tally["to_hod"] = tally.get("to_hod", 0) + 1
-    elif existing.status is ExceptionStatus.AWAITING_REQUESTER and owner_requester_id:
+    elif existing.status is ExceptionStatus.AWAITING_REQUESTER and not owner_requester_id:
+        if (
+            held_by_nobody
+            and escalation_recipient_provider is not None
+            and _escalate_ownerless(existing, escalation_recipient_provider, as_of_time, repository, notification_port)
+        ):
+            tally["to_hod"] = tally.get("to_hod", 0) + 1
+    elif existing.status is ExceptionStatus.AWAITING_REQUESTER:
         held_source = existing.evidence.get("owner_source")
         if owner_requester_id != existing.owner_requester_id:
-            if source_rank(owner_source) >= source_rank(held_source):
+            if held_by_nobody or source_rank(owner_source) >= source_rank(held_source):
                 _reassign(
                     existing, owner_requester_id, owner_source, response_period, as_of_time, repository,
                     notification_port,
@@ -872,9 +889,11 @@ def detect_exceptions(
         if who:
             return who, OwnerSource.SAP_CREATOR.value
         if plan is not None:
+            # The not-signed-in placeholder is nobody: skipped, like a blank one.
             named = requester_by_session.get(plan.session_id) if plan.session_id else None
-            if named or plan.requester:
-                return named or plan.requester, OwnerSource.ASSISTANT.value
+            requester = assistant_requester(named, plan.requester)
+            if requester:
+                return requester, OwnerSource.ASSISTANT.value
         if reservation_number is None or reservation_item is None:
             return None, None
         recipient = requester_by_reservation.get((reservation_number, reservation_item))
@@ -1041,12 +1060,12 @@ def detect_exceptions(
             # person who chose the quantity. Falls back to W6.4 only where the
             # suggestion was recorded without one.
             owner_requester_id=(
-                record.requester_id
+                assistant_requester(record.requester_id)
                 or owner_for(None, record.reservation_number, record.reservation_item)[0]
             ),
             owner_source=(
                 OwnerSource.ASSISTANT.value
-                if record.requester_id
+                if assistant_requester(record.requester_id)
                 else owner_for(None, record.reservation_number, record.reservation_item)[1]
             ),
             reason="Requester-confirmed quantity differs from the system suggestion",
