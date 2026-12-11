@@ -37,7 +37,7 @@ from app.api.i8.schemas import (
     VendorOption,
 )
 from app.assistant import departments
-from app.initiatives.i8.aging import NO_LEAD_TIME, days_between
+from app.initiatives.i8.aging import days_between
 from app.initiatives.i8.attestation import (
     CONDITION_LABELS,
     LINK_BOUND,
@@ -192,12 +192,10 @@ def repair_chain(
         if declaration is not None and declaration.declaration_session_id
         else ASSISTANT_NON_AI,
         overdue_status=line.overdue_status,
-        lead_time_status=line.lead_time_status,
         days_open=line.days_open,
         aging_bucket=line.aging_bucket,
         lead_time_days=line.lead_time_days,
         days_elapsed=line.days_elapsed,
-        days_over_lead_time=line.days_over_lead_time,
         days_in_current_stage=line.days_in_current_stage,
         days_remaining_in_repair=line.days_remaining,
         raised_at=line.raised_at,
@@ -313,7 +311,6 @@ def request_chain(
         declaration_link=declaration.declaration_link if declaration else None,
         declaration_session_id=declaration.declaration_session_id if declaration else None,
         overdue_status=NOT_ORDERED,
-        lead_time_status=NO_LEAD_TIME,
         days_open=request.days_open,
         aging_bucket=request.aging_bucket,
         # Nothing has moved since the PR was raised, so the current stage is

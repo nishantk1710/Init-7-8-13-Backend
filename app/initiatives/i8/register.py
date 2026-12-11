@@ -89,14 +89,11 @@ from sqlalchemy.orm import Session
 from app.core.db import MSSQL
 from app.core.logging import get_logger
 from app.initiatives.i8.aging import (
-    BEYOND_LEAD_TIME,
     OVERDUE,
     aging_bucket,
     days_between,
-    days_over_lead_time,
     days_remaining,
     elapsed_days,
-    lead_time_state,
     overdue_state,
 )
 from app.initiatives.i8.config import I8Settings, get_i8_settings
@@ -201,8 +198,7 @@ class RepairLine:
     requisition -- a framework-order release, which is dateless rather than old.
 
     Everything time-shaped on the line is measured from it: ``days_open``,
-    ``days_elapsed``, ``aging_bucket``, ``lead_time_status`` and the register's
-    raised-date filter. They are recomputed together, so none of them can drift
+    ``days_elapsed``, ``aging_bucket`` and the register's raised-date filter. They are recomputed together, so none of them can drift
     onto a different clock.
 
     NOT the PO's date -- that is ``po_date``, which the lifecycle timeline
@@ -226,11 +222,13 @@ class RepairLine:
     # --- derived --------------------------------------------------------
     repair_status: str
     overdue_status: str
-    lead_time_status: str
-    """WITHIN_LEAD_TIME, BEYOND_LEAD_TIME or NO_LEAD_TIME. Independent of
-    ``overdue_status``: one measures the date somebody promised, the other the
-    time this material normally takes. A line can be ON_TIME and already
-    BEYOND_LEAD_TIME, and that disagreement is a finding, not an error."""
+    # No lead-time verdict (removed 11-Dec-2026, user). "Beyond lead time" was
+    # a second, softer kind of late sitting beside the real one, and the FRS
+    # never asked for it -- the FRS audit lists it under "added beyond the
+    # FRS". It was also the noisier of the two by a distance: 1,718 of the
+    # 1,858 lines it flagged were contract releases with nothing on order.
+    # ``lead_time_days`` stays: how long a part normally takes is a neutral
+    # fact, and FR-9/FR-10's turnaround analytics will want it.
 
     qty_under_repair: Decimal
     """The units still out: EKPO.MENGE less what has been received against the
@@ -240,11 +238,7 @@ class RepairLine:
     """The same clock as ``days_elapsed``: raised to today. The line is open in
     SAP, so it keeps ageing until SAP closes it and it leaves the register."""
     days_elapsed: int | None
-    """Raised to today. What the lead-time check measures."""
-
-    days_over_lead_time: int | None
-    """Positive once past the planned time, negative while inside it, None when
-    there is no lead time to measure against."""
+    """Raised to today."""
 
     days_at_vendor: int | None
     """Dispatch (the 541) to today. None when no dispatch is attributable."""
@@ -344,10 +338,6 @@ class RepairLine:
     @property
     def is_overdue(self) -> bool:
         return self.overdue_status == OVERDUE
-
-    @property
-    def is_beyond_lead_time(self) -> bool:
-        return self.lead_time_status == BEYOND_LEAD_TIME
 
     @property
     def key(self) -> tuple[str, str]:
@@ -966,13 +956,7 @@ def _build_line(
             grace_days=cfg.overdue_grace_days,
         ),
         lead_time_days=lead_time,
-        # No grace_days argument, and that is the ruling rather than an
-        # oversight -- see the note in aging.py.
-        lead_time_status=lead_time_state(elapsed=elapsed, lead_time_days=lead_time),
         days_elapsed=elapsed,
-        days_over_lead_time=days_over_lead_time(
-            elapsed=elapsed, lead_time_days=lead_time
-        ),
         # What is still out: a line received in full is never built.
         qty_under_repair=max(ordered_qty - received_qty, ZERO),
         days_open=elapsed,
@@ -1025,7 +1009,6 @@ class RegisterStats:
     without the population it was measured over.
     """
 
-    lines_beyond_lead_time: int = 0
     lines_on_eighty_series: int = 0
     lines_with_po_header: int = 0
     lines_corroborated_by_doc_type: int = 0
@@ -1115,7 +1098,6 @@ def combine_register_stats(
         overdue_lines=repair.overdue_lines + purchase.overdue_lines,
         no_due_date_lines=repair.no_due_date_lines + purchase.no_due_date_lines,
         lines_with_lead_time=repair.lines_with_lead_time + purchase.lines_with_lead_time,
-        lines_beyond_lead_time=repair.lines_beyond_lead_time + purchase.lines_beyond_lead_time,
         lines_on_eighty_series=repair.lines_on_eighty_series + purchase.lines_on_eighty_series,
         lines_with_po_header=repair.lines_with_po_header + purchase.lines_with_po_header,
         lines_corroborated_by_doc_type=(
@@ -1278,7 +1260,6 @@ def load_repair_lines(
             1 for line in open_rows if line.overdue_status == "NO_DUE_DATE"
         ),
         lines_with_lead_time=sum(1 for line in lines if line.lead_time_days),
-        lines_beyond_lead_time=sum(1 for line in open_rows if line.is_beyond_lead_time),
         # Measured, not assumed: this is how the register proves the two
         # signals agree rather than taking it on trust.
         lines_on_eighty_series=sum(
@@ -1434,12 +1415,6 @@ def with_raised_dates(
                 raised_at=raised_at,
                 days_open=elapsed,
                 days_elapsed=elapsed,
-                lead_time_status=lead_time_state(
-                    elapsed=elapsed, lead_time_days=line.lead_time_days
-                ),
-                days_over_lead_time=days_over_lead_time(
-                    elapsed=elapsed, lead_time_days=line.lead_time_days
-                ),
                 days_in_current_stage=days_between(stage_started, today),
                 aging_bucket=aging_bucket(elapsed, cfg.aging_band_boundaries_list),
             )

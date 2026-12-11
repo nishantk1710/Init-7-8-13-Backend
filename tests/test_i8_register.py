@@ -337,12 +337,12 @@ class TestLifecycleAndAging:
 
 
 class TestLeadTimeAgainstTheExtract:
-    """MARC.PLIFZ over the real open repair lines.
+    """MARC.PLIFZ coverage over the real open repair lines.
 
-    Every assertion here is about COVERAGE rather than about a particular
-    breach count, because the breach count is only meaningful next to the
-    population it was measured over -- and that population has a known hole in
-    it (see the first test).
+    COVERAGE only. The verdict these used to guard -- "beyond lead time" --
+    was removed on 11-Dec-2026 (see the note atop aging.py), and the tests
+    that asserted it went with it. PLIFZ itself is still read and still has a
+    known hole in it, which is what is left to pin.
     """
 
     def test_gamsberg_has_no_lead_time_at_all(self, register) -> None:
@@ -357,7 +357,6 @@ class TestLeadTimeAgainstTheExtract:
         lines, _stats = register
         gamsberg = [line for line in lines if line.plant == "1500"]
         assert all(line.lead_time_days is None for line in gamsberg)
-        assert all(line.lead_time_status == "NO_LEAD_TIME" for line in gamsberg)
 
     def test_coverage_is_reported_not_absorbed(self, register) -> None:
         """A breach count without its population is not a number anyone can use."""
@@ -371,26 +370,14 @@ class TestLeadTimeAgainstTheExtract:
                 "Gamsberg caveat in the UAT pack is out of date"
             )
 
-    def test_a_breach_never_comes_from_an_unmaintained_plifz(self, register) -> None:
-        """PLIFZ is 0 or blank on most non-stock materials. Reading it literally
-        would put every such line into breach on the day its PO was raised."""
+    def test_an_unmaintained_plifz_is_never_served_as_a_number(self, register) -> None:
+        """PLIFZ is 0 or blank on most non-stock materials, and 0 must reach
+        the line as None. It used to put such a line into breach on the day its
+        PO was raised; nothing judges it now, but 0 days is still not a planned
+        delivery time anybody set."""
         lines, _stats = register
         for line in lines:
-            if line.lead_time_status != "NO_LEAD_TIME":
-                assert line.lead_time_days and line.lead_time_days > 0
-
-    def test_it_reaches_lines_that_were_never_dispatched(self, register) -> None:
-        """Anchored on the PO date, not the dispatch.
-
-        Most open lines have no dispatch movement at all. Anchoring the
-        lead-time clock on the 541 would have left every one of them
-        unmeasurable -- the same blind spot the check was asked for to close.
-        (That the two signals are independent is pinned in test_i8_rules.py.)
-        """
-        lines, _stats = register
-        for line in lines:
-            if line.dispatched_at is None and line.lead_time_days:
-                assert line.lead_time_status != "NO_LEAD_TIME"
+            assert line.lead_time_days is None or line.lead_time_days > 0
 
     def test_the_clock_runs_to_the_reference_date(self, register) -> None:
         """Every line is open in SAP, so nothing stops its clock early."""

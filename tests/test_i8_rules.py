@@ -16,18 +16,13 @@ import pytest
 from app.initiatives.i8 import register
 from app.initiatives.i8.aging import (
     AGING_BUCKETS,
-    BEYOND_LEAD_TIME,
     NO_DUE_DATE,
-    NO_LEAD_TIME,
     ON_TIME,
     OVERDUE,
-    WITHIN_LEAD_TIME,
     aging_bucket,
     days_between,
-    days_over_lead_time,
     days_remaining,
     elapsed_days,
-    lead_time_state,
     overdue_state,
 )
 from app.initiatives.i8.config import I8Settings
@@ -385,86 +380,6 @@ class TestAnRfqIsNotAnOrder:
 # --- configuration discipline --------------------------------------------
 
 
-class TestLeadTime:
-    """The 21-Sep ruling: aging beyond MARC.PLIFZ is highlighted on every line.
-
-    Lead time is planned delivery time in calendar days, measured PO to
-    received -- the same field and span Initiative 07 uses, confirmed with
-    Khushi. No grace period, confirmed with the team lead.
-    """
-
-    def test_beyond_the_planned_time(self) -> None:
-        assert lead_time_state(elapsed=22, lead_time_days=21) == BEYOND_LEAD_TIME
-
-    def test_exactly_on_the_planned_time_is_within_it(self) -> None:
-        """21 days against a 21-day lead time is met, not missed."""
-        assert lead_time_state(elapsed=21, lead_time_days=21) == WITHIN_LEAD_TIME
-
-    @pytest.mark.parametrize("plifz", [None, 0])
-    def test_unmaintained_plifz_never_breaches(self, plifz) -> None:
-        """PLIFZ is blank or zero on most non-stock materials.
-
-        Reading it literally puts every such line into breach on the day its PO
-        was raised. A register that is entirely red says nothing, so the safe
-        failure is not to flag.
-        """
-        assert lead_time_state(elapsed=9999, lead_time_days=plifz) == NO_LEAD_TIME
-        assert days_over_lead_time(elapsed=9999, lead_time_days=plifz) is None
-
-    def test_no_grace_period(self) -> None:
-        """One day over is over. Asked explicitly, answered "No not needed".
-
-        Grace exists because a promised date is a commitment somebody made. A
-        planned delivery time is already an average with slack in it, and
-        discounting it twice moves a threshold nobody agreed.
-        """
-        assert lead_time_state(elapsed=22, lead_time_days=21) == BEYOND_LEAD_TIME
-        assert days_over_lead_time(elapsed=22, lead_time_days=21) == 1
-
-    def test_an_open_line_keeps_ageing(self) -> None:
-        """Raised to today: every register line is open in SAP, and goods
-        receipts are not read, so nothing stops the clock but SAP closing the
-        line -- at which point it leaves the register."""
-        raised = date(2026, 1, 1)
-        elapsed = elapsed_days(raised_at=raised, today=TODAY)
-        assert elapsed == days_between(raised, TODAY)
-        assert lead_time_state(elapsed=elapsed, lead_time_days=21) == BEYOND_LEAD_TIME
-
-    def test_a_line_can_be_on_time_and_beyond_lead_time(self) -> None:
-        """The two signals are independent, and disagreement is a finding.
-
-        A buyer who wrote a generous delivery date onto the PO makes the line
-        ON_TIME while it has already taken longer than the material normally
-        takes. Neither answer overrides the other; that is the whole reason the
-        lead-time check applies to all lines rather than only the 63 with no
-        date at all.
-        """
-        state = overdue_state(due_date=date(2026, 12, 31), today=TODAY, grace_days=7)
-        assert state == ON_TIME
-        elapsed = elapsed_days(raised_at=date(2026, 1, 1), today=TODAY)
-        assert lead_time_state(elapsed=elapsed, lead_time_days=21) == BEYOND_LEAD_TIME
-
-    def test_it_covers_the_63_lines_with_no_due_date(self) -> None:
-        """The gap this was asked for: no EKET row, so no overdue verdict ever.
-
-        Anchored on the PO date rather than the dispatch, so it fires even on
-        the 788 lines that were never dispatched -- which is what makes it a
-        real answer rather than the same blind spot renamed.
-        """
-        assert overdue_state(due_date=None, today=TODAY, grace_days=7) == NO_DUE_DATE
-        elapsed = elapsed_days(raised_at=date(2026, 6, 1), today=TODAY)
-        assert lead_time_state(elapsed=elapsed, lead_time_days=21) == BEYOND_LEAD_TIME
-
-    def test_days_over_is_signed(self) -> None:
-        """Positive once past, negative while inside -- it counts up as things
-        get worse, the opposite sign convention from daysRemainingInRepair."""
-        assert days_over_lead_time(elapsed=30, lead_time_days=21) == 9
-        assert days_over_lead_time(elapsed=14, lead_time_days=21) == -7
-
-    def test_unknown_elapsed_is_not_a_breach(self) -> None:
-        assert lead_time_state(elapsed=None, lead_time_days=21) == NO_LEAD_TIME
-
-
 class TestTheLeadTimeReachesTheLine:
     """The wiring, without a database.
 
@@ -495,22 +410,16 @@ class TestTheLeadTimeReachesTheLine:
     def test_a_breach_reaches_the_line(self) -> None:
         line = self._line(lead_time=21)
         assert line.lead_time_days == 21
-        assert line.lead_time_status == "BEYOND_LEAD_TIME"
-        assert line.is_beyond_lead_time is True
-        assert line.days_over_lead_time == days_between(date(2026, 6, 1), TODAY) - 21
 
     def test_no_marc_row_is_not_a_breach(self) -> None:
         """Every Gamsberg repair line, today: the July MARC extract has no rows
         for plant 1500 at all."""
         line = self._line(lead_time=None, werks="1500")
         assert line.lead_time_days is None
-        assert line.lead_time_status == "NO_LEAD_TIME"
-        assert line.days_over_lead_time is None
 
     def test_a_recent_line_is_within_its_lead_time(self) -> None:
         line = self._line(lead_time=21, raised=date(2026, 9, 1))
         assert line.days_elapsed == 10
-        assert line.lead_time_status == "WITHIN_LEAD_TIME"
         assert line.aging_bucket == "0-15"
 
     def test_days_open_keeps_ageing_while_the_unit_is_out(self) -> None:

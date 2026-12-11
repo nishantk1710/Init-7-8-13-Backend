@@ -309,15 +309,6 @@ class RepairChain(I8Model):
     """NO_DUE_DATE, OVERDUE or ON_TIME. NO_DUE_DATE is the state the lines with
     no schedule line need to be visible at all."""
 
-    lead_time_status: str = "NO_LEAD_TIME"
-    """WITHIN_LEAD_TIME, BEYOND_LEAD_TIME or NO_LEAD_TIME.
-
-    A SECOND, INDEPENDENT signal, not a fallback for ``overdueStatus``. One says
-    whether the line passed the date somebody promised on the PO; this says
-    whether it has taken longer than the material's planned delivery time. They
-    can disagree on the same row and neither overrides the other.
-    """
-
     declaration_status: Literal["Required", "Completed", "Flagged", "Historical"] = (
         "Required"
     )
@@ -357,12 +348,7 @@ class RepairChain(I8Model):
     this is null on every Gamsberg line."""
 
     days_elapsed: int | None = None
-    """Raised to today. What ``leadTimeStatus`` is measured on."""
-
-    days_over_lead_time: int | None = None
-    """Positive once past the planned time, negative while inside it, null when
-    there is no lead time to measure against. Null rather than 0: "nobody told
-    us how long this takes" must not average in as "finished exactly on time"."""
+    """Raised to today."""
 
     days_in_current_stage: int | None = None
     days_remaining_in_repair: int | None = None
@@ -571,7 +557,6 @@ class RegisterMeta(I8Model):
     overdue_lines: int
     no_due_date_lines: int
     lines_with_lead_time: int
-    lines_beyond_lead_time: int
     lines_on_eighty_series: int
     lines_with_po_header: int
     lines_corroborated_by_doc_type: int
