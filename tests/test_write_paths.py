@@ -207,6 +207,12 @@ EXPECTED_WRITES: dict[tuple[str, str], str] = {
         "which I07, I08 and I13 read. Also copies the file to platform storage and "
         "writes an ingestion_run row. raw_zmm065_* is not touched."
     ),
+    # --- I07: approval chains ------------------------------------------------
+    ("/api/v1/i7/approval-chain/{kind}", "post"): (
+        "Admin saves a new version of the OAR or stock-item approval chain -> i7_approval_chain_step, "
+        "append-only: a save adds a version, earlier versions are kept, and the latest is in force. "
+        "Refused while requests on that chain are mid-approval. Writes nothing to SAP."
+    ),
     # --- Events ---------------------------------------------------------------
     ("/api/events/csv", "post"): (
         "CSV feed listener: SAP pushes extract chunks here. Reads whatever "

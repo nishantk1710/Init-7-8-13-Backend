@@ -1,7 +1,8 @@
 """Admin configuration of the I07 approval chains.
 
 Two chains: ``oar`` (Convert to OAR) and ``stock`` (ROP/Max stock items). GET returns the chain in force (the
-stored one, else the code default) and the roles that can be added; PUT replaces it and is an Admin action. The
+latest saved version, else the code default) and the roles that can be added; POST saves a new version of it
+(earlier ones are kept) and is an Admin action. The
 approval workflow reads the stored chain on every request, so a saved change applies to the next submission with
 no restart.
 """
@@ -56,16 +57,16 @@ def get_approval_chain(kind: str, session: Annotated[Session, Depends(get_sessio
     return _response(session, _kind(kind))
 
 
-@router.put(
+@router.post(
     "/approval-chain/{kind}",
     response_model=ApprovalChainResponse,
-    summary="Replace an approval chain (Admin; kind: oar or stock)",
-    description="Sets the approver roles and their order. 409 if requests on that chain are mid-approval, or the "
+    summary="Save a new version of an approval chain (Admin; kind: oar or stock)",
+    description="Appends a new version with the approver roles and their order; earlier versions are kept and the latest is in force. 409 if requests on that chain are mid-approval, or the "
     "chain is empty, has a duplicate, or names a role that is not available. Calls no SAP API.",
     dependencies=[Depends(require_roles(Roles.ADMIN))],
     responses={404: {"description": "Unknown chain"}, 409: {"description": "Invalid chain, or requests still in approval"}},
 )
-def put_approval_chain(
+def save_approval_chain(
     kind: str,
     body: ApprovalChainUpdate,
     session: Annotated[Session, Depends(get_session)],
