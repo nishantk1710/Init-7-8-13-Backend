@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from sqlalchemy import false, func, or_, select, true
+from sqlalchemy import func, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
@@ -135,43 +135,79 @@ def validate_roles(kind: str, roles: list[str]) -> tuple[ApprovalRole, ...]:
     return tuple(ApprovalRole(r) for r in roles)
 
 
-def _in_flight_count(session: Session, kind: str) -> int:
+def _in_flight_recommendations():
+    """The recommendations currently somewhere in an approval chain (any kind: the caller decides which routes
+    changed). Written the way the rest of I07 does: no ``IS 1`` (SQL Server rejects it)."""
     from app.models.i7_recommendation import Recommendation
+
+    return select(Recommendation).where(Recommendation.status.in_(_IN_FLIGHT))
+
+
+def _in_flight_requests():
     from app.models.i7_reverse import ReverseConversionRequest
 
-    if kind == OAR:
-        recs = select(func.count()).select_from(Recommendation).where(
-            Recommendation.is_oar == true(), Recommendation.status.in_(_IN_FLIGHT)
-        )
-        reqs = select(func.count()).select_from(ReverseConversionRequest).where(
-            ReverseConversionRequest.status.in_(_IN_FLIGHT)
-        )
-        return int(session.scalar(recs) or 0) + int(session.scalar(reqs) or 0)
-    # "Not OAR" as the rest of I07 writes it: SQL Server has no `IS 1` / `IS NOT 1`, so no is_(True)/is_not(True).
-    recs = select(func.count()).select_from(Recommendation).where(
-        or_(Recommendation.is_oar.is_(None), Recommendation.is_oar == false()),
-        Recommendation.status.in_(_IN_FLIGHT),
-    )
-    return int(session.scalar(recs) or 0)
+    return select(ReverseConversionRequest).where(ReverseConversionRequest.status.in_(_IN_FLIGHT))
+
+
+def remap_index(old_route: tuple[ApprovalRole, ...], new_route: tuple[ApprovalRole, ...], index: int) -> int:
+    """Where an item waiting at ``old_route[index]`` waits once the route is ``new_route``.
+
+    * the same role stays pending, at its new position;
+    * if that role was removed, the next role after it in the old order that is still in the chain takes over
+      (the steps between them are gone, so nothing else is owed);
+    * if nothing after it remains, the last role of the new chain does. An item never jumps straight to approved
+      just because the approvers it was waiting on were removed.
+    """
+    if not new_route:
+        return 0
+    if index >= len(old_route):
+        return min(index, len(new_route) - 1)
+    pending = old_route[index]
+    if pending in new_route:
+        return new_route.index(pending)
+    for later in old_route[index + 1 :]:
+        if later in new_route:
+            return new_route.index(later)
+    return len(new_route) - 1
+
+
+def _apply_to_in_flight(session: Session, before: Chains, after: Chains) -> int:
+    """Move every item already in approval onto its new route. Returns how many moved. Does not commit."""
+    from app.initiatives.i7.policy import PolicyDocument
+    from app.initiatives.i7.recommendations import routing
+
+    policy = PolicyDocument()
+    moved = 0
+    for rec in session.scalars(_in_flight_recommendations()):
+        old = routing.route_for(rec.is_oar, rec.criticality, policy, before)
+        new = routing.route_for(rec.is_oar, rec.criticality, policy, after)
+        if old == new:
+            continue
+        index = remap_index(old, new, rec.chain_index)
+        if index != rec.chain_index:
+            rec.chain_index = index
+        moved += 1
+    for request in session.scalars(_in_flight_requests()):
+        old, new = before.oar, after.oar
+        if old == new:
+            continue
+        index = remap_index(old, new, request.chain_index)
+        request.chain_index = index
+        request.pending_role = new[index].value  # the list reads this text, not the index
+        moved += 1
+    return moved
 
 
 def save_chain(session: Session, kind: str, roles: list[str], actor_id: str) -> tuple[ApprovalRole, ...]:
     """Save a new version of one chain; earlier versions are kept. Does not commit.
 
-    Refused while a request on that chain is mid-approval: each stores its position as an index into the chain, so
-    reordering under it would move it to a different approver.
+    The new chain applies at once, including to items already in approval: each keeps its pending approver where
+    that role is still in the chain, and otherwise moves to the next remaining one (see :func:`remap_index`).
     """
     chain = validate_roles(kind, roles)
-    if chain != _load(session, kind):
-        waiting = _in_flight_count(session, kind)
-        if waiting:
-            raise ChainConfigError(
-                "APPROVAL_CHAIN_IN_USE",
-                f"{waiting} request(s) are still in the approval chain. Finish or return them before "
-                "changing the approver chain.",
-            )
     if chain == _load(session, kind) and not is_default(session, kind):
         return chain  # nothing changed: do not add a version for it
+    before = load_chains(session)
     version = (_latest_version(session, kind) or 0) + 1
     for position, role in enumerate(chain):
         session.add(
@@ -179,5 +215,7 @@ def save_chain(session: Session, kind: str, roles: list[str], actor_id: str) -> 
                 chain_key=kind, version=version, position=position, role=role.value, updated_by=actor_id[:64]
             )
         )
+    session.flush()
+    _apply_to_in_flight(session, before, load_chains(session))
     session.flush()
     return chain
