@@ -206,6 +206,7 @@ def repair_chain(
         sent_to_vendor_at=line.dispatched_at,
         expected_return=line.due_date,
         ordered_qty=line.ordered_qty,
+        received_qty=line.received_qty,
         unit=line.unit,
         repair_cost=repair_cost(line.net_price, cfg),
         repair_cost_currency=line.currency,

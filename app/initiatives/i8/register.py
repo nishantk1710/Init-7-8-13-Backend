@@ -638,6 +638,19 @@ _MOVEMENTS_SQL = """
 --
 -- Received (4-Nov-2026): 101 less 102, less 122 (back to the vendor) plus 123.
 -- One row per receipt, on any special stock, so nothing is filtered by sobkz.
+--
+-- Only the receipts that NAME A VENDOR count (11-Dec-2026). A closed repair
+-- line carries TWO 101 documents, same day, consecutive numbers: one naming
+-- the vendor (beside the 543 that consumes the faulty unit from vendor stock
+-- -- the real goods receipt against the PO) and one naming nobody. Counting
+-- both doubled every completed repair: 3,076 of the 3,084 over-received lines
+-- were EXACTLY 2x ordered, and all 3,084 were closed repairs. With the vendor
+-- test, repair lines over-receiving fall from 3,168 to 183, and 4,331 of
+-- 4,517 land exactly on the ordered quantity.
+--
+-- Safe on the new-purchase half: every 101 there names a vendor, so not one
+-- line loses its receipt and the exact-match count is identical either way
+-- (4,146 of 4,267). On open lines it moves 4 lines, 4 units in total.
 select
     ebeln,
     ebelp,
@@ -646,8 +659,8 @@ select
     sum(case when bwart = :dispatch and sobkz = :vendor_stock then menge else 0 end)
       - sum(case when bwart = :dispatch_reversal and sobkz = :vendor_stock then menge else 0 end) as qty,
     sum(case when bwart = :dispatch and sobkz = :vendor_stock then 1 else 0 end) as postings,
-    sum(case when bwart = :receipt then menge else 0 end)
-      - sum(case when bwart = :receipt_reversal then menge else 0 end)
+    sum(case when bwart = :receipt and lifnr is not null and lifnr <> '' then menge else 0 end)
+      - sum(case when bwart = :receipt_reversal and lifnr is not null and lifnr <> '' then menge else 0 end)
       - sum(case when bwart = :return_to_vendor then menge else 0 end)
       + sum(case when bwart = :return_reversal then menge else 0 end) as received
 from v_mseg
@@ -685,7 +698,7 @@ def movement_params(cfg: I8Settings) -> dict[str, str]:
 # universe query runs in). The query above then runs over that table unchanged,
 # so its rules stay in one place. Postgres reads v_mseg directly; it has none of
 # this cost.
-_MOVEMENTS_STAGE_COLUMNS = "ebeln, ebelp, budat, menge, bwart, sobkz"
+_MOVEMENTS_STAGE_COLUMNS = "ebeln, ebelp, budat, menge, bwart, sobkz, lifnr"
 _MOVEMENTS_STAGE_FILTER = (
     "ebelp is not null and bwart in "
     "(:dispatch, :dispatch_reversal, :receipt, :receipt_reversal, :return_to_vendor, :return_reversal)"
@@ -879,6 +892,7 @@ def _build_line(
     line_type: str = REPAIR,
 ) -> RepairLine:
     ordered_qty = row["menge"] if row["menge"] is not None else ZERO
+    line_status = CLOSED if is_delivery_completed(row, cfg) else OPEN
 
     # The 541s less their 542s: a dispatch SAP reversed in full does not put
     # the line at the vendor (4-Nov-2026).
@@ -931,7 +945,7 @@ def _build_line(
         pr_number=row["banfn"],
         pr_item=row["bnfpo"],
         line_type=line_type,
-        line_status=CLOSED if is_delivery_completed(row, cfg) else OPEN,
+        line_status=line_status,
         # Filled in by load_repair_lines once the requisitions are keyed by
         # PR; _build_line sees one row and has no reservation to read.
         reservation=None,
@@ -957,8 +971,15 @@ def _build_line(
         ),
         lead_time_days=lead_time,
         days_elapsed=elapsed,
-        # What is still out: a line received in full is never built.
-        qty_under_repair=max(ordered_qty - received_qty, ZERO),
+        # What is still to come. ZERO on a closed line, whatever the receipts
+        # say (user, 11-Dec-2026): SAP's "Delivery completed" means nothing
+        # more is expected, so nothing is outstanding. 826 closed lines carried
+        # a leftover here because no goods receipt was ever posted against
+        # them -- 1,219 units that read as "still out" on lines SAP shut years
+        # ago. Those units are not lost from the screen: ``received_qty`` is
+        # served beside this now, so a closed line with nothing received shows
+        # "Ordered 1, Received 0, Outstanding 0" and says so plainly.
+        qty_under_repair=ZERO if line_status == CLOSED else max(ordered_qty - received_qty, ZERO),
         days_open=elapsed,
         days_at_vendor=days_between(dispatched_at, today),
         days_in_current_stage=days_between(stage_started, today),

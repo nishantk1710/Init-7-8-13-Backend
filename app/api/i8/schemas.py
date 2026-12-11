@@ -376,6 +376,18 @@ class RepairChain(I8Model):
     expected_return: date | None = None
 
     ordered_qty: Decimal = Decimal(0)
+    """EKPO.MENGE -- how many were asked for. Zero on a requisition with no PO
+    yet: nothing has been ordered, which is not the same as ordering none."""
+
+    received_qty: Decimal = Decimal(0)
+    """How many came back: MSEG 101 less 102, less 122 (returned to the vendor)
+    plus 123.
+
+    Served since 11-Dec-2026 because ``qtyUnderRepair`` alone could no longer
+    tell two closed lines apart. It is forced to zero once SAP marks a line
+    "Delivery completed", so a line that came back in full and a line SAP shut
+    with nothing received both read 0 outstanding. This is the number that
+    separates them -- 826 lines and 1,219 units on the 2-Dec-2026 copy."""
     unit: str | None = None
     repair_cost: Decimal | None = None
     """Net order price of the repair line (EKPO.NETPR) -- what this repair
