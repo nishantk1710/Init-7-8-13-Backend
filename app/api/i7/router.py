@@ -12,6 +12,7 @@ from fastapi import APIRouter
 
 from app.api.i7 import (
     adoption,
+    approval_chain,
     approval_events,
     approval_history,
     approvals,
@@ -37,6 +38,7 @@ router.include_router(health.router)
 router.include_router(adoption.router)
 router.include_router(recommendations.router)
 router.include_router(approvals.router)
+router.include_router(approval_chain.router)
 router.include_router(approval_history.router)
 # /approval-events is a literal path directly under the router root, so
 # recommendations.py's /recommendations/{recommendation_id} can never read it
