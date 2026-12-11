@@ -15,31 +15,32 @@ only decides which tuple of roles that machine uses for one recommendation.
 """
 
 from app.initiatives.i7.policy import PolicyDocument
-from app.initiatives.i7.recommendations.types import (
-    APPROVAL_CHAIN,
-    OAR_APPROVAL_CHAIN,
-    ApprovalRole,
-)
+from app.initiatives.i7.recommendations.chain_config import Chains
+from app.initiatives.i7.recommendations.types import ApprovalRole
 
 
 def route_for(
     is_oar: bool | None,
     criticality: str | None,
     policy: PolicyDocument,
-    oar_chain: tuple[ApprovalRole, ...] = OAR_APPROVAL_CHAIN,
+    chains: Chains | None = None,
 ) -> tuple[ApprovalRole, ...]:
     """The approval route for one recommendation.
 
     ``is_oar`` and ``criticality`` are read from the persisted
     ``Recommendation`` row, never recomputed -- routing is a policy lookup
     over facts Phase 7 already established, not a new business rule.
-    ``oar_chain`` is the admin-configured OAR chain (``chain_config.load_oar_chain``); it defaults to the
-    code constant.
+    ``chains`` are the admin-configured OAR and stock-item chains (``chain_config.load_chains``); they default to
+    the code constants. A route the policy names for the item's criticality tier still takes precedence for a
+    stock item.
     """
+    chains = chains or Chains()
     if is_oar:
-        return oar_chain
+        return chains.oar
 
-    configured = policy.approval_routing.route_for(criticality)
+    stock = tuple(role.value for role in chains.stock)
+    tiers = policy.approval_routing.rop_max_route_by_tier
+    configured = tiers.get(criticality, stock) if criticality is not None else stock
     try:
         return tuple(ApprovalRole(value) for value in configured)
     except ValueError:
@@ -47,4 +48,4 @@ def route_for(
         # silently produce an empty or wrong route -- fall back to the
         # historical default rather than let a typo in configuration reach
         # the workflow machine as a route nobody can act on.
-        return APPROVAL_CHAIN
+        return chains.stock
