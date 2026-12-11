@@ -335,9 +335,15 @@ class FakeSession:
     def _select(self, sql: str, params: dict[str, str]) -> Iterator[Any]:
         name = sql.split(f"FROM {WORK.name('')}", 1)[1].split()[0]
         lo, hi, plant = params.get("b_lo"), params.get("b_hi"), params.get("b_plant")
-        unknown = set(params) - {"b_lo", "b_hi", "b_plant", "material", "plant"}
+        unknown = set(params) - {"b_lo", "b_hi", "b_plant", "material", "plant", "docs"}
         if unknown:
             raise NotImplementedError(f"fake session: filter {unknown} on {name}")
+        if "docs" in params:
+            # builder.po_created_dates: the PO header table, by PO number.
+            # These tenants hold no PO headers, so a direct PO's line is undated.
+            docs = set(params["docs"])
+            yield from (r for r in self.tables.get(name, lambda: iter(()))() if r.purchasing_document in docs)
+            return
         issues = "movement_type IN ('201', '261')" in sql
         issues_or_reversals = "movement_type IN ('201', '261', '202', '262')" in sql
         by_reservation = "reservation <> ''" in sql
@@ -485,6 +491,9 @@ ALL = Batch("0", "9999999999")
 # "rledger" re-recorded 2026-12-07 in all three: each payload carries
 # goods_recipient (RESB-WEMPF), None in these tenants (kinds.RECORD_LAYOUT 12).
 # Same row counts; every other kind unchanged.
+# Every kind re-recorded 2026-12-10 in all three: each row carries d2, the
+# created date (kinds.RECORD_LAYOUT 13) -- RESB-CRDAT on rledger, the PR's or
+# a direct PO's date on lledger, None elsewhere. Same row counts.
 EXPECTED: dict[str, dict[str, tuple[int, str]]] = {
     # mixed, 25-Nov-2026: usage +39, a row for each OAR position with no
     # movement in the kept months (87 OAR rows = the 87 OAR positions;
@@ -494,29 +503,29 @@ EXPECTED: dict[str, dict[str, tuple[int, str]]] = {
     # materials whose 262 took back only part of a 261 keep that issue as
     # their last one (it was dropped whole).
     "mixed": {
-        "attrib": (294, "214738b080d76802"), "chain": (286, "636c21f9a8b8679e"),
-        "exception": (151, "46ce4895f8e71b5c"), "grni": (80, "cdbe217240794569"),
-        "lledger": (286, "8df6d11e71eae704"), "movement": (186, "455ab3f7e52a194f"),
-        "oarkey": (87, "2bdab53cb4c794cc"), "reclass": (87, "4a01e7d45b270f1e"),
-        "rledger": (294, "f3b8a9c740bb7788"), "usage": (161, "c074e22ce42640d3"),
-        "watch": (192, "2b87ac6dda0df2ba"), "planvs": (125, "cfa93fedea00d007"),
+        "attrib": (294, "bc1dfb1d235c225f"), "chain": (286, "adc7fb62d124de8e"),
+        "exception": (151, "b7ab8e428b122386"), "grni": (80, "4bd4c26935ce79fd"),
+        "lledger": (286, "f58a5df3cfca1ac5"), "movement": (186, "b70859d0b6975fb3"),
+        "oarkey": (87, "ca12a1719326ffba"), "reclass": (87, "6d195723728bd505"),
+        "rledger": (294, "5cf703e25b682aed"), "usage": (161, "88ea8c16a1c73fd4"),
+        "watch": (192, "db31a19598f4bb4c"), "planvs": (125, "0fc8a0e149fe70a8"),
     },
     "giant_procurement": {
-        "attrib": (3, "f77f2830ef44df9f"), "chain": (1483, "17e55edc51ed3706"),
-        "exception": (2, "635263fdeb4ddacc"), "lledger": (1483, "11aedebaab7b4af0"),
-        "movement": (1, "e888732abb0b5eb0"), "oarkey": (1, "34de90e00df89cf2"),
-        "reclass": (1, "796ae91ff3f6fa23"), "rledger": (3, "b019097b454b9e52"),
-        "usage": (1, "ed89b5283468661c"), "watch": (1, "5ed9bb4c2ae856d7"),
-        "planvs": (2, "4c09732999600622"),
+        "attrib": (3, "18619b7e9f42471d"), "chain": (1483, "8c53aa60b722d481"),
+        "exception": (2, "4f1f54d2c2a7d5c2"), "lledger": (1483, "f88a6574ed7b96b8"),
+        "movement": (1, "d86b9869cc98bfa3"), "oarkey": (1, "b44cc0380923a3a8"),
+        "reclass": (1, "eebdc2f267a8c447"), "rledger": (3, "68a7447408d91070"),
+        "usage": (1, "ece994f4c036098c"), "watch": (1, "2927b46374a15404"),
+        "planvs": (2, "22c7b5f333f08466"),
     },
     "giant_reservations": {
-        "attrib": (4481, "172a43e538fb60e0"), "chain": (12, "441a698e4314a2ad"),
-        "exception": (4435, "2a46b5743a731d76"), "grni": (6, "9dd86a35f35ae9f6"),
-        "lledger": (12, "82095c661447c011"),
-        "movement": (1, "145d27f46ec8471e"), "oarkey": (1, "702ce6717c803e00"),
-        "reclass": (1, "99733b38e83d2030"), "rledger": (4481, "4c0b340fc454bb92"),
-        "usage": (1, "4db03c5965f3dd07"), "watch": (1, "aff23366b80b2fe5"),
-        "planvs": (4480, "9999314cdf33caea"),
+        "attrib": (4481, "6194e50e67fe6890"), "chain": (12, "d7444ba504000fbc"),
+        "exception": (4435, "0f65c31012f7dcf7"), "grni": (6, "d8ca1cdf1dd1e988"),
+        "lledger": (12, "cff31987b20b03cb"),
+        "movement": (1, "0546797c6865fb73"), "oarkey": (1, "26cf0f5bfe49b79f"),
+        "reclass": (1, "4565c5df4083fa93"), "rledger": (4481, "bd740fef92236794"),
+        "usage": (1, "f973b384c40b16db"), "watch": (1, "c5a198da90be4fd3"),
+        "planvs": (4480, "66c5ec81f88e755b"),
     },
 }
 

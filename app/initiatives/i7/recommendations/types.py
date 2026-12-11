@@ -75,6 +75,11 @@ INSUFFICIENT_HISTORY = "INSUFFICIENT_HISTORY"
 HISTORY_STATUS_UNKNOWN = "HISTORY_STATUS_UNKNOWN"
 """``blocking_reason`` of an OAR material-plant with no history status: the gate fails closed."""
 
+INCOMPLETE_HISTORY_WINDOW = "INCOMPLETE_HISTORY_WINDOW"
+"""``blocking_reason`` of an OAR material-plant whose history window is unusable (``history_status`` MISSING_DATA): a
+month inside the window is missing or incomplete, so no verdict is given. Cleared by validating the month
+(``I7_DEMAND_VALIDATED_MONTHS``) or reloading the extract, then rebuilding."""
+
 
 def recommendation_formula_version_for(is_oar: bool | None, policy) -> str:
     """The ``formula_version`` stored on (and keying the reuse of) a recommendation row.

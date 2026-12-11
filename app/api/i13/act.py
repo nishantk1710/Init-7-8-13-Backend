@@ -31,6 +31,9 @@ from app.initiatives.i13.act.service import (
 )
 from app.initiatives.i13.act.state_machine import InvalidTransitionError
 from app.initiatives.i13.act_exception_store import SqlExceptionRepository
+from app.initiatives.i13.act_owner import cached_creator_aliases, is_object_id, notification_aliases, owner_reachable
+from app.initiatives.i13.act_requester_directory import parse_requester_recipients
+from app.shared import sap_user_names
 from app.initiatives.i13.act_runner import run_detection, run_escalations
 from app.initiatives.i13.act_stock_provider import PostgresCrossPlantStockProvider
 from app.initiatives.i13.config import I13Config, get_i13_config
@@ -57,6 +60,22 @@ from app.schemas.i13_act import (
 )
 
 router = APIRouter(prefix="/act", tags=["i13-act"])
+
+
+def _with_owner(rows: list, db: Session) -> list:
+    """Fill each exception's owner fields: where the owner came from, SAP's
+    name for a SAP user, and whether a notification reaches them -- the same
+    aliases the notification service is given (``act_runner``)."""
+    aliases = notification_aliases(
+        parse_requester_recipients(get_i13_config().escalation.requester_recipients_raw),
+        cached_creator_aliases(db),
+    )
+    for row in rows:
+        owner = row.owner_requester_id
+        row.owner_source = (row.evidence or {}).get("owner_source") or None
+        row.owner_name = None if not owner or is_object_id(owner) else sap_user_names.name_for(owner)
+        row.owner_reachable = owner_reachable(owner, aliases)
+    return rows
 
 
 def _repository(db: Session) -> SqlExceptionRepository:
@@ -237,7 +256,7 @@ def list_act_exceptions(
     # and slice in Python. The total travels in X-Total-Count.
     items = repository.list(**filters, limit=limit, offset=offset)
     response.headers["X-Total-Count"] = str(repository.count(**filters))
-    return [ActExceptionResponse.model_validate(item) for item in items]
+    return _with_owner([ActExceptionResponse.model_validate(item) for item in items], db)
 
 
 @router.get("/exceptions/counts", response_model=ActExceptionCountsResponse)
@@ -294,7 +313,7 @@ def get_act_exception(exception_id: str, db: Session = Depends(get_db)) -> ActEx
     confirmation = repository.get_confirmation(exception_id)
 
     return ActExceptionDetailResponse(
-        **ActExceptionResponse.model_validate(exception).model_dump(),
+        **_with_owner([ActExceptionResponse.model_validate(exception)], db)[0].model_dump(),
         cross_plant_stock=[CrossPlantStockResponse.model_validate(item) for item in cross_plant],
         confirmation=RequesterConfirmationResponse.model_validate(confirmation) if confirmation else None,
     )

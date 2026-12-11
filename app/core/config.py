@@ -876,6 +876,14 @@ class Settings(BaseSettings):
     # provider. Off by default -- while off, its routes answer 404 and the
     # frontend hides the button, so deploying the code changes nothing visible.
     i13_report_enabled: bool = False
+    # The OAR Verdict preview (app/initiatives/i13/verdict_preview/): results
+    # worked out on prod, loaded into i13_verdict_preview, shown on the Ledger's
+    # Reservations tab only (cards, Verdict column and filter). Off by default --
+    # while off its routes answer 404 and the tab looks as it always has.
+    i13_verdict_preview_enabled: bool = False
+    # Material series the loader leaves out (by the number's first digits once
+    # leading zeros go): 1 ore, 2 hoisted ore, 3 concentrate, 4 reagents, 9 tailings.
+    i13_verdict_preview_exclude_prefixes: str = "1,2,3,4,9"
     # "sql" store only: how many distinct materials one build batch covers. A
     # batch is read, computed and written before the next one starts, so this
     # bounds the build's memory -- smaller is leaner and slower.
@@ -1153,6 +1161,15 @@ class Settings(BaseSettings):
     # extract is the other way out of MISSING_DATA.
     i7_demand_validated_months: str = ""
 
+    # --- I07 history window -----------------------------------------------------
+    #
+    # How many complete months ``history_status`` (and ``data_sufficiency``) look at, for EVERY material-plant, target
+    # and donor alike, ending at the same latest verified complete month as the demand window. 24 is the approved
+    # setting. A window that cannot be used (a month inside it is missing or incomplete) is MISSING_DATA, never a
+    # fallback to the whole extract. 0 is the earlier all-time behaviour for OAR rows: an explicit configuration that
+    # needs approval, never applied by itself. Any value from 1 to 5 is refused: the history gate needs 6 months.
+    i7_history_window_months: int = 24
+
     # --- I07 Min-Max -> OAR recommendations: the calculation anchor -----------
     #
     # The anchor is the latest COMPLETE month; every consumption window of the Min-Max -> OAR
@@ -1252,6 +1269,16 @@ class Settings(BaseSettings):
     # Raise with care: the provider's rate limit is retried, then falls back to
     # the template text for that recommendation.
     i7_rationale_concurrency: int = 8
+
+    @field_validator("i7_history_window_months")
+    @classmethod
+    def _history_window_months(cls, value: int) -> int:
+        if value != 0 and value < 6:
+            raise ValueError(
+                "I7_HISTORY_WINDOW_MONTHS must be 0 (the all-time history, by approval only) or at least 6: "
+                "the history gate needs 6 months of history"
+            )
+        return value
 
     @field_validator("i7_rationale_concurrency")
     @classmethod
@@ -1380,6 +1407,14 @@ class Settings(BaseSettings):
     # "Confirm Exception" notification (see app.initiatives.i13.act_requester_directory). Empty by default: a
     # requester not listed (and not already an object id) is recorded as a failed notification, never guessed.
     i13_requester_recipients: str = ""
+
+    # An exception's owner is the SAP user who created the reservation (RKPF-USNAM) first (11 Dec 2026;
+    # app.initiatives.i13.act_owner). These SAP user IDs -- comma-separated, "*" patterns allowed -- are system
+    # accounts, never an owner: the next source (the assistant's requester, then the goods recipient) is used.
+    i13_system_users: str = "MII_*"
+    # An exception with no owner at all goes straight to the plant's HOD (I13_HOD_RECIPIENTS) instead of waiting
+    # OPEN for an owner who never appears. false keeps the old behaviour.
+    i13_ownerless_to_hod: bool = True
 
     # --- Shared notifications (I07, I08, I13) -----------------------------
     #

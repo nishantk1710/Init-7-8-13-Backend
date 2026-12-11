@@ -98,6 +98,10 @@ class EventType(str, Enum):
     RESOLVED = "RESOLVED"
     NOTIFICATION_SENT = "NOTIFICATION_SENT"
     NOTIFICATION_FAILED = "NOTIFICATION_FAILED"
+    #: A waiting exception handed to a different owner (11 Dec 2026): the
+    #: reservation's SAP creator now comes first. Status unchanged; the new
+    #: owner gets a fresh response window.
+    OWNER_CHANGED = "OWNER_CHANGED"
 
 
 @dataclass(frozen=True)

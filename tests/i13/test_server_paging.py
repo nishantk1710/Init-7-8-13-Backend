@@ -121,7 +121,7 @@ def stored() -> SqlSnapshot:
         session.add(
             I13SnapshotRecord(
                 id=record_id, version=1, kind=r.kind, seq=seq, material=r.material, plant=r.plant,
-                rec_key=r.rec_key, oar=r.oar, f1=r.f1, f2=r.f2, f3=r.f3, n1=r.n1, d1=r.d1, text1=r.text1,
+                rec_key=r.rec_key, oar=r.oar, f1=r.f1, f2=r.f2, f3=r.f3, n1=r.n1, d1=r.d1, d2=r.d2, text1=r.text1,
                 payload=r.payload,
             )
         )
@@ -201,7 +201,7 @@ def documents() -> SqlSnapshot:
         session.add(
             I13SnapshotRecord(
                 id=seq, version=1, kind=r.kind, seq=seq, material=r.material, plant=r.plant,
-                rec_key=r.rec_key, oar=r.oar, f1=r.f1, f2=r.f2, f3=r.f3, n1=r.n1, d1=r.d1, text1=r.text1,
+                rec_key=r.rec_key, oar=r.oar, f1=r.f1, f2=r.f2, f3=r.f3, n1=r.n1, d1=r.d1, d2=r.d2, text1=r.text1,
                 payload=r.payload,
             )
         )

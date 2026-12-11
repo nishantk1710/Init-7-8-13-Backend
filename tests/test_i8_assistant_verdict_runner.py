@@ -25,7 +25,7 @@ from app.initiatives.i8.assistant_verdict.rules import (
     DEARER_THAN_NEW,
     NO_CONCERN,
     QUESTIONED,
-    STACKED_UNORDERED,
+    STOCK_COVERED,
     Finding,
 )
 from app.initiatives.i8.config import I8Settings
@@ -106,11 +106,11 @@ class TestTheTableRemembersOneLineOnce:
         stored(
             db,
             status=STATUS_JUDGED,
-            rule_codes="STACKED_UNORDERED",
-            findings_json='[{"code":"STACKED_UNORDERED","headline":"h","detail":"d","evidence":["e"]}]',
+            rule_codes="STOCK_COVERED",
+            findings_json='[{"code":"STOCK_COVERED","headline":"h","detail":"d","evidence":["e"]}]',
         )
         got = store.read(db, [("1000000001", "10")])[("1000000001", "10")]
-        assert got.rule_codes == ("STACKED_UNORDERED",)
+        assert got.rule_codes == ("STOCK_COVERED",)
         assert got.findings[0]["headline"] == "h"
 
     def test_a_key_nobody_captured_is_simply_absent(self, db) -> None:
@@ -205,7 +205,7 @@ class TestJudgingOnceThePriceArrives:
             db,
             raised_on=date(2026, 12, 1),
             findings_json=(
-                '[{"code":"STACKED_UNORDERED","headline":"3 repairs already waiting",'
+                '[{"code":"STOCK_COVERED","headline":"There were enough on the shelf that day",'
                 '"detail":"d","evidence":["PR-x"]}]'
             ),
         )
@@ -215,8 +215,48 @@ class TestJudgingOnceThePriceArrives:
         )
         runner.judge_waiting(db, cfg(), today=date(2026, 12, 8))
         codes = (row.rule_codes or "").split("|")
-        assert STACKED_UNORDERED in codes, "the capture sitting's finding was lost"
+        assert STOCK_COVERED in codes, "the capture sitting's finding was lost"
         assert DEARER_THAN_NEW in codes, "the price sitting's finding is missing"
+
+    def test_a_requeued_new_purchase_is_not_held_for_a_price(self, db, monkeypatch) -> None:
+        """No new-purchase rule reads a price, so none of them waits for one.
+
+        The gate used to apply to every row in the queue, and a rule bump puts
+        new purchases in it -- 60 of them sat at "Awaiting price" on the
+        production copy for a figure that would never have been read, until
+        the 60-day wait timed them out (9-Dec-2026).
+        """
+        row = stored(db, raised_on=date(2026, 12, 1), line_type=NEW_PURCHASE)
+        row.status = "AWAITING_PRICE"
+        row.outcome = None
+        db.flush()
+        monkeypatch.setattr(runner, "load_inputs", lambda *a, **k: _no_inputs())
+
+        runner.judge_waiting(db, cfg(), today=date(2026, 12, 10))
+
+        assert row.status == "JUDGED", "a new purchase was held back for a price"
+
+    def test_a_rejudged_row_keeps_its_working(self, db, monkeypatch) -> None:
+        """Both write paths store the same shape.
+
+        They did not until 9-Dec-2026: the runner's copy gained the findings'
+        ``table`` of documents and ``store.judge``'s did not, so every row
+        written through the price sitting lost its working without a word.
+        Caught on the production copy after a re-judge wrote 3,005 rows.
+        """
+        from app.initiatives.i8.assistant_verdict import store
+        from app.initiatives.i8.assistant_verdict.rules import EvidenceTable
+
+        finding = Finding(
+            code=STOCK_COVERED, headline="h", detail="d", evidence=("e",),
+            table=EvidenceTable(columns=("A",), rows=(("1",),), total="t", note=None),
+        )
+        stored = store.findings_json((finding,))
+
+        assert stored is not None
+        assert '"table"' in stored, "the working was dropped on the way into the row"
+        import json as _json
+        assert _json.loads(stored)[0]["table"]["total"] == "t"
 
     def test_a_carried_finding_is_not_recorded_twice(self, db, monkeypatch) -> None:
         row = stored(
@@ -292,8 +332,11 @@ class TestTheSwitchIsOff:
     def test_the_setting_defaults_to_off(self) -> None:
         assert I8Settings(_env_file=None).assistant_verdict_enabled is False
 
-    def test_the_cutover_defaults_to_the_first_of_december(self) -> None:
-        assert I8Settings(_env_file=None).assistant_verdict_cutover == date(2026, 12, 1)
+    def test_the_cutover_defaults_to_the_start_of_2024(self) -> None:
+        """Measured, not picked (9-Dec-2026). The rewind produced a figure on
+        98% of 2026 lines and 93% of 2025 but 47% of 2018, and 2018-2023
+        together carry 23 questioned lines against 41 from 2024 on."""
+        assert I8Settings(_env_file=None).assistant_verdict_cutover == date(2024, 1, 1)
 
     def test_run_does_nothing_at_all_while_it_is_off(self, db) -> None:
         totals = runner.run(db, cfg(assistant_verdict_enabled=False))

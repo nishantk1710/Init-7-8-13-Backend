@@ -25,7 +25,6 @@ from app.api.i8.schemas import (
     DepartmentOption,
     LifecycleStage,
     MaterialHistoryItem,
-    RegisterSignal,
     MaterialReference,
     PlantReference,
     RegisterFacets,
@@ -38,7 +37,7 @@ from app.api.i8.schemas import (
     VendorOption,
 )
 from app.assistant import departments
-from app.initiatives.i8.aging import NO_LEAD_TIME, days_between
+from app.initiatives.i8.aging import days_between
 from app.initiatives.i8.attestation import (
     CONDITION_LABELS,
     LINK_BOUND,
@@ -131,7 +130,6 @@ def repair_chain(
     declaration_status: str = "Required",
     criticality: str | None = None,
     declaration: DeclarationRow | None = None,
-    flagged: bool = False,
     usable_stock=None,
     damaged_stock=None,
     stock_condition_known: bool | None = None,
@@ -174,7 +172,6 @@ def repair_chain(
         line_status=line.line_status,
         line_type=line.line_type,
         sap_doc_type=getattr(line, "pr_doc_type", None),
-        flagged=flagged,
         raised_by=getattr(line, "pr_created_by", None),
         raised_by_name=sap_user_names.name_for(getattr(line, "pr_created_by", None)),
         reserved_by=getattr(line, "reservation_created_by", None),
@@ -195,19 +192,21 @@ def repair_chain(
         if declaration is not None and declaration.declaration_session_id
         else ASSISTANT_NON_AI,
         overdue_status=line.overdue_status,
-        lead_time_status=line.lead_time_status,
         days_open=line.days_open,
         aging_bucket=line.aging_bucket,
         lead_time_days=line.lead_time_days,
         days_elapsed=line.days_elapsed,
-        days_over_lead_time=line.days_over_lead_time,
         days_in_current_stage=line.days_in_current_stage,
         days_remaining_in_repair=line.days_remaining,
         raised_at=line.raised_at,
         po_issued_at=line.po_date,
+        # EBAN.BADAT, read for both halves since 2-Dec-2026. None on a line
+        # with no requisition behind it -- see the field's note in schemas.py.
+        pr_raised_at=getattr(line, "pr_requested_on", None),
         sent_to_vendor_at=line.dispatched_at,
         expected_return=line.due_date,
         ordered_qty=line.ordered_qty,
+        received_qty=line.received_qty,
         unit=line.unit,
         repair_cost=repair_cost(line.net_price, cfg),
         repair_cost_currency=line.currency,
@@ -243,7 +242,6 @@ def request_chain(
     new_unit_lead_time_days: int | None = None,
     criticality: str | None = None,
     declaration: DeclarationRow | None = None,
-    flagged: bool = False,
     usable_stock=None,
     damaged_stock=None,
     stock_condition_known: bool | None = None,
@@ -289,7 +287,6 @@ def request_chain(
             else NEW_PURCHASE
         ),
         sap_doc_type=getattr(request, "document_type", None),
-        flagged=flagged,
         raised_by=getattr(request, "created_by", None),
         raised_by_name=sap_user_names.name_for(getattr(request, "created_by", None)),
         reserved_by=getattr(request, "reservation_created_by", None),
@@ -315,13 +312,13 @@ def request_chain(
         declaration_link=declaration.declaration_link if declaration else None,
         declaration_session_id=declaration.declaration_session_id if declaration else None,
         overdue_status=NOT_ORDERED,
-        lead_time_status=NO_LEAD_TIME,
         days_open=request.days_open,
         aging_bucket=request.aging_bucket,
         # Nothing has moved since the PR was raised, so the current stage is
         # as old as the request.
         days_in_current_stage=request.days_open,
         raised_at=request.requested_on,
+        pr_raised_at=request.requested_on,
         unit=request.unit,
         new_unit_lead_time_days=new_unit_lead_time_days,
         criticality=criticality,
@@ -431,20 +428,6 @@ def _declared_stage(
     )
 
 
-def register_signals(found) -> list[RegisterSignal]:
-    """The signals, as the API sends them. The rules live in
-    :mod:`app.initiatives.i8.signals`; this only shapes them."""
-    return [
-        RegisterSignal(
-            code=signal.code,
-            headline=signal.headline,
-            detail=signal.detail,
-            evidence=list(signal.evidence),
-        )
-        for signal in found
-    ]
-
-
 def material_history(entries) -> list[MaterialHistoryItem]:
     """The detail page's "every requisition for this material" panel.
 
@@ -526,7 +509,11 @@ def timeline(
         LifecycleStage(
             stage="po_raised",
             label="Purchase order raised" if purchase else "Repair PO raised",
-            occurred_at=line.raised_at,
+            # po_date (EKKO.AEDAT), not raised_at. They were the same field
+            # until 11-Dec-2026, when the line started being dated by its
+            # requisition -- reading raised_at here would caption the PR's
+            # date "Repair PO raised".
+            occurred_at=getattr(line, "po_date", None),
             evidence=(
                 f"{'Purchase order' if purchase else 'Repair PO'} "
                 f"{line.purchasing_document}/{line.item} "
@@ -534,7 +521,7 @@ def timeline(
                 + (f", document type {line.doc_type}" if line.doc_type else "")
                 + ")"
             ),
-            days_since=days_between(line.raised_at, today),
+            days_since=days_between(getattr(line, "po_date", None), today),
         ),
     ]
     if purchase:

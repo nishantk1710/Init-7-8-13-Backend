@@ -345,3 +345,16 @@ def test_the_summary_says_how_many_materials_the_overlap_view_counts_twice():
     from app.schemas.i7.recommendations import RecommendationSummaryStats
 
     assert RecommendationSummaryStats.model_fields["working_capital_overlap_count"].default == 0
+
+
+def test_a_cold_start_material_counts_in_the_stock_item_to_oar_views_only(db):
+    """Converting to OAR releases the reorder point SAP already holds, so no demand history is needed: a cold-start
+    stock item is listed for the Stock Item to OAR value views, and stays out of every other view."""
+    stock(db, "COLD", current="100", recommended=None)
+    db.query(Recommendation).update({Recommendation.history_status: "COLD_START"})
+    db.commit()
+    ids = lambda predicate: set(db.scalars(select(Recommendation.sap_material_number).where(predicate)))  # noqa: E731
+
+    assert ids(api._listed_in_app()) == set()
+    assert ids(api._listed_in_app(include_cold_start=True)) == {"COLD"}
+    assert "released_oar_only" in api.STOCK_TO_OAR_MODE

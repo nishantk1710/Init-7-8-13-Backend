@@ -11,8 +11,10 @@ watch       WatchMetric                  f1 aging band, f2 acquired-vs-plan, f3 
 movement    MovementMetrics              f1 aging band
 oarkey      (none)                       one per OAR material-plant; f1 its aging band
 rledger     ReservationLedgerEntry       rec_key ledger id, f1 lifecycle, f2 reservation,
-                                         f3 PR, d1 requirement date, text1 SGTXT
-lledger     LegacyLedgerEntry            rec_key ledger id
+                                         f3 PR, d1 requirement date, d2 created (CRDAT),
+                                         text1 SGTXT
+lledger     LegacyLedgerEntry            rec_key ledger id, d1 sort date, d2 created
+                                         (PR BADAT, else a direct PO's AEDAT)
 chain       PartialLedgerEntry           rec_key ledger id, f1 lifecycle, f2 PR, f3 PO
 attrib      ConsumptionAttribution       rec_key ledger id, f2 reservation, f3 PR
 reclass     ReclassificationCandidate    f1 candidate Y/N
@@ -74,7 +76,9 @@ from app.initiatives.i13.snapshot_store import codec
 #: Ledger's requester for a Non-AI reservation.
 #: 12 (7 Dec 2026): rledger payloads carry goods_recipient (RESB-WEMPF), the
 #: Reservations tab's Requester; created_by becomes its Created by.
-RECORD_LAYOUT = 12
+#: 13 (10 Dec 2026): rledger and lledger keep their SAP created date in d2,
+#: for the Ledger tabs' created-date range.
+RECORD_LAYOUT = 13
 
 WATCH = "watch"
 MOVEMENT = "movement"
@@ -138,6 +142,7 @@ class Record:
     f3: str | None = None
     n1: Decimal | None = None
     d1: date | None = None
+    d2: date | None = None
     text1: str | None = None
 
 
@@ -174,20 +179,36 @@ def rledger(e: ReservationLedgerEntry, sgtxt: str | None) -> Record:
     return Record(
         RLEDGER, e.material, e.plant, e.material_scope.value == "OAR", _p(e),
         rec_key=e.ledger_id, f1=e.lifecycle_status.value, f2=e.reservation_number, f3=e.pr_number,
-        d1=e.requirement_date, text1=_clip(sgtxt, 400),
+        d1=e.requirement_date, d2=e.created_on, text1=_clip(sgtxt, 400),
     )
 
 
-def lledger(e: LegacyLedgerEntry, oar: bool, sort_date: date | None = None) -> Record:
+def lledger(
+    e: LegacyLedgerEntry, oar: bool, sort_date: date | None = None, po_created_on: date | None = None
+) -> Record:
     """The procurement view's filters live beside the payload so they run in
     SQL over every line: procurement status, utilisation status, delivery
     state, and the linkage status the header counts. ``sort_date`` -- the PR
-    date (EBAN-BADAT), else the first goods receipt -- orders it newest first."""
+    date (EBAN-BADAT), else the first goods receipt -- orders it newest first.
+
+    ``d2`` is when the line was created: its PR's date, or for a PO raised
+    without a PR the PO's (EKKO-AEDAT, ``po_created_on``) -- the created-date
+    range's column (:func:`line_created_on`)."""
     return Record(
         LLEDGER, e.material, e.plant, oar, _p(e), rec_key=e.ledger_id,
         f1=e.procurement_status.value, f2=procurement_view(e).utilisation_status.value, f3=delivery_state(e),
-        d1=sort_date or e.first_gr_date, text1=e.linkage_status.value,
+        d1=sort_date or e.first_gr_date, d2=line_created_on(e, sort_date, po_created_on),
+        text1=e.linkage_status.value,
     )
+
+
+def line_created_on(e: LegacyLedgerEntry, pr_date: date | None, po_date: date | None) -> date | None:
+    """A procurement line's created date: its PR's date (EBAN-BADAT) when it
+    has a PR, else its PO's (EKKO-AEDAT). A line with a PR but no PR date is
+    undated -- not dated by its PO, which came later."""
+    if e.pr_number:
+        return pr_date
+    return po_date if e.po_number else None
 
 
 def chain(e: PartialLedgerEntry, oar: bool) -> Record:

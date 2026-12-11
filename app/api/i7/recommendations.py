@@ -216,8 +216,9 @@ def _not_smooth():
 PRE_WORKFLOW_STATUSES = ("NOT_EVALUABLE", "READY_FOR_REVIEW")
 """Statuses of a recommendation nobody has acted on. A row in any other status is in (or through) the approval chain."""
 
-HISTORY_VISIBLE_STATUSES = ("SUFFICIENT", "NO_HISTORY")
-"""``history_status`` values whose OAR rows the application lists. COLD_START is not one of them."""
+HISTORY_VISIBLE_STATUSES = ("SUFFICIENT", "NO_HISTORY", "MISSING_DATA")
+"""``history_status`` values whose OAR rows the application lists. COLD_START is not one of them. MISSING_DATA (the history
+window is unusable) is listed, as NOT_EVALUABLE with its reason: hiding it would hide a data problem that blocks every row."""
 
 
 def history_visible():
@@ -226,6 +227,8 @@ def history_visible():
 
     * SUFFICIENT -- listed.
     * NO_HISTORY -- listed (as NOT_EVALUABLE with its reason), whatever its conversion verdict.
+    * MISSING_DATA -- listed (as NOT_EVALUABLE, ``INCOMPLETE_HISTORY_WINDOW``): the history window is unusable, which is a data
+      problem to show, not a material to hide.
     * COLD_START, any other value, or no history status at all -- not listed, whatever its conversion verdict. A missing
       status fails closed.
 
@@ -250,10 +253,17 @@ def history_visible():
     return not_(hidden)
 
 
-def _listed_in_app():
+def _listed_in_app(*, include_cold_start: bool = False):
     """Every row the application lists: not a SMOOTH recommendation (``_not_smooth``) and not hidden by history
     (``history_visible``). The one predicate the list, its export and summary, the Overview and the quarterly report
-    figures and lists all apply, so they cannot disagree about which materials exist."""
+    figures and lists all apply, so they cannot disagree about which materials exist.
+
+    ``include_cold_start`` is for the Overview's Stock Item to OAR value views only. Converting a stock item to OAR
+    releases the capital held at the reorder point SAP already has, which needs no demand history, so a cold-start
+    material that is eligible to convert counts there as it does on the Min-Max to OAR page. Every other view
+    (Stock item, OAR to Stock item, the reports) still leaves cold start out."""
+    if include_cold_start:
+        return and_(_not_smooth(), history_visible())
     return and_(_not_smooth(), history_visible(), _not_cold_start())
 
 
@@ -831,7 +841,7 @@ def list_recommendations(
             has_recommended=has_recommended,
             adopted_in_sap=adopted_in_sap,
             value_change=value_change,
-        ).where(_listed_in_app())
+        ).where(_listed_in_app(include_cold_start=value_change in STOCK_TO_OAR_MODE))
     )
     base = (
         _latest_in_window(filtered, generated_from, generated_to)
@@ -942,7 +952,7 @@ def export_recommendations(
             has_recommended=has_recommended,
             adopted_in_sap=adopted_in_sap,
             value_change=value_change,
-        ).where(_listed_in_app())
+        ).where(_listed_in_app(include_cold_start=value_change in STOCK_TO_OAR_MODE))
     )
     ids = session.execute(base.order_by(Recommendation.generated_at.desc(), Recommendation.id.desc())).scalars().all()
     # The Stock item view gets the Stock item layout; the OAR view (and an unfiltered export, which can hold both
@@ -1145,7 +1155,7 @@ def get_recommendation_summary(
             generated_from=None,
             generated_to=None,
             keep_oar_eligible=keep_oar_eligible,
-        ).where(_listed_in_app())
+        ).where(_listed_in_app(include_cold_start=value_change in STOCK_TO_OAR_MODE))
 
     base = _scope(select(Recommendation))
 

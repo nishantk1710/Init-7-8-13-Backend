@@ -164,6 +164,48 @@ class UniverseDetail(I8Model):
 # --- Register (W5.2) ------------------------------------------------------
 
 
+class VerdictFigures(I8Model):
+    """What the shelf and the order book held the day a line was raised.
+
+    Written once, when the line was first seen, and never touched again --
+    including when a rule changes and the verdict over them is redone. The
+    verdict is an opinion; these are a record.
+    """
+
+    day: date | None = None
+    """The day judged on: the reservation's creation date where one dated it,
+    else the requisition date."""
+    day_basis: str | None = None
+    """``RESB_CRDAT`` or ``EBAN_BADAT`` -- which of the two dated it."""
+
+    stock_on_day: Decimal | None = None
+    stock_is_floor: bool = False
+    """The rewind ran out of movements and stopped at zero. A floor, not a
+    measurement, and the page has to say so."""
+    stock_condition_unknown: bool = False
+    """Damaged units sit on the shelf today and MSEG carries no valuation
+    type, so how many of the rebuilt units were serviceable cannot be known."""
+    reorder_point: Decimal | None = None
+    """MARC-MINBE, and only where it is maintained. Null means the part is not
+    planned to one -- not that it is zero."""
+
+    open_po_on_day: Decimal | None = None
+    """Supply that could be relied on: ordered, undelivered, and still inside
+    the date the vendor promised."""
+    open_po_lines: int = 0
+    open_po_all: Decimal | None = None
+    """Everything still open, late and undated included. Served so the gap
+    between the two is visible rather than argued about."""
+    po_dating_known: bool = True
+    """False when no purchase-order line of the part could be dated, so open
+    supply is unknown rather than nil."""
+
+    line_value: Decimal | None = None
+    """What this line was ordered at, per unit."""
+    new_price: Decimal | None = None
+    """MBEW moving average at this plant. Excludes the R1.00 placeholder."""
+
+
 class RepairChain(I8Model):
     """One repair PO line SAP still has open. Mirrors the frontend's RepairChain.
 
@@ -192,11 +234,6 @@ class RepairChain(I8Model):
     line_status: str = "OPEN"
     """OPEN or CLOSED -- SAP's "Delivery completed" flag. Defaults to OPEN so a
     row built before closed lines were listed (23-Nov-2026) still validates."""
-
-    flagged: bool = False
-    """Whether the register noticed something about this part at this plant.
-    The detail page says what. False is the normal answer and means nothing is
-    wrong, not that nothing was checked."""
 
     sap_doc_type: str | None = None
     """EBAN.BSART, as SAP wrote it: ZMNP, NB, ZMPR. The value `lineType` was
@@ -272,15 +309,6 @@ class RepairChain(I8Model):
     """NO_DUE_DATE, OVERDUE or ON_TIME. NO_DUE_DATE is the state the lines with
     no schedule line need to be visible at all."""
 
-    lead_time_status: str = "NO_LEAD_TIME"
-    """WITHIN_LEAD_TIME, BEYOND_LEAD_TIME or NO_LEAD_TIME.
-
-    A SECOND, INDEPENDENT signal, not a fallback for ``overdueStatus``. One says
-    whether the line passed the date somebody promised on the PO; this says
-    whether it has taken longer than the material's planned delivery time. They
-    can disagree on the same row and neither overrides the other.
-    """
-
     declaration_status: Literal["Required", "Completed", "Flagged", "Historical"] = (
         "Required"
     )
@@ -320,12 +348,7 @@ class RepairChain(I8Model):
     this is null on every Gamsberg line."""
 
     days_elapsed: int | None = None
-    """Raised to today. What ``leadTimeStatus`` is measured on."""
-
-    days_over_lead_time: int | None = None
-    """Positive once past the planned time, negative while inside it, null when
-    there is no lead time to measure against. Null rather than 0: "nobody told
-    us how long this takes" must not average in as "finished exactly on time"."""
+    """Raised to today."""
 
     days_in_current_stage: int | None = None
     days_remaining_in_repair: int | None = None
@@ -333,10 +356,38 @@ class RepairChain(I8Model):
 
     raised_at: date | None = None
     po_issued_at: date | None = None
+
+    pr_raised_at: date | None = None
+    """EBAN.BADAT of this line's requisition: the day the part was asked for.
+
+    The register has held it since 27-Oct-2026 (``RepairLine.pr_requested_on``,
+    filled for the repair and the new-purchase half alike) and served it only
+    inside the lifecycle timeline. The detail page needs it as a fact of its
+    own: until 11-Dec-2026 that row showed the PO's date under the label "Open
+    since", which answers a different question from the one a reader asking
+    "when was this raised?" is asking.
+
+    Null when the line has no requisition at all -- a framework-order line
+    released against a contract, which is 1,799 of the 1,946 new-purchase PO
+    lines on the 2-Dec-2026 copy. That is not a missing date; no PR was ever
+    raised, and the screen says so in those words."""
+
     sent_to_vendor_at: date | None = None
     expected_return: date | None = None
 
     ordered_qty: Decimal = Decimal(0)
+    """EKPO.MENGE -- how many were asked for. Zero on a requisition with no PO
+    yet: nothing has been ordered, which is not the same as ordering none."""
+
+    received_qty: Decimal = Decimal(0)
+    """How many came back: MSEG 101 less 102, less 122 (returned to the vendor)
+    plus 123.
+
+    Served since 11-Dec-2026 because ``qtyUnderRepair`` alone could no longer
+    tell two closed lines apart. It is forced to zero once SAP marks a line
+    "Delivery completed", so a line that came back in full and a line SAP shut
+    with nothing received both read 0 outstanding. This is the number that
+    separates them -- 826 lines and 1,219 units on the 2-Dec-2026 copy."""
     unit: str | None = None
     repair_cost: Decimal | None = None
     """Net order price of the repair line (EKPO.NETPR) -- what this repair
@@ -433,7 +484,12 @@ class RepairChain(I8Model):
       could ever name it;
     * ``Non-AI`` -- raised without the assistant, and either before the cutover
       or still waiting for a price, so there is no verdict to show;
-    * ``We disagree`` / ``No concern`` / ``Not enough to tell`` -- judged.
+    * ``We disagree`` / ``No concern`` -- judged, with a view;
+    * **empty** -- judged, but SAP did not hold enough to reach one. Served
+      blank since 9-Dec-2026 rather than "Not enough to tell". Deliberately
+      NOT "No concern": that would claim a check that could not be made on
+      502 of 2,088 new purchases. The line's own page still says what
+      happened.
 
     Null while ``I8_ASSISTANT_VERDICT_ENABLED`` is off, which is how every
     caller that predates this column keeps the register it had."""
@@ -447,8 +503,34 @@ class RepairChain(I8Model):
     the findings."""
 
     verdict_findings: tuple[dict, ...] = ()
-    """Headline, detail and evidence per finding -- what the line's own page
-    shows under "what we would have said"."""
+    """Headline, detail, evidence and -- since 9-Dec-2026 -- the ``table`` of
+    documents the finding was reached from, per finding. What the line's own
+    page shows under "what we would have said".
+
+    ``table`` is ``{columns, rows, total, note}``, already formatted: the
+    screen renders it and works nothing out. Null on a finding with no
+    documents to show, and on every finding written before 9-Dec-2026."""
+
+    verdict_avoided_value: Decimal | None = None
+    """What a questioned decision would have avoided spending, on the two rules
+    that name a cost (9-Dec-2026).
+
+    * enough on the shelf -- the whole purchase: quantity x unit price
+    * repair dearer than new -- the excess only: quantity x (repair - new)
+
+    Null on every other line, including one questioned on no priced rule and
+    one with no price to work from.
+
+    **Carries no currency, because the figures behind it do not.** The unit
+    price is the purchase order's, in the vendor's currency; the new price is
+    MBEW's, in the plant's local one. Nothing converts, and on the second rule
+    the subtraction can therefore be mixing two. Shown per line and never
+    totalled; see `repair_cost_currency`, which exists for the same reason."""
+
+    verdict_figures: VerdictFigures | None = None
+    """The day's figures the verdict rests on. Stored since the table was
+    built and served since 9-Dec-2026: the card could say "we disagree"
+    without ever saying what it had looked at."""
 
     verdict_captured: str | None = None
     """``Captured`` where the shelf was read within the hour of the line being
@@ -487,7 +569,6 @@ class RegisterMeta(I8Model):
     overdue_lines: int
     no_due_date_lines: int
     lines_with_lead_time: int
-    lines_beyond_lead_time: int
     lines_on_eighty_series: int
     lines_with_po_header: int
     lines_corroborated_by_doc_type: int
@@ -589,10 +670,6 @@ class RegisterViewCounts(I8Model):
     at_vendor: int
     not_ordered: int = 0
     """Repair PRs with no PO yet. 0 while ``I8_REPAIR_REQUESTS_ENABLED`` is off."""
-    needs_look: int = 0
-    """Rows whose part the register noticed something about (1-Dec-2026). 0
-    while the unified register is off: the signals read a history that is only
-    assembled then."""
 
 
 class RegisterResponse(I8Model):
@@ -632,15 +709,6 @@ class MaterialHistoryItem(I8Model):
     value: Decimal | None = None
 
 
-class RegisterSignal(I8Model):
-    """One thing the register noticed about this part, and what says so."""
-
-    code: str
-    headline: str
-    detail: str
-    evidence: list[str] = []
-
-
 #: Whether the reservation assistant raised a line. Here rather than in the
 #: router because the mapper sets it and the router filters on it, and the
 #: mapper cannot import the router.
@@ -652,10 +720,6 @@ ASSISTANT_USES: frozenset[str] = frozenset({ASSISTANT_AI, ASSISTANT_NON_AI})
 class RepairDetail(I8Model):
     line: RepairChain
     timeline: list[LifecycleStage]
-    signals: list[RegisterSignal] = []
-    """What the register noticed about this part. Empty is the normal case and
-    means nothing is wrong, not that nothing was checked -- the screen says so
-    in those words."""
     material_history: list[MaterialHistoryItem] = []
     """Everything asked for on this material, newest first -- repairs and
     purchases together. Empty from a backend that predates it, and empty where

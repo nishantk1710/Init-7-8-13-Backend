@@ -123,6 +123,9 @@ class PoContribution:
     po_number: str
     po_item: str
     created_on: date | None
+    promised: date | None
+    """When the vendor said it would arrive -- the date a reader checks the
+    working against, and the reason a line counted or did not."""
     ordered: Decimal
     state: str
     received_before: Decimal
@@ -183,9 +186,8 @@ def dependable_po_as_of(lines: list[PoLine], day: date) -> tuple[Decimal, int]:
     """``(open quantity, lines)`` at the start of ``day``, counting only supply
     the buyer could actually have relied on.
 
-    I08's own, and the reason it exists is the lesson
-    :mod:`app.initiatives.i8.signals` paid for: an order that has blown its
-    promised date is not supply, it is a problem. Of 44 open repair PO lines on
+    I08's own, and the reason it exists is a lesson paid for once already: an
+    order that has blown its promised date is not supply, it is a problem. Of 44 open repair PO lines on
     the 19-Nov-2026 prod analysis, 21 were overdue and 19 had never been given
     a date -- so "something was already on order" is true of most purchases and
     says nothing about whether raising another was wrong.
@@ -223,6 +225,15 @@ def po_contributions(lines: list[PoLine], day: date) -> list[PoContribution]:
 
     The note is written to be read by a buyer looking at their own line, not by
     whoever wrote the rule.
+
+    **``counted`` sums to :func:`dependable_po_as_of`, not to**
+    :func:`open_po_as_of`. This is the working shown under the rule that fires
+    on the dependable figure, so the two have to agree: a reader who adds the
+    column up and gets a bigger number than the headline stops believing the
+    headline. It did NOT agree until 9-Dec-2026 -- the late and undated tests
+    were added to ``dependable_po_as_of`` after the 19-Nov prod analysis and
+    never reached here, and on that data 21 of 44 open lines were late and 19
+    had no date at all, so the two figures were far apart.
     """
     out: list[PoContribution] = []
     for line in sorted(lines, key=lambda x: (x.created_on or date.max, x.po_number, x.po_item)):
@@ -240,11 +251,22 @@ def po_contributions(lines: list[PoLine], day: date) -> list[PoContribution]:
                 if received >= line.ordered
                 else "Closed since without the rest arriving: nothing more was coming"
             )
+        # The two dating tests BELOW the receipt test on purpose: a line that
+        # had already arrived does not count because it had arrived, and that
+        # is what its reader needs told. Only a line still owing anything gets
+        # judged on its date.
+        elif line.promised is None:
+            counted, note = ZERO, "No date ever promised: not supply to rely on"
+        elif line.promised < day:
+            counted, note = (
+                ZERO,
+                f"Promised {line.promised}, so already late that day: a problem, not supply",
+            )
         elif line.state is PoState.CLOSED:
             note = "Closed since: counts only what it went on to receive"
         out.append(
             PoContribution(
-                line.po_number, line.po_item, line.created_on, line.ordered,
+                line.po_number, line.po_item, line.created_on, line.promised, line.ordered,
                 line.state.value, received, counted, note,
             )
         )

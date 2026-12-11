@@ -38,6 +38,7 @@ from app.initiatives.i13.act.service import (
 )
 from app.initiatives.i13.act_exception_store import SqlExceptionRepository
 from app.initiatives.i13.act_hod_provider import ConfigEscalationRecipientProvider
+from app.initiatives.i13.act_owner import load_creator_aliases, notification_aliases, parse_system_users
 from app.initiatives.i13.act_requester_directory import named_requesters_by_session, parse_requester_recipients
 from app.initiatives.i13.config import I13Config
 from app.initiatives.i13.consumption_attribution import ConsumptionAttributionService
@@ -68,9 +69,28 @@ logger = get_logger(__name__)
 
 
 def _notification_port(db: Session, config: I13Config) -> SharedNotificationPort:
-    """The shared notification service, told which Entra user each SAP requester name stands for
-    (``I13_REQUESTER_RECIPIENTS``), so the requester's "Confirm Exception" reaches their inbox."""
-    return SharedNotificationPort(db, identity_aliases=parse_requester_recipients(config.escalation.requester_recipients_raw))
+    """The shared notification service, told which Entra user each owner name stands for: the SAP users whose
+    UserDetailsSet e-mail a signed-in user shares (``act_owner``), and ``I13_REQUESTER_RECIPIENTS`` over them,
+    so the owner's "Confirm Exception" reaches their inbox."""
+    return SharedNotificationPort(
+        db,
+        identity_aliases=notification_aliases(
+            parse_requester_recipients(config.escalation.requester_recipients_raw), load_creator_aliases(db)
+        ),
+    )
+
+
+def _hod_provider(config: I13Config) -> ConfigEscalationRecipientProvider:
+    return ConfigEscalationRecipientProvider.from_config_string(config.escalation.hod_recipients_raw)
+
+
+def _owner_rules(config: I13Config) -> dict:
+    """detect_exceptions' owner arguments: the system accounts that never own one, and -- unless
+    ``I13_OWNERLESS_TO_HOD`` is off -- the HOD an exception with no owner goes straight to."""
+    return {
+        "system_users": parse_system_users(config.escalation.system_users_raw),
+        "escalation_recipient_provider": _hod_provider(config) if config.escalation.ownerless_to_hod else None,
+    }
 
 
 def run_escalations(
@@ -90,9 +110,7 @@ def run_escalations(
     return process_escalations(
         as_of_time,
         repository=SqlExceptionRepository(db),
-        escalation_recipient_provider=ConfigEscalationRecipientProvider.from_config_string(
-            config.escalation.hod_recipients_raw
-        ),
+        escalation_recipient_provider=_hod_provider(config),
         notification_port=_notification_port(db, config),
         limit=limit,
         plants=plants,
@@ -270,6 +288,7 @@ def run_detection(
         not_issued_days=config.watch.gr_not_issued_threshold_days,
         final_issued=_final_issued(reservation_rows),
         no_plan_eligible=eligible,
+        **_owner_rules(config),
     )
 
 
@@ -337,7 +356,10 @@ def _run_detection_stored(
     work = WorkTables(snapshot.version)
     attributor = ConsumptionAttributionService(cost_centre_enabled=config.attribution.cost_centre_enabled)
 
-    totals = {"created": 0, "reused": 0, "resolved": 0, "routed": 0}
+    totals = {"created": 0, "reused": 0, "resolved": 0, "routed": 0, "reassigned": 0, "to_hod": 0}
+    # Read once for the whole run, not once per slice.
+    notification_port = _notification_port(db, config)
+    owner_rules = _owner_rules(config)
     covered_plans: set[int] = set()
     ranges = snapshot.material_ranges(material=material, plant=plant)
 
@@ -354,7 +376,7 @@ def _run_detection_stored(
             ledger_entries=ledger_entries,
             plans=slice_plans,
             repository=SqlExceptionRepository(db),
-            notification_port=_notification_port(db, config),
+            notification_port=notification_port,
             plan_breach_grace_days=config.exceptions.plan_breach_grace_days,
             requester_response_days=config.escalation.requester_response_days,
             quantity_decision_records=quantity_records,
@@ -367,6 +389,7 @@ def _run_detection_stored(
             not_issued_days=config.watch.gr_not_issued_threshold_days,
             final_issued=_final_issued(reservation_rows),
             no_plan_eligible=no_plan_eligible,
+            **owner_rules,
         )
         for name in totals:
             totals[name] += getattr(result, name)

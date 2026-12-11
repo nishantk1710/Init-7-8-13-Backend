@@ -38,6 +38,7 @@ from sqlalchemy.orm import Session
 from app.initiatives.i8.assistant_verdict import store
 from app.initiatives.i8.assistant_verdict.preview import build_facts
 from app.initiatives.i8.assistant_verdict.rules import (
+    EvidenceTable,
     Finding,
     LineFacts,
     RULE_CODES,
@@ -63,7 +64,18 @@ ZERO = Decimal("0")
 #: rules as of 8-Dec-2026: the five in :data:`~.rules.RULE_CODES`, with supply
 #: counted only while it is inside the date the vendor promised and stock only
 #: against a maintained reorder point.
-RULE_DATE = "2026-12-08"
+#:
+#: 9-Dec-2026: no rule changed, but every finding now carries the documents it
+#: was reached from, and the working under "already on order" was corrected --
+#: it had gone on explaining the looser open-order figure after the rule moved
+#: to the dependable one. Bumped so the rows already judged are written again
+#: WITH their working, rather than a line raised today showing its orders and
+#: the line beside it showing a bare assertion.
+RULE_DATE = "2026-12-09b"
+#: The ``b`` is a second bump on the same day. No rule changed -- the stock
+#: working's closing sum was reworded off "less -3" -- but the sentence is
+#: stored on the row, so rows already judged have to be written again to pick
+#: it up. Cheaper than a migration and it uses the machinery that exists.
 
 
 def rule_version() -> str:
@@ -98,6 +110,15 @@ def _has_price(facts: LineFacts) -> bool:
 
 
 def _capture_kind(facts: LineFacts, rewound: bool) -> str:
+    """Which of the two the day's figures are.
+
+    ``rewound`` is "a movement was posted on or after this line's day", so
+    ``Captured`` means **nothing has moved since** and today's balance is
+    still that day's -- not, as the name suggests, that somebody read it
+    within the hour. Worth knowing before either word is shown to a reader:
+    a repair whose own 541 posted the same day (2,701 of 2,985) always reads
+    ``Rebuilt``, and a month-old line on a dormant part reads ``Captured``.
+    """
     return CAPTURE_REBUILT if rewound else CAPTURE_CAPTURED
 
 
@@ -128,14 +149,22 @@ def _row(facts: LineFacts, *, rewound: bool) -> dict:
     }
 
 
-def _facts_from(row, cfg: I8Settings) -> LineFacts:
+def _facts_from(row, cfg: I8Settings, inputs=None) -> LineFacts:
     """A stored row read back as rules input.
 
     ``peers`` is deliberately empty. The lines that were in flight beside this
     one are long settled by the time a price arrives, and looking at them now
     would judge the decision against a world that did not exist when it was
     taken. What the first sitting saw is carried forward instead.
+
+    ``inputs`` is the opposite case and is passed where there is one. The
+    DOCUMENTS behind a rule -- which orders, promised when -- are still the
+    same documents, and a row whose verdict is being written again after a
+    rule change would otherwise show a bare assertion where a line captured an
+    hour ago shows its working. The figures stay the stored ones either way;
+    only the working is rebuilt, and it says so when the two no longer agree.
     """
+    part = (row.material, row.plant or "")
     return LineFacts(
         key=f"PR-{row.requisition}-{row.requisition_item}",
         line_type=row.line_type,
@@ -157,6 +186,22 @@ def _facts_from(row, cfg: I8Settings) -> LineFacts:
         line_value=row.line_value,
         new_price=row.new_price,
         peers=(),
+        po_lines=inputs.po_lines.get(part, []) if inputs else (),
+        moves=inputs.moves.get(part, []) if inputs else (),
+        stock_today=inputs.stock.get(part) if inputs else None,
+    )
+
+
+def _table_of(raw) -> EvidenceTable | None:
+    """A stored working read back. Absent on every row written before
+    9-Dec-2026, which simply have none to show."""
+    if not raw:
+        return None
+    return EvidenceTable(
+        columns=tuple(raw.get("columns", ())),
+        rows=tuple(tuple(r) for r in raw.get("rows", ())),
+        total=raw.get("total"),
+        note=raw.get("note"),
     )
 
 
@@ -170,6 +215,10 @@ def _carried(row) -> tuple[Finding, ...]:
             headline=f["headline"],
             detail=f["detail"],
             evidence=tuple(f.get("evidence", ())),
+            # Carried, not rebuilt. A repair is judged twice and the second
+            # sitting holds no documents -- without this the working written
+            # at capture would vanish the moment a price arrived.
+            table=_table_of(f.get("table")),
         )
         for f in json.loads(row.findings_json)
     )
@@ -231,19 +280,10 @@ def capture_new_lines(
 
 
 def _as_json(findings) -> str | None:
-    if not findings:
-        return None
-    return json.dumps(
-        [
-            {
-                "code": f.code,
-                "headline": f.headline,
-                "detail": f.detail,
-                "evidence": list(f.evidence),
-            }
-            for f in findings
-        ]
-    )
+    """The stored shape, from :func:`store.findings_json`. Kept as a name here
+    because the capture path reads better for it; the shape itself lives in
+    one place only."""
+    return store.findings_json(findings)
 
 
 def judge_waiting(
@@ -277,14 +317,20 @@ def judge_waiting(
             row.raised_on is not None
             and (today - row.raised_on).days >= cfg.assistant_verdict_price_wait_days
         )
-        if not has_price and not waited_out:
+        # Only a REPAIR waits. The gate used to apply to every row in the
+        # queue, and a requeue puts new purchases in it too -- so after a rule
+        # bump 60 new purchases sat at "Awaiting price" for a figure none of
+        # their rules reads, until the 60-day wait timed them out
+        # (9-Dec-2026). _needs_a_price says the same thing about the facts;
+        # here it has to be read off the row, which is all this path holds.
+        if row.line_type == REPAIR and not has_price and not waited_out:
             continue
 
         if has_price:
             row.line_value = line_value
             row.new_price = new_price
 
-        facts = _facts_from(row, cfg)
+        facts = _facts_from(row, cfg, inputs)
         verdict = judge_facts(facts, carried=_carried(row))
         store.judge(db, row, verdict, price_checked=has_price, rule_version=rule_version())
         judged += 1

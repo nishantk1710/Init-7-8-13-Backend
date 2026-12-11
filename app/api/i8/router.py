@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from datetime import date
+from decimal import Decimal
 from typing import Annotated, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -25,7 +26,6 @@ from sqlalchemy.orm import Session
 
 from app.api.i8.mappers import (
     material_history,
-    register_signals,
     attestation_item,
     coding_candidate_item,
     coding_candidate_meta,
@@ -71,6 +71,7 @@ from app.api.i8.schemas import (
     SourceTableLoad,
     UniverseDetail,
     UniverseResponse,
+    VerdictFigures,
 )
 from app.core.config import get_settings
 from app.core.db import get_db, get_sessionmaker
@@ -189,11 +190,15 @@ OptionalDbDep = Annotated[Session | None, Depends(optional_db_dependency)]
 
 #: What the register can be sorted by. One entry today; the shape is here so
 #: adding a second is a line rather than a design.
-SORTABLE_FIELDS: frozenset[str] = frozenset({"daysOpen"})
+SORTABLE_FIELDS: frozenset[str] = frozenset({"daysOpen", "avoidedValue"})
 
 
 def _sorted_rows(
-    rows: tuple[RepairLine | RepairRequest, ...], field: str, *, descending: bool
+    rows: tuple[RepairLine | RepairRequest, ...],
+    *,
+    descending: bool,
+    value_of,
+    group_of=None,
 ) -> tuple[RepairLine | RepairRequest, ...]:
     """The rows in the order asked for, PO rows and PR rows together.
 
@@ -212,11 +217,34 @@ def _sorted_rows(
     "open" for any number of days to sort by.
     """
     def key(row: RepairLine | RepairRequest):
-        closed = getattr(row, "line_status", None) == CLOSED
-        value = None if closed else getattr(row, "days_open", None)
-        return (closed, value is None, -value if (descending and value is not None) else value or 0, row.key)
+        group = group_of(row) if group_of else False
+        value = value_of(row)
+        return (
+            group,
+            value is None,
+            -value if (descending and value is not None) else value or 0,
+            row.key,
+        )
 
     return tuple(sorted(rows, key=key))
+
+
+def _days_open_of(row: RepairLine | RepairRequest):
+    """None on a closed line: the register shows it as Received or Closed
+    rather than a count of days, so there is no number to sort it by."""
+    if getattr(row, "line_status", None) == CLOSED:
+        return None
+    return getattr(row, "days_open", None)
+
+
+def _row_avoided_value(row: RepairLine | RepairRequest, stored: dict):
+    """What this row's decision would have avoided, from verdicts in hand.
+
+    Read off the same stored rows the column is served from, so the order a
+    reader sorts into matches the figures they then read. Rows with no verdict
+    -- most of them -- have no value and sort last either way."""
+    key = _row_requisition_key(row)
+    return _avoided_value(stored.get(key)) if key else None
 
 
 def _paginate(
@@ -285,7 +313,6 @@ def _chain(
     cfg: I8Settings,
     lookup: dict[tuple[str, str | None], UniverseRow],
     view: AttestationView | None = None,
-    flagged: frozenset[tuple[str, str | None]] = frozenset(),
 ) -> RepairChain:
     """A register row enriched with its material's stock position.
 
@@ -303,7 +330,6 @@ def _chain(
         new_unit_lead_time_days=row.planned_delivery_days if row else None,
         criticality=row.criticality if row else None,
         declaration=view.declaration_by_line.get(line.key) if view else None,
-        flagged=(line.material_id, line.plant) in flagged,
         **stock_split(row, cfg),
     )
 
@@ -313,7 +339,6 @@ def _request_chain(
     cfg: I8Settings,
     lookup: dict[tuple[str, str | None], UniverseRow],
     view: AttestationView | None = None,
-    flagged: frozenset[tuple[str, str | None]] = frozenset(),
 ) -> RepairChain:
     """A repair PR's register row, with its material's stock position from the
     universe -- the same lookups a PO row gets in :func:`_chain` -- and its
@@ -327,7 +352,6 @@ def _request_chain(
         new_unit_lead_time_days=row.planned_delivery_days if row else None,
         criticality=row.criticality if row else None,
         declaration=_request_declaration(request, view) if view else None,
-        flagged=(request.material_id, request.plant) in flagged,
         **stock_split(row, cfg),
     )
 
@@ -376,13 +400,40 @@ VERDICT_AWAITING_PRICE = "Awaiting price"
 
 #: The judged outcomes, in the words the TL chose (8-Dec-2026). "We disagree"
 #: was his wording and was taken over a softer one on his ruling.
+#: Judged, but there was not enough in SAP to reach a view. Served BLANK since
+#: 9-Dec-2026 (TL's call) rather than as "Not enough to tell".
+#:
+#: It is 502 of 2,088 new purchases on the production copy -- 492 where the
+#: movement history does not reach back to the line's day, 10 where no
+#: purchase order of the part could be dated. It never lands on a repair, so
+#: nothing with a saving on it is affected.
+#:
+#: Blank and NOT "No concern", which was the other way of hiding it: that
+#: would have the screen say "we checked, nothing is wrong" on 502 lines where
+#: the shelf could not be seen at all. Blank claims nothing. The hover still
+#: says what happened, so a reader who asks gets a straight answer.
+VERDICT_NOTHING_TO_SAY = ""
+
 VERDICT_WORDS = {
     "QUESTIONED": "We disagree",
     "NO_CONCERN": "No concern",
-    "CANNOT_TELL": "Not enough to tell",
+    "CANNOT_TELL": VERDICT_NOTHING_TO_SAY,
     "VIA_ASSISTANT": VERDICT_NOT_APPLICABLE,  # unreachable: a session shows its ID
 }
 
+#: What the ``verdict`` filter offers, in the order the dropdown lists them:
+#: every word the column can print, worst news first.
+#:
+#: A line the assistant raised is deliberately NOT here. Its column shows a
+#: session ID, not a word, and there is no sensible dropdown entry for "one of
+#: 2,400 different IDs" -- ``assistantUse=AI`` is the filter that finds those,
+#: and it already existed when this one was asked for (9-Dec-2026).
+VERDICT_FILTER_WORDS = (
+    VERDICT_WORDS["QUESTIONED"],
+    VERDICT_WORDS["NO_CONCERN"],
+    VERDICT_AWAITING_PRICE,
+    VERDICT_NOT_APPLICABLE,
+)
 
 
 def _with_verdicts(
@@ -407,8 +458,26 @@ def _with_verdicts(
     for chain in chains:
         key = _requisition_key(chain)
         row = stored.get(key) if key else None
-        out.append(chain.model_copy(update=_verdict_update(chain, row)))
+        out.append(chain.model_copy(update=_verdict_update(chain, _served(row, cfg))))
     return out
+
+
+def _served(row, cfg: I8Settings):
+    """The stored row, or None where this environment does not serve it.
+
+    A row raised before THIS environment's cutover is dropped (9-Dec-2026):
+    rows written before the cutover moved hold figures that were rewound
+    rather than read, and the register must not show a calculated figure as a
+    reading. The row keeps its place in the table -- it is still a record of
+    that day -- and the line simply reads NA.
+
+    Used by BOTH the column and the ``verdict`` filter, for the same reason
+    :func:`_verdict_word` is: a filter that decided this for itself would
+    stop agreeing with the column it filters.
+    """
+    if row is None or row.raised_on is None:
+        return row
+    return None if row.raised_on < cfg.assistant_verdict_cutover else row
 
 
 def _requisition_key(chain: RepairChain) -> tuple[str, str] | None:
@@ -424,25 +493,144 @@ def _requisition_key(chain: RepairChain) -> tuple[str, str] | None:
     return (ref.document_number.strip(), ref.line.strip())
 
 
-def _verdict_update(chain: RepairChain, row) -> dict:
-    if row is not None and row.session_id:
-        return {"verdict": row.session_id, "verdict_captured": row.capture_kind}
+def _row_requisition_key(row: RepairLine | RepairRequest) -> tuple[str, str] | None:
+    """:func:`_requisition_key` for a row the register has not made a chain of
+    yet -- which is every row, while the filters are still narrowing.
 
+    It has to read the two kinds separately because they name the requisition
+    differently: a PO row carries the PR it came from, a PR row IS the PR.
+    These are the same two fields :func:`mappers` builds ``repair_pr`` from,
+    so the key a row is filtered by is the key its chain is later read by.
+    """
+    if isinstance(row, RepairRequest):
+        number, item = row.purchase_requisition, row.item
+    else:
+        number, item = row.pr_number, row.pr_item
+    if not number or not item:
+        return None
+    return (number.strip(), item.strip())
+
+
+def _verdict_word(row) -> str:
+    """What the Session / Verdict column prints for a stored row, or for the
+    absence of one.
+
+    The ONE place the word is decided, because two callers need it and must
+    never disagree: the page, which hangs it on the chain it serves, and the
+    ``verdict`` filter, which has to know it for every matching row before the
+    page is cut. A filter that worked the word out a second way would quietly
+    stop agreeing with the column it filters the day either side changed.
+    """
     if row is None:
         # Never captured: raised before the cutover, or this hour's capture has
         # not reached it. Either way there is no verdict and never will be for
         # the first case, which is what NA says. Whether the assistant saw it
         # is the tag column's business now, not this one's.
-        return {"verdict": VERDICT_NOT_APPLICABLE}
-
+        return VERDICT_NOT_APPLICABLE
+    if row.session_id:
+        # The assistant raised it: the column shows the session, not a word.
+        return row.session_id
     if row.status != "JUDGED":
         # Captured, waiting for its purchase order to bring a price. Only a
         # repair ever gets here -- no new-purchase rule needs a price.
-        return {"verdict": VERDICT_AWAITING_PRICE, "verdict_captured": row.capture_kind}
+        return VERDICT_AWAITING_PRICE
+    return VERDICT_WORDS.get(row.outcome or "", VERDICT_NOT_APPLICABLE)
+
+
+def _row_verdict_word(row: RepairLine | RepairRequest, stored: dict) -> str:
+    """The word a row's Verdict column will print, read off verdicts already
+    in hand. No query: the caller reads the table once for the whole filter."""
+    key = _row_requisition_key(row)
+    return _verdict_word(stored.get(key) if key else None)
+
+
+#: The two rules that name a cost, and how each turns into one. Ruled by the
+#: TL on 9-Dec-2026, which is also why the other three rules went: a finding
+#: nobody can put a figure on is an argument, not a finding.
+STOCK_COVERED = "STOCK_COVERED"
+DEARER_THAN_NEW = "DEARER_THAN_NEW"
+
+
+def _avoided_value(row) -> Decimal | None:
+    """What a questioned decision would have avoided spending.
+
+    Avoided cost, NOT money recovered: the purchase happened and nobody got
+    anything back. The column is worded to match.
+
+    Worked out from the figures stored on the day rather than kept in a column
+    of its own, so it cannot drift from them -- every input is frozen, so the
+    answer is too, and no migration was needed to add it.
+
+    One value per line, never one per rule. Only one of the two can apply to a
+    given line anyway -- the first is a new-purchase rule and the second a
+    repair rule -- but the point stands if a third is ever added: two rules
+    firing on one line does not mean two purchases were avoidable.
+    """
+    if row is None or row.status != "JUDGED" or row.outcome != "QUESTIONED":
+        return None
+    quantity = row.quantity
+    if quantity is None or quantity <= 0:
+        return None
+    codes = set(row.rule_codes)
+
+    if STOCK_COVERED in codes:
+        # The whole purchase: it need not have been raised at all. The order's
+        # own price where it has one -- a new purchase is judged before its PO
+        # exists, so often it does not -- else what SAP says one costs.
+        price = row.line_value if row.line_value is not None else row.new_price
+        return quantity * price if price and price > 0 else None
+
+    if DEARER_THAN_NEW in codes:
+        # The EXCESS only. Repairing was not itself avoidable; paying more than
+        # a replacement was. The rule cannot fire without both figures.
+        if row.line_value is None or row.new_price is None:
+            return None
+        return quantity * (row.line_value - row.new_price)
+
+    return None
+
+
+def _verdict_figures(row) -> VerdictFigures:
+    """The day's figures, as they were written down. Served on every stored
+    row, judged or not: a line still waiting for its price has a shelf and an
+    order book behind it, and those are what a reader wants to see while the
+    verdict is still pending."""
+    return VerdictFigures(
+        day=row.raised_on,
+        day_basis=row.raised_on_basis,
+        stock_on_day=row.stock_on_day,
+        stock_is_floor=row.stock_is_floor,
+        stock_condition_unknown=row.stock_condition_unknown,
+        reorder_point=row.reorder_point,
+        open_po_on_day=row.open_po_on_day,
+        open_po_lines=row.open_po_lines,
+        open_po_all=row.open_po_all,
+        po_dating_known=row.po_dating_known,
+        line_value=row.line_value,
+        new_price=row.new_price,
+    )
+
+
+def _verdict_update(chain: RepairChain, row) -> dict:
+    word = _verdict_word(row)
+
+    if row is None:
+        return {"verdict": word}
+
+    figures = _verdict_figures(row)
+    avoided = _avoided_value(row)
+
+    if row.session_id:
+        return {"verdict": word, "verdict_captured": row.capture_kind, "verdict_figures": figures}
+
+    if row.status != "JUDGED":
+        return {"verdict": word, "verdict_captured": row.capture_kind, "verdict_figures": figures}
 
     findings = row.findings or ()
     return {
-        "verdict": VERDICT_WORDS.get(row.outcome or "", VERDICT_NOT_APPLICABLE),
+        "verdict": word,
+        "verdict_figures": figures,
+        "verdict_avoided_value": avoided,
         "verdict_headline": findings[0]["headline"] if findings else row.reason,
         "verdict_rules": tuple(row.rule_codes),
         "verdict_findings": tuple(findings),
@@ -692,6 +880,16 @@ def get_register(
             "until somebody uses the assistant."
         ),
     ),
+    verdict: str | None = Query(
+        None,
+        description=(
+            "The word the Session / Verdict column shows: We disagree, No "
+            "concern, Awaiting price or NA. Matched "
+            "case-insensitively. A line the assistant raised shows its "
+            "session ID rather than a word and matches none of these -- "
+            "assistantUse=AI is the filter for those."
+        ),
+    ),
     aging_bucket: str | None = Query(None, alias="agingBucket"),
     stage_aging_bucket: str | None = Query(
         None,
@@ -721,10 +919,11 @@ def get_register(
         None,
         alias="raisedFrom",
         description=(
-            "Earliest raised date, inclusive (YYYY-MM-DD). A PO line is dated "
-            "by EKPO.ERDAT, a repair PR with no PO by EBAN.BADAT -- the same "
-            "clock daysOpen counts from. A row SAP gave no date is left out "
-            "while either end of the window is set (9-Dec-2026)."
+            "Earliest raised date, inclusive (YYYY-MM-DD). Every line is "
+            "dated by its requisition (EBAN.BADAT) -- the same clock daysOpen "
+            "counts from. A line raised from no requisition has no raised date "
+            "and is left out while either end of the window is set: it is "
+            "dateless, not early or late (11-Dec-2026)."
         ),
     ),
     raised_to: date | None = Query(
@@ -795,10 +994,6 @@ def get_register(
     # `lines` feeds open_repair_index and through it the reservation
     # assistant's "is a repair already open for this part"; joining them any
     # earlier would let a new purchase answer that question.
-    # Which parts the signals have something to say about. Precomputed on the
-    # snapshot, so marking a row costs a set lookup rather than running the
-    # rules per row, and the view can be counted before it is applied.
-    flagged = snapshot.flagged_materials if cfg.unified_register_enabled else frozenset()
     lines = snapshot.lines
     if cfg.unified_register_enabled and snapshot.purchase_lines:
         lines = tuple(lines) + tuple(snapshot.purchase_lines)
@@ -823,6 +1018,20 @@ def get_register(
     # vendor that only appears on closed lines would come back empty on the
     # open register. A repair PR with no PO has nothing SAP can have closed,
     # so "closed" empties the PR rows rather than filtering them.
+    # The stored verdicts, read at most once per request and only when
+    # something asks for them -- the verdict filter, or sorting on what a
+    # decision would have avoided. Both need a value for every matching row
+    # before the page is cut, and both must agree with the column, so they
+    # share one read and one gate.
+    verdict_rows_cache: dict | None = None
+
+    def _verdict_rows() -> dict:
+        nonlocal verdict_rows_cache
+        if verdict_rows_cache is None:
+            raw = verdict_store.read_all(db) if cfg.assistant_verdict_enabled else {}
+            verdict_rows_cache = {k: v for k, v in raw.items() if _served(v, cfg) is not None}
+        return verdict_rows_cache
+
     wanted_line_status = (line_status or "open").strip().lower()
     if wanted_line_status not in {"open", "closed", "all"}:
         raise HTTPException(
@@ -936,6 +1145,35 @@ def get_register(
         requests = tuple(
             r for r in requests if _request_assistant_use(r, view).lower() == wanted_use
         )
+    if verdict:
+        # Case-insensitively against the served words, as assistantUse above:
+        # "na" from a hand-typed URL works like the "NA" the chip sends.
+        wanted_verdict = verdict.strip().lower()
+        if wanted_verdict not in {w.lower() for w in VERDICT_FILTER_WORDS}:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"verdict must be one of {', '.join(VERDICT_FILTER_WORDS)} "
+                    f"-- not {verdict!r}"
+                ),
+            )
+        # The whole verdict table in ONE query, read here rather than on the
+        # page. Every row's word has to be known before the page is cut, or
+        # the filter would narrow the 25 rows a page already holds and call
+        # the other twelve thousand filtered out -- the same mistake the sort
+        # below is written the way it is to avoid.
+        #
+        # Only when the filter is actually used: an unfiltered register still
+        # reads verdicts by key, for its page alone, and pays nothing for this.
+        # Through the same gate the column uses, or the filter would offer a
+        # verdict the row no longer shows.
+        stored = _verdict_rows()
+        lines = tuple(
+            line for line in lines if _row_verdict_word(line, stored).lower() == wanted_verdict
+        )
+        requests = tuple(
+            r for r in requests if _row_verdict_word(r, stored).lower() == wanted_verdict
+        )
     if stage_aging_bucket:
         bands = cfg.aging_band_boundaries_list
         lines = tuple(
@@ -1042,7 +1280,6 @@ def get_register(
         "undeclared": lambda line: _declaration_status_of(line, view) == "Required",
         "atVendor": lambda line: line.line_status == OPEN and line.repair_status == "At Vendor",
         "notOrdered": lambda line: False,
-        "needsLook": lambda line: (line.material_id, line.plant) in flagged,
     }
     view_counts = RegisterViewCounts(
         all=len(lines) + len(requests),
@@ -1051,8 +1288,6 @@ def get_register(
         + sum(1 for r in requests if _request_declaration_status(r, view) == "Required"),
         at_vendor=sum(1 for line in lines if view_tests["atVendor"](line)),
         not_ordered=len(requests),
-        needs_look=sum(1 for line in lines if view_tests["needsLook"](line))
-        + sum(1 for r in requests if (r.material_id, r.plant) in flagged),
     )
     if quick_view:
         test = view_tests.get(quick_view)
@@ -1063,8 +1298,6 @@ def get_register(
                 detail=f"Unknown view {quick_view!r}; use one of {', '.join(view_tests)}.",
             )
         lines = tuple(line for line in lines if test(line))
-        if quick_view == "needsLook":
-            requests = tuple(r for r in requests if (r.material_id, r.plant) in flagged)
         if quick_view == "undeclared":
             requests = tuple(r for r in requests if _request_declaration_status(r, view) == "Required")
         elif quick_view != "notOrdered":
@@ -1088,7 +1321,24 @@ def get_register(
                 detail=f"sort must be one of {', '.join(sorted(SORTABLE_FIELDS))}, "
                 f"optionally with a leading '-' -- not {sort!r}",
             )
-        rows = _sorted_rows(rows, field, descending=descending)
+        if field == "avoidedValue":
+            # Needs a value for EVERY matching row before the page is cut, for
+            # the same reason the verdict filter does -- sorting the 25 rows a
+            # page already holds would order each page against itself.
+            judged = _verdict_rows()
+            rows = _sorted_rows(
+                rows,
+                descending=descending,
+                value_of=lambda row: _row_avoided_value(row, judged),
+            )
+        else:
+            rows = _sorted_rows(
+                rows,
+                descending=descending,
+                value_of=_days_open_of,
+                # A closed line after every open one (7-Dec-2026).
+                group_of=lambda row: getattr(row, "line_status", None) == CLOSED,
+            )
 
     page_rows, total = _paginate(rows, page, page_size)
     return RegisterResponse(
@@ -1097,9 +1347,9 @@ def get_register(
             _with_session_references(
                 db,
                 [
-                    _request_chain(row, cfg, lookup, view=view, flagged=flagged)
+                    _request_chain(row, cfg, lookup, view=view)
                     if isinstance(row, RepairRequest)
-                    else _chain(row, cfg, lookup, view, flagged=flagged)
+                    else _chain(row, cfg, lookup, view)
                     for row in page_rows
                 ],
             ),
@@ -1164,9 +1414,6 @@ def get_repair_line(
             material_history=material_history(
                 snapshot.history_for_material(request.material_id, plant=request.plant)
             ),
-            signals=register_signals(
-                snapshot.signals_for_material(request.material_id, plant=request.plant)
-            ),
         )
 
     line = snapshot.line(document, item)
@@ -1190,9 +1437,6 @@ def get_repair_line(
         ),
         material_history=material_history(
             snapshot.history_for_material(line.material_id, plant=line.plant)
-        ),
-        signals=register_signals(
-            snapshot.signals_for_material(line.material_id, plant=line.plant)
         ),
     )
 

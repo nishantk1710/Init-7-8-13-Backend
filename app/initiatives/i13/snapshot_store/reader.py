@@ -39,7 +39,7 @@ from app.initiatives.i13.ledger_compat import (
     legacy_ledger_id,
     matches_document,
 )
-from app.initiatives.i13.ordering import newest_reservation_first
+from app.initiatives.i13.ordering import newest_created_first
 from app.initiatives.i13.plan_vs_issued import PlanVsIssuedRow, from_payload
 from app.initiatives.i13.models import (
     AgingBand,
@@ -135,6 +135,26 @@ class SqlSnapshot:
         """``column`` descending with NULLs last, on SQL Server and Postgres
         alike (neither takes the other's NULLS LAST spelling)."""
         return [case((column.is_(None), 1), else_=0), column.desc()]
+
+    @staticmethod
+    def _created_between(created_from: date | None, created_to: date | None) -> list:
+        """The created-date range (``d2``), both ends inclusive. An item with
+        no created date never matches a range."""
+        clauses = []
+        if created_from is not None:
+            clauses.append(R.d2 >= created_from)
+        if created_to is not None:
+            clauses.append(R.d2 <= created_to)
+        return clauses
+
+    def has_created_dates(self, kind: str) -> bool:
+        """Whether this version stored any created date (``d2``) for ``kind``:
+        a version built before RECORD_LAYOUT 13 has none, so a created-date
+        range over it would match nothing however wide it is."""
+        row = self.db.execute(
+            select(R.id).where(R.version == self.version, R.kind == kind, R.d2.is_not(None)).limit(1)
+        ).first()
+        return row is not None
 
     def _counts(self, clauses: list, column) -> dict[str, int]:
         """How many rows matching ``clauses`` hold each value of ``column`` --
@@ -274,8 +294,9 @@ class SqlSnapshot:
         self, *, plant=None, material=None, oar_only=True,
         procurement_status=None, utilisation_status=None, delivery_status=None,
         has_reservation: bool | None = None, document_keys: set[str] | None = None,
+        created_from: date | None = None, created_to: date | None = None,
     ) -> list:
-        extra = []
+        extra = self._created_between(created_from, created_to)
         # A line no reservation raised is NOT_TRACKED (ledger_compat.procurement_view).
         if has_reservation is True:
             extra.append(R.f2 != "NOT_TRACKED")
@@ -320,6 +341,7 @@ class SqlSnapshot:
         self, *, plant=None, material=None, oar_only=True,
         procurement_status=None, utilisation_status=None, delivery_status=None,
         has_reservation: bool | None = None, document: str | None = None,
+        created_from: date | None = None, created_to: date | None = None,
         limit=None, offset=0,
     ):
         """Newest first: by PR date, else first goods receipt (kinds.lledger's
@@ -328,7 +350,7 @@ class SqlSnapshot:
         filters = dict(
             plant=plant, material=material, oar_only=oar_only, procurement_status=procurement_status,
             utilisation_status=utilisation_status, delivery_status=delivery_status,
-            has_reservation=has_reservation,
+            has_reservation=has_reservation, created_from=created_from, created_to=created_to,
         )
         numbers = document_numbers(document)
         if numbers:
@@ -344,6 +366,7 @@ class SqlSnapshot:
         self, *, plant=None, material=None, oar_only=True,
         procurement_status=None, utilisation_status=None, delivery_status=None,
         has_reservation: bool | None = None, document: str | None = None,
+        created_from: date | None = None, created_to: date | None = None,
     ) -> dict[str, Any]:
         """The procurement view's header: lines in total and by linkage status.
         The total is counted on its own, so a version built before linkage was
@@ -351,7 +374,7 @@ class SqlSnapshot:
         filters = dict(
             plant=plant, material=material, oar_only=oar_only, procurement_status=procurement_status,
             utilisation_status=utilisation_status, delivery_status=delivery_status,
-            has_reservation=has_reservation,
+            has_reservation=has_reservation, created_from=created_from, created_to=created_to,
         )
         numbers = document_numbers(document)
         if numbers:
@@ -382,14 +405,20 @@ class SqlSnapshot:
     def reservation_ledger(
         self, *, material=None, plant=None, reservation_number=None, pr_number=None,
         lifecycle_status=None, oar_only=True, reservation_keys: set[Key] | None = None,
-        excluded_keys: set[Key] | None = None, limit=None, offset=0,
+        excluded_keys: set[Key] | None = None,
+        created_from: date | None = None, created_to: date | None = None,
+        limit=None, offset=0,
     ) -> tuple[list[tuple[ReservationLedgerEntry, str | None]], int]:
         """Ledger entries with their SGTXT. ``reservation_keys`` keeps only
         those (reservation, item) pairs -- the session filter, and the AI
         filter. ``excluded_keys`` drops those pairs -- the Non-AI filter
         (8 Dec 2026), still paged in SQL in the same order.
-        ``lifecycle_status`` is one status or a set of them (any matches)."""
-        extra = []
+        ``lifecycle_status`` is one status or a set of them (any matches).
+        ``created_from`` / ``created_to`` bound RESB-CRDAT (``d2``), inclusive.
+
+        Newest created first (10 Dec 2026), then newest reservation number;
+        a reservation with no created date goes last."""
+        extra = self._created_between(created_from, created_to)
         if excluded_keys:
             extra.append(self._without_reservation_keys(excluded_keys, oar_only=oar_only))
         if lifecycle_status is not None and not isinstance(lifecycle_status, str):
@@ -405,19 +434,22 @@ class SqlSnapshot:
             f1=lifecycle_status, f2=reservation_number or None, f3=pr_number or None, extra=extra,
         )
         if reservation_keys is None:
-            # Newest reservation number first (``newest_reservation_first``):
-            # by length, then text, which is numeric order for SAP's unpadded
-            # RSNUM; a blank number last; one reservation's items in build order.
+            # Newest created first (``newest_created_first``), then newest
+            # reservation number: by length, then text, which is numeric order
+            # for SAP's unpadded RSNUM; a blank number last; one reservation's
+            # items in build order.
             no_number = case((or_(R.f2.is_(None), R.f2 == ""), 1), else_=0)
             rows, total = self._page(
-                clauses, [no_number, func.length(R.f2).desc(), R.f2.desc(), R.seq], limit, offset,
+                clauses,
+                [*self._newest_first(R.d2), no_number, func.length(R.f2).desc(), R.f2.desc(), R.seq],
+                limit, offset,
                 columns=(R.payload, R.text1),
             )
             return [(codec.decode(ReservationLedgerEntry, json.loads(r.payload)), r.text1) for r in rows], total
         rows = self.db.execute(select(R.payload, R.text1).where(*clauses).order_by(R.seq)).all()
         entries = [(codec.decode(ReservationLedgerEntry, json.loads(r.payload)), r.text1) for r in rows]
         entries = [(e, s) for e, s in entries if (e.reservation_number, e.reservation_item) in reservation_keys]
-        entries = newest_reservation_first(entries, key=lambda pair: pair[0])
+        entries = newest_created_first(entries, key=lambda pair: pair[0])
         end = None if limit is None else offset + limit
         return entries[offset:end], len(entries)
 

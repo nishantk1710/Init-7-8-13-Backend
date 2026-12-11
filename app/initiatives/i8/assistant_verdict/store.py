@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import and_, func, or_, select, text
@@ -52,6 +52,19 @@ class StoredVerdict:
     line_value: Decimal | None
     new_price: Decimal | None
 
+    # The rest of the day's record. Stored since 8-Dec-2026 and served since
+    # 9-Dec: the figures a verdict rests on were being kept and never shown,
+    # so the card could say "we disagree" and not say what it had looked at.
+    quantity: Decimal | None
+    """What was asked for. Needed to turn a unit price into what the decision
+    would have avoided."""
+    raised_on: date | None
+    raised_on_basis: str
+    stock_is_floor: bool
+    stock_condition_unknown: bool
+    open_po_all: Decimal | None
+    po_dating_known: bool
+
     @property
     def key(self) -> Key:
         return (self.requisition, self.requisition_item)
@@ -75,6 +88,13 @@ def _of(row: R) -> StoredVerdict:
         open_po_lines=row.open_po_lines,
         line_value=row.line_value,
         new_price=row.new_price,
+        quantity=row.quantity,
+        raised_on=row.raised_on,
+        raised_on_basis=row.raised_on_basis,
+        stock_is_floor=row.stock_is_floor,
+        stock_condition_unknown=row.stock_condition_unknown,
+        open_po_all=row.open_po_all,
+        po_dating_known=row.po_dating_known,
     )
 
 
@@ -105,6 +125,25 @@ def read(db: Session, keys: Iterable[Key]) -> dict[Key, StoredVerdict]:
         for row in db.scalars(select(R).where(_any_of(chunk))):
             out[(row.requisition, row.requisition_item)] = _of(row)
     return out
+
+
+def read_all(db: Session) -> dict[Key, StoredVerdict]:
+    """Every stored verdict, by key, in one query.
+
+    For the register's Verdict filter, which has to know what EVERY matching
+    row's column says before it cuts the page -- a filter applied to the page
+    alone would narrow 25 rows and call the other 12,000 filtered out.
+    :func:`read` asks by key, 200 keys to a query, so asking it the same
+    question would be sixty round trips to answer one dropdown.
+
+    Safe to read whole because of the cutover: only lines raised on or after
+    ``assistant_verdict_cutover`` ever get a row, so this table is a few days
+    of requisitions, not a row per register line. It grows with the days, not
+    with the register.
+    """
+    return {
+        (row.requisition, row.requisition_item): _of(row) for row in db.scalars(select(R))
+    }
 
 
 #: Requisition lines on or after the cutover that carry no verdict row yet.
@@ -189,6 +228,40 @@ def capture(db: Session, rows: Sequence[dict]) -> int:
     return len(rows)
 
 
+def findings_json(findings) -> str | None:
+    """Findings as they are stored. **The only place this shape is written.**
+
+    There were two copies until 9-Dec-2026 -- one here, one in the runner --
+    and when findings gained their ``table`` of documents that morning only
+    the runner's was changed. Every row written through this path silently
+    lost its working, which is exactly the half-applied change the table was
+    added to prevent. One function now, called by both.
+    """
+    if not findings:
+        return None
+    return json.dumps(
+        [
+            {
+                "code": f.code,
+                "headline": f.headline,
+                "detail": f.detail,
+                "evidence": list(f.evidence),
+                "table": (
+                    {
+                        "columns": list(f.table.columns),
+                        "rows": [list(r) for r in f.table.rows],
+                        "total": f.table.total,
+                        "note": f.table.note,
+                    }
+                    if getattr(f, "table", None)
+                    else None
+                ),
+            }
+            for f in findings
+        ]
+    )
+
+
 def judge(db: Session, row: R, verdict, *, price_checked: bool, rule_version: str) -> None:
     """Record the verdict on a row already captured."""
     row.status = STATUS_JUDGED
@@ -196,21 +269,7 @@ def judge(db: Session, row: R, verdict, *, price_checked: bool, rule_version: st
     row.outcome = verdict.outcome
     row.reason = verdict.reason[:400] if verdict.reason else None
     row.rule_codes = "|".join(verdict.codes) or None
-    row.findings_json = (
-        json.dumps(
-            [
-                {
-                    "code": f.code,
-                    "headline": f.headline,
-                    "detail": f.detail,
-                    "evidence": list(f.evidence),
-                }
-                for f in verdict.findings
-            ]
-        )
-        if verdict.findings
-        else None
-    )
+    row.findings_json = findings_json(verdict.findings)
     row.price_checked = price_checked
     row.rule_version = rule_version
 

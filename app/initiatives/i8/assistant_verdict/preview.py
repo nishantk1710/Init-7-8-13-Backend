@@ -158,6 +158,16 @@ def build_facts(inputs: VerdictInputs, cfg: I8Settings) -> list[LineFacts]:
                 stock, floor_hit, type_move = None, False, False
                 open_po, open_lines, open_all = ZERO, 0, ZERO
             else:
+                # Rewound, not read. Taken out on 9-Dec-2026 when the
+                # cutover was going to be the switch-on day, and PUT BACK the
+                # same day: the client demo needs savings over lines already
+                # raised, so the cutover went back to 1-Jan-2024 and reaching
+                # a past day is the whole job again.
+                #
+                # MSEG holds 3.0M movements back to Sep-2013, so the history
+                # is deep. The limit is accuracy, not depth -- measured 98% of
+                # 2026 lines, 93% of 2025, 80% of 2022, 47% of 2018 -- which
+                # is why the cutover sits at 2024 and not earlier.
                 stock, floor_hit, type_move = stock_as_of(inputs.stock.get(part), moves, day)
                 open_po, open_lines = dependable_po_as_of(po_lines, day)
                 open_all, _ = open_po_as_of(po_lines, day)
@@ -191,6 +201,13 @@ def build_facts(inputs: VerdictInputs, cfg: I8Settings) -> list[LineFacts]:
                     line_value=_unit_price(row),
                     new_price=inputs.new_price.get(part),
                     peers=[p for p in peers if p.key != key],
+                    # The documents themselves, so the findings can show their
+                    # working rather than assert a total (9-Dec-2026). Already
+                    # loaded and already in hand here -- the rules were simply
+                    # never given them.
+                    po_lines=po_lines,
+                    moves=moves,
+                    stock_today=inputs.stock.get(part),
                 )
             )
     return facts
