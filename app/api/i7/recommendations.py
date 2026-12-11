@@ -253,10 +253,17 @@ def history_visible():
     return not_(hidden)
 
 
-def _listed_in_app():
+def _listed_in_app(*, include_cold_start: bool = False):
     """Every row the application lists: not a SMOOTH recommendation (``_not_smooth``) and not hidden by history
     (``history_visible``). The one predicate the list, its export and summary, the Overview and the quarterly report
-    figures and lists all apply, so they cannot disagree about which materials exist."""
+    figures and lists all apply, so they cannot disagree about which materials exist.
+
+    ``include_cold_start`` is for the Overview's Stock Item to OAR value views only. Converting a stock item to OAR
+    releases the capital held at the reorder point SAP already has, which needs no demand history, so a cold-start
+    material that is eligible to convert counts there as it does on the Min-Max to OAR page. Every other view
+    (Stock item, OAR to Stock item, the reports) still leaves cold start out."""
+    if include_cold_start:
+        return and_(_not_smooth(), history_visible())
     return and_(_not_smooth(), history_visible(), _not_cold_start())
 
 
@@ -833,7 +840,7 @@ def list_recommendations(
             has_recommended=has_recommended,
             adopted_in_sap=adopted_in_sap,
             value_change=value_change,
-        ).where(_listed_in_app())
+        ).where(_listed_in_app(include_cold_start=value_change in STOCK_TO_OAR_MODE))
     )
     base = (
         _latest_in_window(filtered, generated_from, generated_to)
@@ -944,7 +951,7 @@ def export_recommendations(
             has_recommended=has_recommended,
             adopted_in_sap=adopted_in_sap,
             value_change=value_change,
-        ).where(_listed_in_app())
+        ).where(_listed_in_app(include_cold_start=value_change in STOCK_TO_OAR_MODE))
     )
     ids = session.execute(base.order_by(Recommendation.generated_at.desc(), Recommendation.id.desc())).scalars().all()
     # The Stock item view gets the Stock item layout; the OAR view (and an unfiltered export, which can hold both
@@ -1147,7 +1154,7 @@ def get_recommendation_summary(
             generated_from=None,
             generated_to=None,
             keep_oar_eligible=keep_oar_eligible,
-        ).where(_listed_in_app())
+        ).where(_listed_in_app(include_cold_start=value_change in STOCK_TO_OAR_MODE))
 
     base = _scope(select(Recommendation))
 
