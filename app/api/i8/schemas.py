@@ -370,6 +370,22 @@ class RepairChain(I8Model):
 
     raised_at: date | None = None
     po_issued_at: date | None = None
+
+    pr_raised_at: date | None = None
+    """EBAN.BADAT of this line's requisition: the day the part was asked for.
+
+    The register has held it since 27-Oct-2026 (``RepairLine.pr_requested_on``,
+    filled for the repair and the new-purchase half alike) and served it only
+    inside the lifecycle timeline. The detail page needs it as a fact of its
+    own: until 11-Dec-2026 that row showed the PO's date under the label "Open
+    since", which answers a different question from the one a reader asking
+    "when was this raised?" is asking.
+
+    Null when the line has no requisition at all -- a framework-order line
+    released against a contract, which is 1,799 of the 1,946 new-purchase PO
+    lines on the 2-Dec-2026 copy. That is not a missing date; no PR was ever
+    raised, and the screen says so in those words."""
+
     sent_to_vendor_at: date | None = None
     expected_return: date | None = None
 

@@ -202,6 +202,9 @@ def repair_chain(
         days_remaining_in_repair=line.days_remaining,
         raised_at=line.raised_at,
         po_issued_at=line.po_date,
+        # EBAN.BADAT, read for both halves since 2-Dec-2026. None on a line
+        # with no requisition behind it -- see the field's note in schemas.py.
+        pr_raised_at=getattr(line, "pr_requested_on", None),
         sent_to_vendor_at=line.dispatched_at,
         expected_return=line.due_date,
         ordered_qty=line.ordered_qty,
@@ -317,6 +320,7 @@ def request_chain(
         # as old as the request.
         days_in_current_stage=request.days_open,
         raised_at=request.requested_on,
+        pr_raised_at=request.requested_on,
         unit=request.unit,
         new_unit_lead_time_days=new_unit_lead_time_days,
         criticality=criticality,
