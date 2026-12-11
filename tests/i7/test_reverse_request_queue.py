@@ -28,6 +28,19 @@ def test_a_pending_request_is_listed_with_who_it_waits_for_and_the_material_desc
     assert row.description == stored.description
 
 
+def test_a_listed_request_carries_the_figures_the_conversion_would_zero(session):  # noqa: F811
+    raise_request(session, "REC1")
+
+    [row] = queue.list_requests(session).rows
+
+    _, stored = find_stored(session, "REC1", "1300")
+    assert (row.criticality, row.current_rop, row.current_max_stock) == (stored.criticality, stored.minbe, stored.mabst)
+    if stored.minbe is not None and stored.unit_price is not None and stored.value_currency:
+        assert row.rop_value == stored.minbe * stored.unit_price
+    else:
+        assert row.rop_value is None
+
+
 def test_counts_cover_every_status_and_the_filter_narrows_only_the_rows(session):  # noqa: F811
     pending = raise_request(session, "REC1")
     held = raise_request(session, "REC2")

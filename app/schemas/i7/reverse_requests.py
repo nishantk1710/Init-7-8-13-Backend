@@ -135,6 +135,10 @@ class ReverseRequestListItem(BaseModel):
     chain_index: int
     confidence: str | None
     stock_value: Decimal | None
+    criticality: str | None = None
+    current_rop: Decimal | None = None
+    current_max_stock: Decimal | None = None
+    rop_value: Decimal | None = None
     submitted_by: str
     submitted_at: datetime
     updated_at: datetime
