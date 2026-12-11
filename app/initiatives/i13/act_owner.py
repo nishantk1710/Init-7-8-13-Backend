@@ -86,6 +86,28 @@ def sap_creator(user_id: str | None, patterns: Iterable[str]) -> str | None:
     return key
 
 
+#: What the assistant records as the requester when nobody signed in and nobody
+#: was typed in its Requester box (``UNAUTHENTICATED_LOCAL_USER`` from the
+#: assistant, ``UNAUTHENTICATED-FRONTEND`` from the web app). Nobody's name.
+_PLACEHOLDER_REQUESTER_PREFIX = "UNAUTHENTICATED"
+
+
+def is_placeholder_requester(value: str | None) -> bool:
+    """True for a blank requester or the not-signed-in placeholder: nobody to ask."""
+    key = (value or "").strip().upper()
+    return not key or key.startswith(_PLACEHOLDER_REQUESTER_PREFIX)
+
+
+def assistant_requester(*candidates: str | None) -> str | None:
+    """The first real person among the assistant's requesters, trimmed; None when
+    every one is blank or a placeholder, so the owner search moves on to the
+    goods recipient and then the HOD instead of waiting on nobody (11 Dec 2026)."""
+    for value in candidates:
+        if not is_placeholder_requester(value):
+            return (value or "").strip()
+    return None
+
+
 def is_object_id(value: str | None) -> bool:
     try:
         uuid.UUID((value or "").strip())

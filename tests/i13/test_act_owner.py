@@ -5,12 +5,15 @@ owner changes is handed over with a fresh deadline. And how a SAP user is
 reached: their UserDetailsSet e-mail matched to a signed-in user.
 """
 
+import dataclasses
 from datetime import datetime, timedelta, timezone
 
 from app.initiatives.i13.act.domain import EventType, ExceptionStatus, RoutingStatus
 from app.initiatives.i13.act.service import detect_exceptions, send_requester_reminders
 from app.initiatives.i13.act_owner import (
     OwnerSource,
+    assistant_requester,
+    is_placeholder_requester,
     is_system_user,
     match_sap_users,
     notification_aliases,
@@ -181,6 +184,82 @@ def test_reminders_count_from_the_hand_over():
     assert remind(start + timedelta(days=6)) == 0  # 2 days after the hand-over
     assert remind(start + timedelta(days=7)) == 1  # the new owner's reminder 1
     assert port.sent[-1].recipient == "KKUNDERU"
+
+
+# --- the not-signed-in placeholder is nobody ----------------------------------------------
+
+PLAN_BREACH_ID = "ACT-PLAN_BREACH-PLAN-1"
+
+
+def test_placeholder_requesters_are_nobody():
+    assert is_placeholder_requester("UNAUTHENTICATED-FRONTEND")
+    assert is_placeholder_requester(" unauthenticated_local_user ")
+    assert is_placeholder_requester("") and is_placeholder_requester(None)
+    assert not is_placeholder_requester("REQ1")
+    assert assistant_requester("UNAUTHENTICATED-FRONTEND", " REQ1 ") == "REQ1"
+    assert assistant_requester(None, "UNAUTHENTICATED_LOCAL_USER") is None
+
+
+def test_a_placeholder_requester_falls_through_to_the_goods_recipient():
+    plan = _plan(requester="UNAUTHENTICATED-FRONTEND")
+    repository, port, _ = _run(plans=[plan], wempf="Darren")
+    exception = repository.get(PLAN_BREACH_ID)
+    assert exception.owner_requester_id == "Darren"
+    assert exception.evidence["owner_source"] == OwnerSource.GOODS_RECIPIENT.value
+    assert "UNAUTHENTICATED-FRONTEND" not in {i.recipient for i in port.sent}
+
+
+def test_a_placeholder_requester_with_nobody_else_goes_to_the_hod():
+    plan = _plan(requester="UNAUTHENTICATED-FRONTEND")
+    repository, _, result = _run(plans=[plan], hods={"1000": "HOD1"})
+    exception = repository.get(PLAN_BREACH_ID)
+    assert exception.status is ExceptionStatus.ESCALATED and exception.current_assignee_id == "HOD1"
+    assert exception.owner_requester_id is None
+
+
+def _held_by_placeholder():
+    """A breach routed to the placeholder by a run from before 11 Dec 2026."""
+    repository, _, _ = _run(plans=[_plan()])
+    exception = repository.get(PLAN_BREACH_ID)
+    evidence = {k: v for k, v in exception.evidence.items() if k != "owner_source"}
+    repository.upsert(
+        dataclasses.replace(
+            exception,
+            owner_requester_id="UNAUTHENTICATED-FRONTEND",
+            current_assignee_id="UNAUTHENTICATED-FRONTEND",
+            evidence=evidence,
+        )
+    )
+    return repository
+
+
+def test_one_waiting_on_the_placeholder_moves_to_a_real_owner():
+    repository = _held_by_placeholder()
+    later = NOW + timedelta(days=1)
+    _, port, result = _run(later, plans=[_plan(requester="UNAUTHENTICATED-FRONTEND")], repository=repository,
+                           wempf="Darren")
+    exception = repository.get(PLAN_BREACH_ID)
+    assert result.reassigned == 1
+    assert exception.owner_requester_id == "Darren" and exception.requester_due_at == later + timedelta(days=7)
+    assert {i.recipient for i in port.sent} == {"Darren"}
+
+
+def test_one_waiting_on_the_placeholder_with_nobody_else_goes_to_the_hod():
+    repository = _held_by_placeholder()
+    _, port, result = _run(NOW + timedelta(days=1), plans=[_plan(requester="UNAUTHENTICATED-FRONTEND")],
+                           repository=repository, hods={"1000": "HOD1"})
+    exception = repository.get(PLAN_BREACH_ID)
+    assert result.to_hod == 1
+    assert exception.status is ExceptionStatus.ESCALATED and exception.current_assignee_id == "HOD1"
+    assert {i.recipient for i in port.sent} == {"HOD1"}
+
+
+def test_a_real_owner_waiting_with_nobody_found_now_is_left_alone():
+    repository, _, _ = _run(plans=[_plan()])
+    _, port, result = _run(NOW + timedelta(days=1), plans=[_plan(requester="UNAUTHENTICATED-FRONTEND")],
+                           repository=repository, hods={"1000": "HOD1"})
+    assert result.to_hod == 0 and port.sent == []
+    assert repository.get(PLAN_BREACH_ID).owner_requester_id == "REQ1"
 
 
 # --- system users ----------------------------------------------------------------------
