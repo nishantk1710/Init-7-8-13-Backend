@@ -36,7 +36,7 @@ from app.api.i7.deps import get_session, load_latest_recommendation
 from app.core.security import APPROVAL_STAGE_ROLES, CurrentUser, require_roles
 from app.initiatives.i7.notifications import APPROVAL_ROLE_TO_ENTRA, notify_transition
 from app.initiatives.i7.policy import PolicyDocument
-from app.initiatives.i7.recommendations import ledger, routing, workflow
+from app.initiatives.i7.recommendations import chain_config, ledger, routing, workflow
 from app.initiatives.i7.recommendations.types import ApprovalAction, WorkflowError
 from app.models.i7_recommendation import Recommendation
 from app.schemas.i7.approvals import (
@@ -50,8 +50,8 @@ from app.schemas.i7.errors import conflict, forbidden
 router = APIRouter(tags=["i7-approvals"])
 
 
-def _state_response(row: Recommendation, policy: PolicyDocument) -> WorkflowStateResponse:
-    route = routing.route_for(row.is_oar, row.criticality, policy)
+def _state_response(session: Session, row: Recommendation, policy: PolicyDocument) -> WorkflowStateResponse:
+    route = routing.route_for(row.is_oar, row.criticality, policy, chain_config.load_oar_chain(session))
     state = workflow.WorkflowState(
         status=row.status,
         chain_index=row.chain_index,
@@ -86,7 +86,7 @@ def get_workflow_state(
 ) -> WorkflowStateResponse:
     row = load_latest_recommendation(session, recommendation_id)
     policy = PolicyDocument()
-    return _state_response(row, policy)
+    return _state_response(session, row, policy)
 
 
 @router.post(
@@ -115,7 +115,7 @@ def submit_recommendation(
         raise conflict("INVALID_WORKFLOW_STATE", str(exc)) from exc
     notify_transition(session, row, policy)
     session.commit()
-    return _state_response(row, policy)
+    return _state_response(session, row, policy)
 
 
 @router.post(
@@ -143,7 +143,7 @@ def reject_recommendation(
         raise conflict("INVALID_WORKFLOW_ACTION", str(exc)) from exc
     notify_transition(session, row, policy)
     session.commit()
-    return _state_response(row, policy)
+    return _state_response(session, row, policy)
 
 
 @router.post(
@@ -198,4 +198,4 @@ def apply_action(
         raise conflict("INVALID_WORKFLOW_ACTION", str(exc)) from exc
     notify_transition(session, row, policy)
     session.commit()
-    return _state_response(row, policy)
+    return _state_response(session, row, policy)

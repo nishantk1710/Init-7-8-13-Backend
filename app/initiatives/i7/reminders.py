@@ -134,7 +134,7 @@ def _check_one(
 ) -> tuple[int, int]:
     if not _is_latest(db, row):
         return 0, 0
-    role = pending_role(row, policy)
+    role = pending_role(db, row, policy)
     entry = db.scalars(
         select(ApprovalLedgerEntry)
         .where(ApprovalLedgerEntry.recommendation_id == row.recommendation_id)

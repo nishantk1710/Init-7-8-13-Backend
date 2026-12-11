@@ -20,13 +20,14 @@ from app.initiatives.i7.reverse_conversion import snapshot
 from app.initiatives.i7.reverse_conversion.snapshot import run_reverse_conversion
 from app.models.app_user import AppUser
 from app.models.base import Base
+from app.models.i7_approval_chain import I7ApprovalChainStep
 from app.models.i7_reverse import ReverseApprovalLedger, ReverseConversionRequest, ReverseRecommendation, ReverseRun
 from app.models.notification import NotificationRecipient, NotificationRow
 
 from tests.notifications.conftest import api, db  # noqa: F401  (fixtures)
 
 REQUESTS = "/api/v1/i7/reverse-conversion/requests"
-REVERSE_TABLES = [ReverseRun.__table__, ReverseRecommendation.__table__, ReverseConversionRequest.__table__, ReverseApprovalLedger.__table__]
+REVERSE_TABLES = [ReverseRun.__table__, ReverseRecommendation.__table__, ReverseConversionRequest.__table__, ReverseApprovalLedger.__table__, I7ApprovalChainStep.__table__]
 PEOPLE = {role: f"{index:08d}-0000-0000-0000-000000000000" for index, role in enumerate(ApprovalRole)}
 REQUESTER = "99999999-0000-0000-0000-000000000000"
 

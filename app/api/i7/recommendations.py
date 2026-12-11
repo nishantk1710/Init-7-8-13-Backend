@@ -23,7 +23,7 @@ from app.initiatives.i7.kpi_formulas.sql import excess_condition_sql, excess_val
 from app.initiatives.i7.kpi_formulas.stock_to_oar import eligible_for_oar, oar_release_positive, stock_item_row
 from app.initiatives.i7.kpi_formulas.working_capital import counted_in_working_capital, why_not_counted, working_capital_impact
 from app.initiatives.i7.policy import PolicyDocument
-from app.initiatives.i7.recommendations import oar_exclusions, routing
+from app.initiatives.i7.recommendations import chain_config, oar_exclusions, routing
 from app.initiatives.i7.smooth_demand import SMOOTH_DEMAND_CLASS
 from app.initiatives.i7.stockout_risk.counts import stockout_risk_counts
 from app.initiatives.i7.recommendations.consumption_history import monthly_consumption_history
@@ -646,6 +646,7 @@ def summaries_for(session: Session, rows: list[Recommendation]) -> list[Recommen
     # policy lookup routing.route_for() does is pure/in-memory (no DB call),
     # so this stays zero extra query cost per the module's own docstring.
     policy = PolicyDocument()
+    oar_chain = chain_config.load_oar_chain(session)
 
     # One batched staging lookup for the whole page -- see _display_fields_for.
     display_fields = _display_fields_for(session, {row.sap_material_number for row in rows})
@@ -654,7 +655,7 @@ def summaries_for(session: Session, rows: list[Recommendation]) -> list[Recommen
     return [
         RecommendationSummary.from_model(
             row,
-            tuple(role.value for role in routing.route_for(row.is_oar, row.criticality, policy)),
+            tuple(role.value for role in routing.route_for(row.is_oar, row.criticality, policy, oar_chain)),
             description=display_fields.get(row.sap_material_number, (None, None))[0],
             currency=display_fields.get(row.sap_material_number, (None, None))[1],
             demand_type=_demand_type(row, declining_keys),

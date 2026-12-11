@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.security import Roles
 from app.initiatives.i7.policy import PolicyDocument
-from app.initiatives.i7.recommendations import routing, workflow
+from app.initiatives.i7.recommendations import chain_config, routing, workflow
 from app.initiatives.i7.recommendations.types import ApprovalRole, LifecycleStatus
 from app.integrations.notifications import templates
 from app.integrations.notifications.models import NotificationEvent, Recipient
@@ -59,13 +59,13 @@ def review_path(recommendation_id: str, *, decide: bool) -> str:
     return f"{path}?review=1" if decide else path
 
 
-def pending_role(row: Recommendation, policy: PolicyDocument) -> ApprovalRole | None:
+def pending_role(db: Session, row: Recommendation, policy: PolicyDocument) -> ApprovalRole | None:
     """The role whose turn it is now, or ``None`` when nobody's is (finished, or never submitted)."""
     state = workflow.WorkflowState(
         status=LifecycleStatus(row.status),
         chain_index=row.chain_index,
         adjustment_count=row.adjustment_count,
-        route=routing.route_for(row.is_oar, row.criticality, policy),
+        route=routing.route_for(row.is_oar, row.criticality, policy, chain_config.load_oar_chain(db)),
     )
     return state.pending_role
 
@@ -139,7 +139,7 @@ def _queue(db: Session, row: Recommendation, policy: PolicyDocument) -> None:
     if entry is None:
         return
 
-    waiting = pending_role(row, policy)
+    waiting = pending_role(db, row, policy)
     submitter, earlier_approvers = _submitter_and_earlier_approvers(db, row.recommendation_id)
     fallback = get_settings().notification_fallback_email
     submitter_recipients = resolve_user(db, submitter, fallback_email=fallback) if submitter else []

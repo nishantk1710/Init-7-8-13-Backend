@@ -59,7 +59,7 @@ def get_request(
     if request is None:
         return ReverseRequestDetail(current=None, history=[])
     return ReverseRequestDetail(
-        current=ReverseRequestOut.of(request),
+        current=ReverseRequestOut.of(request, service.route(session)),
         history=[ReverseLedgerOut.of(entry) for entry in service.history(session, request.id)],
     )
 
@@ -88,7 +88,7 @@ def list_requests(
                 description=row.description,
                 status=row.request.status,
                 pending_role=row.request.pending_role,
-                route=[role.value for role in service.ROUTE],
+                route=[role.value for role in service.route(session)],
                 chain_index=row.request.chain_index,
                 confidence=row.request.confidence,
                 stock_value=row.request.stock_value,
@@ -137,7 +137,7 @@ def create_request(
         raise conflict("INVALID_WORKFLOW_STATE", str(exc)) from exc
     notify_request_transition(session, request)
     session.commit()
-    return ReverseRequestOut.of(request)
+    return ReverseRequestOut.of(request, service.route(session))
 
 
 @router.post(
@@ -168,7 +168,7 @@ def decline_request(
         raise conflict("INVALID_WORKFLOW_ACTION", str(exc)) from exc
     notify_request_transition(session, request)
     session.commit()
-    return ReverseRequestOut.of(request)
+    return ReverseRequestOut.of(request, service.route(session))
 
 
 @router.post(
@@ -205,4 +205,4 @@ def apply_request_action(
         raise conflict("INVALID_WORKFLOW_ACTION", str(exc)) from exc
     notify_request_transition(session, request)
     session.commit()
-    return ReverseRequestOut.of(request)
+    return ReverseRequestOut.of(request, service.route(session))
