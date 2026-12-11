@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.api.i7 import recommendations as api
+from app.models.i7_approval_chain import I7ApprovalChainStep
 from app.models.i7_features import DecliningDemandEvaluation
 from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation
 from app.models.i7_staging import StagedMaterial, StagedMaterialPlant
@@ -32,6 +33,7 @@ def db():
     for model in (Recommendation, ApprovalLedgerEntry, DecliningDemandEvaluation, StagedMaterial, StagedMaterialPlant):
         copy = model.__table__.to_metadata(metadata)
         copy.indexes.clear()
+    I7ApprovalChainStep.__table__.to_metadata(metadata)  # read by the approval routing
     metadata.create_all(engine)
     with Session(engine) as session:
         yield session

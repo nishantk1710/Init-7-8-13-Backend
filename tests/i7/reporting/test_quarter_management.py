@@ -21,6 +21,7 @@ from app.initiatives.i7.reporting.period import resolve_quarter
 from app.initiatives.i7.reporting.quarter_management import build_quarter_management
 from app.initiatives.i7.reporting.source_activity import build_source_activity
 from app.initiatives.i7.stockout_risk.counts import StockoutRiskCounts
+from app.models.i7_approval_chain import I7ApprovalChainStep
 from app.models.i7_features import MaterialFeature
 from app.models.i7_reverse import ReverseApprovalLedger, ReverseConversionRequest, ReverseRecommendation, ReverseRun
 from app.models.i7_forecast import ForecastBacktestPath, ForecastRun
@@ -50,6 +51,7 @@ def db():
     for model in TABLES:
         copy = model.__table__.to_metadata(metadata)
         copy.indexes.clear()  # the models declare some indexes twice; SQLite refuses that
+    I7ApprovalChainStep.__table__.to_metadata(metadata)  # read by the approval routing
     metadata.create_all(engine)
     with Session(engine) as session:
         yield session

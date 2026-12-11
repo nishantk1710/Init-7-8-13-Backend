@@ -21,6 +21,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.initiatives.i7.reporting import kpi_definitions
 from app.initiatives.i7.stockout_risk.counts import StockoutRiskCounts
+from app.models.i7_approval_chain import I7ApprovalChainStep
 from app.models.i7_features import DecliningDemandEvaluation, MaterialFeature
 from app.models.i7_reverse import ReverseApprovalLedger, ReverseConversionRequest, ReverseRecommendation, ReverseRun
 from app.models.i7_forecast import Forecast, ForecastBacktestPath, ForecastRun
@@ -78,6 +79,7 @@ def make_factory() -> sessionmaker:
     for model in TABLES:
         copy = model.__table__.to_metadata(metadata)
         copy.indexes.clear()  # the models declare some indexes twice; SQLite refuses that
+    I7ApprovalChainStep.__table__.to_metadata(metadata)  # read by the approval routing
     metadata.create_all(engine)
     return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
