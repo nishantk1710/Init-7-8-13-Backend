@@ -14,9 +14,13 @@ it with what the reservation had bought new, not with what was reserved:
 * saving qty = bought new - the larger of the assistant's quantity and needed,
   never below 0; saving value = saving qty x the I07 (MBEW) unit price.
 
-Only an "AI lower" outcome can save. "Same" / "AI higher" are "No concern";
-"Guide only" (used in bursts) never counts a saving; too little history gives
-no number at all.
+The verdict is decided the same way: "We disagree" only where the assistant
+would have bought less than was bought new and that much was not used, i.e.
+where there is a saving. An "AI lower" reservation the stock or an open PO
+covered, or whose buying was needed after all, is "No concern": the assistant
+agrees with what happened. "Same" / "AI higher" are "No concern"; "Guide only"
+(used in bursts) never counts a saving; too little history gives no number at
+all.
 """
 
 from __future__ import annotations
@@ -94,7 +98,10 @@ def judge(
         value = saving_qty * unit_price if saving_qty > 0 and unit_price and unit_price > 0 else None
         if bought == 0:
             cover = "issued from stock" if stock >= reserved else "covered by stock and a PO already on order"
-            why = f"Reserved {qty(reserved)}, {have}: {cover}, nothing bought new, so no saving."
+            why = (
+                f"Reserved {qty(reserved)}, {have}: {cover}, nothing bought new. "
+                f"The assistant would not have bought new either, so no concern and no saving."
+            )
         elif saving_qty > 0:
             used = f", {qty(issued)} issued so far" if issued > 0 else ", none issued yet"
             priced = f" × {rand(unit_price)} = {rand(value)}" if value is not None else " (no price, so no rand value)"
@@ -112,7 +119,8 @@ def judge(
                 f"Reserved {qty(reserved)}, {have}: {qty(bought)} bought new; the assistant would have bought "
                 f"{qty(ai)}, no less. No saving."
             )
-        return Judged(WE_DISAGREE, available, bought, saving_qty, value, why)
+        verdict = WE_DISAGREE if saving_qty > 0 else NO_CONCERN
+        return Judged(verdict, available, bought, saving_qty, value, why)
 
     if outcome in (SAME, AI_HIGHER):
         word = "the same" if outcome == SAME else "more"

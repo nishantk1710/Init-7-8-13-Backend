@@ -31,7 +31,7 @@ class TestRule:
     def test_covered_by_stock_buys_nothing_and_saves_nothing(self):
         # 2073940/1 on prod: reserved 10, 59.44 in stock + 35.94 on order, AI 0.
         j = judge(stock_on_day=D("59.44"), open_po_on_day=D("35.94"), unit_price=D("19483.07"))
-        assert j.verdict == rule.WE_DISAGREE
+        assert j.verdict == rule.NO_CONCERN  # the assistant would not have bought new either
         assert j.bought_new == 0 and j.saving_qty == 0 and j.saving_value is None
         assert "issued from stock, nothing bought new" in j.saving_reason
         assert "95.38 available (59.44 stock + 35.94 open PO)" in j.saving_reason
@@ -41,6 +41,7 @@ class TestRule:
     def test_only_what_had_to_be_bought_can_be_saved(self):
         # 2071425/1 on prod: reserved 600, nothing available, AI would have bought 196.
         j = judge(reserved=D(600), suggested=D(196), unit_price=D("1302.03"))
+        assert j.verdict == rule.WE_DISAGREE
         assert j.bought_new == 600 and j.saving_qty == 404
         assert j.saving_value == D(404) * D("1302.03")
         assert "404 too many × R 1 302 = R 526 020" in j.saving_reason
@@ -55,6 +56,7 @@ class TestRule:
         assert j.bought_new == 20 and j.saving_qty == 5
         j = judge(reserved=D(30), stock_on_day=D(10), suggested=D(0), issued=D(30))
         assert j.saving_qty == 0 and "would have been short" in j.saving_reason
+        assert j.verdict == rule.NO_CONCERN
 
     def test_same_day_claim_is_named(self):
         j = judge(stock_on_day=D(0), claimed_same_day=D("58.75"))
@@ -112,11 +114,13 @@ class TestStore:
         with factory() as db:
             store.load(db, csv_file, ("4",))
             s = store.summary(db)
-            assert s["rows"] == 4 and s["disagree"] == 2 and s["with_saving"] == 1
-            assert s["filter_counts"]["disagree-no-saving"] == 1 and s["filter_counts"]["same"] == 1
+            assert s["rows"] == 4 and s["disagree"] == 1 and s["with_saving"] == 1
+            counts = s["filter_counts"]
+            assert (counts["covered"], counts["justified"], counts["same-higher"], counts["no-concern"]) == (1, 0, 1, 2)
             assert s["by_outcome"]["Not enough history"] == 1
             found, total = store.rows(db, verdict="disagree")
-            assert total == 2 and found[0].reservation_number == "2071425"
+            assert total == 1 and found[0].reservation_number == "2071425"
+            assert [r.reservation_number for r in store.rows(db, verdict="covered")[0]] == ["2073940"]
             assert [r.reservation_number for r in store.lookup(db, [("2073940", "1"), ("999", "1")])] == ["2073940"]
             assert store.clear(db) == 4 and store.summary(db) is None
 
@@ -146,7 +150,7 @@ class TestRoutes:
         monkeypatch.setattr(get_settings(), "i13_verdict_preview_enabled", True)
         summary = client.get(f"{API}/summary").json()
         assert summary["rows"] == 4 and summary["sources"] == ["nonai_prod_full.csv"]
-        rows = client.get(f"{API}/rows", params={"verdict": "disagree-saving"})
+        rows = client.get(f"{API}/rows", params={"verdict": "disagree"})
         assert rows.headers["X-Total-Count"] == "1"
         assert rows.json()[0]["bought_new"] in ("600.000", "600", 600)
         assert client.get(f"{API}/rows", params={"verdict": "nonsense"}).status_code == 422
