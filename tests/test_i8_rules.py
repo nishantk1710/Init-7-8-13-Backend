@@ -40,9 +40,31 @@ from app.initiatives.i8.register import (
     is_rfq_line,
     load_repair_lines,
     repair_status,
+    with_raised_dates,
 )
 
 TODAY = date(2026, 9, 11)
+
+#: The date the tests below raise their requisitions on.
+RAISED = date(2026, 6, 1)
+
+
+def _dated(lines, *, raised=RAISED, cfg=None):
+    """Date lines the way the snapshot build does -- by their requisition.
+
+    ``_build_line`` cannot do it alone: the PR rows are read after the EKPO
+    pull, so ``register.with_raised_dates`` is a second pass over the lines
+    (see its docstring). A unit test that wants a line with a date on it has to
+    run that pass too, which is also the only way the test exercises what
+    production does.
+    """
+    from dataclasses import replace
+
+    return with_raised_dates(
+        [replace(line, pr_requested_on=raised) for line in lines],
+        cfg or I8Settings(_env_file=None),
+        today=TODAY,
+    )
 
 
 def _row(**overrides):
@@ -64,7 +86,12 @@ def _row(**overrides):
         "elikz": "",
         "banfn": None,
         "bnfpo": None,
-        "erdat": date(2026, 6, 1),
+        # None, as v_ekpo really serves it: SAP does not send EKPO.ERDAT --
+        # it is not among raw_ekpo's 20 columns, and the view is null on all
+        # 543,308 rows (11-Dec-2026). It used to be date(2026, 6, 1) here,
+        # which is why the register could date a line by a field that is never
+        # there. A line is dated by its requisition now; see _dated below.
+        "erdat": None,
         "loekz": None,
         "afnam": "10316",
     }
@@ -271,11 +298,11 @@ class TestOpenIsSapsCall:
             _row(ebelp="30", loekz="S"),
         ]
         lines, stats = load_repair_lines(None, self.CFG, today=TODAY, candidates=candidates)
-        [line] = [row for row in lines if row.line_status == "OPEN"]
+        [line] = [row for row in _dated(lines, cfg=self.CFG) if row.line_status == "OPEN"]
         assert line.item == "20"
         assert line.repair_status == PO_ISSUED
         assert line.qty_under_repair == Decimal(2)
-        assert line.days_open == days_between(date(2026, 6, 1), TODAY)
+        assert line.days_open == days_between(RAISED, TODAY)
         assert stats.open_lines == 1
         assert stats.total_lines == 2
         assert stats.excluded_delivery_completed_lines == 1
@@ -446,10 +473,10 @@ class TestTheLeadTimeReachesTheLine:
     somewhere nothing reads.
     """
 
-    def _line(self, *, lead_time, **row_overrides):
+    def _line(self, *, lead_time, raised=RAISED, **row_overrides):
         from app.initiatives.i8.register import _build_line
 
-        return _build_line(
+        line = _build_line(
             _row(**row_overrides),
             schedule=None,
             dispatch=None,
@@ -459,6 +486,11 @@ class TestTheLeadTimeReachesTheLine:
             today=TODAY,
             cfg=I8Settings(_env_file=None),
         )
+        # The second pass, as the build runs it. Without it the line carries
+        # no date at all -- which is the correct answer for a line raised from
+        # no requisition, and not what these tests are about.
+        [dated] = _dated([line], raised=raised)
+        return dated
 
     def test_a_breach_reaches_the_line(self) -> None:
         line = self._line(lead_time=21)
@@ -476,7 +508,7 @@ class TestTheLeadTimeReachesTheLine:
         assert line.days_over_lead_time is None
 
     def test_a_recent_line_is_within_its_lead_time(self) -> None:
-        line = self._line(lead_time=21, erdat=date(2026, 9, 1))
+        line = self._line(lead_time=21, raised=date(2026, 9, 1))
         assert line.days_elapsed == 10
         assert line.lead_time_status == "WITHIN_LEAD_TIME"
         assert line.aging_bucket == "0-15"

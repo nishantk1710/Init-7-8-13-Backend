@@ -511,7 +511,11 @@ def timeline(
         LifecycleStage(
             stage="po_raised",
             label="Purchase order raised" if purchase else "Repair PO raised",
-            occurred_at=line.raised_at,
+            # po_date (EKKO.AEDAT), not raised_at. They were the same field
+            # until 11-Dec-2026, when the line started being dated by its
+            # requisition -- reading raised_at here would caption the PR's
+            # date "Repair PO raised".
+            occurred_at=getattr(line, "po_date", None),
             evidence=(
                 f"{'Purchase order' if purchase else 'Repair PO'} "
                 f"{line.purchasing_document}/{line.item} "
@@ -519,7 +523,7 @@ def timeline(
                 + (f", document type {line.doc_type}" if line.doc_type else "")
                 + ")"
             ),
-            days_since=days_between(line.raised_at, today),
+            days_since=days_between(getattr(line, "po_date", None), today),
         ),
     ]
     if purchase:

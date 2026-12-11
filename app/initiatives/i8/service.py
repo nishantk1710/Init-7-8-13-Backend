@@ -77,6 +77,7 @@ from app.initiatives.i8.register import (
     RepairLine,
     fetch_candidate_lines,
     load_repair_lines,
+    with_raised_dates,
     with_requisition_details,
     open_repair_index,
     timed_step,
@@ -674,6 +675,13 @@ def build_snapshot(
             purchase_lines = with_requisition_details(
                 purchase_lines, requisitions, reservation_index
             )
+            # Date both halves by the requisition, now that each line has one
+            # (11-Dec-2026). Before this the date was the PO HEADER's, which on
+            # a framework order is the contract -- see with_raised_dates. It
+            # has to run after the enrichment above: pr_requested_on is what it
+            # reads, and that is what sets it.
+            lines = with_raised_dates(lines, cfg, today=reference_date)
+            purchase_lines = with_raised_dates(purchase_lines, cfg, today=reference_date)
             # New-item prices, for the signal that compares a repair against
             # replacing the part. Read through the coding screen's staged
             # path, which is what made this lookup survivable.

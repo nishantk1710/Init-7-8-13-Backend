@@ -919,10 +919,11 @@ def get_register(
         None,
         alias="raisedFrom",
         description=(
-            "Earliest raised date, inclusive (YYYY-MM-DD). A PO line is dated "
-            "by EKPO.ERDAT, a repair PR with no PO by EBAN.BADAT -- the same "
-            "clock daysOpen counts from. A row SAP gave no date is left out "
-            "while either end of the window is set (9-Dec-2026)."
+            "Earliest raised date, inclusive (YYYY-MM-DD). Every line is "
+            "dated by its requisition (EBAN.BADAT) -- the same clock daysOpen "
+            "counts from. A line raised from no requisition has no raised date "
+            "and is left out while either end of the window is set: it is "
+            "dateless, not early or late (11-Dec-2026)."
         ),
     ),
     raised_to: date | None = Query(

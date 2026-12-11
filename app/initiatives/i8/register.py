@@ -77,7 +77,7 @@ not from SAP.
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date
@@ -196,6 +196,18 @@ class RepairLine:
 
     # --- lifecycle timestamps -------------------------------------------
     raised_at: date | None
+    """When this line was asked for: its requisition's EBAN.BADAT, set by
+    :func:`with_raised_dates`. None where the line was raised from no
+    requisition -- a framework-order release, which is dateless rather than old.
+
+    Everything time-shaped on the line is measured from it: ``days_open``,
+    ``days_elapsed``, ``aging_bucket``, ``lead_time_status`` and the register's
+    raised-date filter. They are recomputed together, so none of them can drift
+    onto a different clock.
+
+    NOT the PO's date -- that is ``po_date``, which the lifecycle timeline
+    shows as "Repair PO raised"."""
+
     po_date: date | None
     due_date: date | None
     schedule_lines: int
@@ -894,9 +906,15 @@ def _build_line(
     # EKKO.ERNAM (8-Dec-2026). .get: a header row from before the column.
     po_created_by = header.get("ernam") if header else None
 
-    # ERDAT is the line's own creation date and is populated on every repair
-    # line; the header date is a fallback for a shape where it is not.
-    raised_at = row["erdat"] or po_date
+    # The PO header's date, as a starting value only: with_raised_dates
+    # replaces it with the requisition's date once the PRs have been read.
+    #
+    # It used to read `row["erdat"] or po_date` with a comment claiming ERDAT
+    # is populated on every repair line. It is not populated on ANY of them --
+    # SAP does not send it, it is not among raw_ekpo's 20 columns, and the view
+    # serves it null on all 543,308 rows (checked 11-Dec-2026). So this was
+    # always the header date, which on a framework order is the contract.
+    raised_at = po_date
 
     # The stage clock: time since whatever most recently happened to this line.
     stage_started = max(
@@ -1359,6 +1377,71 @@ def with_requisition_details(
                 reservation_created_on=reservation.created_on if reservation else None,
                 reservation_created_by=reservation.created_by if reservation else None,
                 reservation_goods_recipient=reservation.goods_recipient if reservation else None,
+            )
+        )
+    return out
+
+
+def with_raised_dates(
+    lines: Iterable[RepairLine], cfg: I8Settings, *, today: date
+) -> list[RepairLine]:
+    """Date every line by its requisition, and un-date the ones with none.
+
+    **Why this exists.** A PO line used to be dated ``row["erdat"] or po_date``.
+    SAP does not send EKPO.ERDAT -- it is not among raw_ekpo's 20 columns, so
+    the view serves it null on all 543,308 rows -- which made the fallback the
+    rule: every PO line was dated by its PO HEADER (EKKO.AEDAT). On a framework
+    order that header is the contract, not the order. PO 4600001566 carries
+    4,348 lines under a 2022-10-31 header and PO 4600000235's are all dated
+    2016-07-09, so lines were being aged from the day somebody set up a
+    contract (measured 11-Dec-2026).
+
+    **The rule, ruled by the user 11-Dec-2026:** a line is dated by the
+    requisition it was raised from (EBAN.BADAT), and a line with no requisition
+    is not dated at all. Not dated means no raised date, no days open, no aging
+    band and no lead-time verdict -- rather than a number computed off the
+    wrong event. ``_raised_in`` already drops an undated row from a date
+    window, so the register's date filter follows without changing.
+
+    That is not the loss it sounds like. Of the 2,787 rows on the 2-Dec-2026
+    copy, the 988 with a requisition are the ones with anything on order --
+    982 of them carry an outstanding quantity. The 1,799 without one carry
+    ZERO outstanding on 1,798, no promised date on 1,798, and were supplying
+    1,718 of the register's 1,858 "beyond lead time" verdicts purely because a
+    2016 contract header made them look ten years old.
+
+    Runs after :func:`with_requisition_details`, which is what puts
+    ``pr_requested_on`` on the line; before it every line still carries the
+    header date and this would un-date all of them.
+    """
+    out: list[RepairLine] = []
+    for line in lines:
+        raised_at = line.pr_requested_on
+        if raised_at == line.raised_at:
+            out.append(line)
+            continue
+
+        # Every figure below is derived from the raised date, so they move
+        # together or they disagree -- which is the bug this fixes.
+        elapsed = elapsed_days(raised_at=raised_at, today=today)
+        stage_started = max(
+            (d for d in (raised_at, line.dispatched_at) if d is not None),
+            default=None,
+        )
+        out.append(
+            replace(
+                line,
+                raised_at=raised_at,
+                days_open=elapsed,
+                days_elapsed=elapsed,
+                lead_time_status=lead_time_state(
+                    elapsed=elapsed, lead_time_days=line.lead_time_days
+                ),
+                days_over_lead_time=days_over_lead_time(
+                    elapsed=elapsed, lead_time_days=line.lead_time_days
+                ),
+                days_in_current_stage=days_between(stage_started, today),
+                aging_bucket=aging_bucket(elapsed, cfg.aging_band_boundaries_list),
             )
         )
     return out
