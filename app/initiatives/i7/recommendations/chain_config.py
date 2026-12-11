@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
@@ -68,6 +68,10 @@ def available_roles(kind: str) -> tuple[ApprovalRole, ...]:
     return DEFAULTS[check_kind(kind)]
 
 
+def _latest_version(session: Session, kind: str) -> int | None:
+    return session.scalar(select(func.max(I7ApprovalChainStep.version)).where(I7ApprovalChainStep.chain_key == kind))
+
+
 def _stored(session: Session, kind: str) -> tuple[ApprovalRole, ...] | None:
     # The table comes from a migration that may not have run yet (migrations are applied on the App Service, not by
     # deploy). The approval routing sits under the main Recommendations lists, so a missing table must mean "use the
@@ -75,11 +79,16 @@ def _stored(session: Session, kind: str) -> tuple[ApprovalRole, ...] | None:
     # transaction stays usable; every other database error still surfaces.
     try:
         with session.begin_nested():
-            values = list(
-                session.scalars(
-                    select(I7ApprovalChainStep.role)
-                    .where(I7ApprovalChainStep.chain_key == kind)
-                    .order_by(I7ApprovalChainStep.position)
+            latest = _latest_version(session, kind)
+            values = (
+                []
+                if latest is None
+                else list(
+                    session.scalars(
+                        select(I7ApprovalChainStep.role)
+                        .where(I7ApprovalChainStep.chain_key == kind, I7ApprovalChainStep.version == latest)
+                        .order_by(I7ApprovalChainStep.position)
+                    )
                 )
             )
     except DBAPIError as exc:
@@ -109,10 +118,7 @@ def load_chain(session: Session, kind: str) -> tuple[ApprovalRole, ...]:
 
 
 def is_default(session: Session, kind: str) -> bool:
-    stored = session.scalar(
-        select(func.count()).select_from(I7ApprovalChainStep).where(I7ApprovalChainStep.chain_key == kind)
-    )
-    return not stored
+    return _latest_version(session, kind) is None
 
 
 def validate_roles(kind: str, roles: list[str]) -> tuple[ApprovalRole, ...]:
@@ -148,7 +154,7 @@ def _in_flight_count(session: Session, kind: str) -> int:
 
 
 def save_chain(session: Session, kind: str, roles: list[str], actor_id: str) -> tuple[ApprovalRole, ...]:
-    """Replace one stored chain. Does not commit.
+    """Save a new version of one chain; earlier versions are kept. Does not commit.
 
     Refused while a request on that chain is mid-approval: each stores its position as an index into the chain, so
     reordering under it would move it to a different approver.
@@ -162,9 +168,14 @@ def save_chain(session: Session, kind: str, roles: list[str], actor_id: str) -> 
                 f"{waiting} request(s) are still in the approval chain. Finish or return them before "
                 "changing the approver chain.",
             )
-    session.execute(delete(I7ApprovalChainStep).where(I7ApprovalChainStep.chain_key == kind))
-    session.flush()
+    if chain == _load(session, kind) and not is_default(session, kind):
+        return chain  # nothing changed: do not add a version for it
+    version = (_latest_version(session, kind) or 0) + 1
     for position, role in enumerate(chain):
-        session.add(I7ApprovalChainStep(chain_key=kind, position=position, role=role.value, updated_by=actor_id[:64]))
+        session.add(
+            I7ApprovalChainStep(
+                chain_key=kind, version=version, position=position, role=role.value, updated_by=actor_id[:64]
+            )
+        )
     session.flush()
     return chain

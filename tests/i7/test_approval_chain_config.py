@@ -40,10 +40,28 @@ def test_a_saved_chain_keeps_its_order_and_is_read_back(session):
     assert chain_config.load_chain(session, "oar") == (Role.PLANT_HEAD, Role.INVENTORY_CONTROLLER)
 
 
-def test_saving_again_replaces_rather_than_appends(session):
+def test_saving_again_adds_a_version_and_the_latest_is_in_force(session):
     chain_config.save_chain(session, "oar", ["Plant Head", "Commercial Head"], "a")
     chain_config.save_chain(session, "oar", ["Engineering Head"], "a")
     assert chain_config.load_chain(session, "oar") == (Role.ENGINEERING_HEAD,)
+
+
+def test_a_save_never_edits_or_deletes_an_earlier_one(session):
+    chain_config.save_chain(session, "oar", ["Plant Head", "Commercial Head"], "a")
+    chain_config.save_chain(session, "oar", ["Engineering Head"], "b")
+    rows = session.execute(
+        select(I7ApprovalChainStep.version, I7ApprovalChainStep.position, I7ApprovalChainStep.role, I7ApprovalChainStep.updated_by)
+        .order_by(I7ApprovalChainStep.version, I7ApprovalChainStep.position)
+    ).all()
+    assert [tuple(r) for r in rows] == [
+        (1, 0, "Plant Head", "a"), (1, 1, "Commercial Head", "a"), (2, 0, "Engineering Head", "b"),
+    ]
+
+
+def test_saving_the_same_chain_again_adds_no_version(session):
+    chain_config.save_chain(session, "oar", ["Plant Head"], "a")
+    chain_config.save_chain(session, "oar", ["Plant Head"], "a")
+    assert session.scalar(select(func.max(I7ApprovalChainStep.version))) == 1
 
 
 @pytest.mark.parametrize(
