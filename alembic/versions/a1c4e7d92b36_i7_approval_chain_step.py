@@ -1,7 +1,7 @@
 """i7 configurable OAR approval chain
 
 Revision ID: a1c4e7d92b36
-Revises: d8a4f1c63e27
+Revises: e5b1c7d9a2f4
 Create Date: 2026-12-11 10:00:00.000000
 
 New table only. Empty means "use the code default", so nothing changes until an admin saves a chain.
@@ -12,7 +12,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision: str = "a1c4e7d92b36"
-down_revision: Union[str, Sequence[str], None] = "d8a4f1c63e27"
+down_revision: Union[str, Sequence[str], None] = "e5b1c7d9a2f4"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
