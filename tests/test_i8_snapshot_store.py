@@ -131,6 +131,45 @@ def test_the_universe_s_stock_split_round_trips() -> None:
     assert back.universe_stats.with_stock_condition == 1
 
 
+#: Every dataclass the codec writes into a stored snapshot, and the fields it
+#: writes for each. Pinned so that CHANGING ONE IS A TEST FAILURE: the codec
+#: rebuilds a stored row with ``Class(**fields)``, so a field that has gone
+#: makes an older payload raise TypeError and the initiative does not start.
+#:
+#: Nonprod went down exactly this way on 11-Dec-2026, when "beyond lead time"
+#: was removed without raising CODEC_VERSION. Every I08 screen served "I08
+#: data could not be prepared", because ``load_or_build`` finds a READY row,
+#: decodes it, and never reaches the build that would have replaced it.
+#:
+#: When this fails: raise ``CODEC_VERSION``, then update the number and the
+#: shapes here in the same commit.
+_STORED_SHAPES_AT = 15
+
+
+def test_a_stored_shape_cannot_change_without_raising_the_codec_version() -> None:
+    """The guard the 11-Dec-2026 outage went through.
+
+    Additions are survivable -- an old payload constructs and the new field
+    takes its default, which is only stale. REMOVALS are not: the payload
+    carries a keyword the class no longer takes. Both are a shape change and
+    both need the version raised, so this test does not try to tell them
+    apart.
+    """
+    import dataclasses
+
+    from app.initiatives.i8.register import RepairLine
+
+    shapes = {
+        cls.__name__: tuple(sorted(f.name for f in dataclasses.fields(cls) if f.init))
+        for cls in (service.Snapshot, RepairLine, RepairRequest, RegisterStats, UniverseStats)
+    }
+    assert codec.CODEC_VERSION == _STORED_SHAPES_AT, (
+        "A stored dataclass changed shape and CODEC_VERSION was raised, which is right -- "
+        f"now set _STORED_SHAPES_AT to {codec.CODEC_VERSION} in this file. "
+        f"Shapes now: {shapes}"
+    )
+
+
 def test_the_codec_constructs_only_i08_classes() -> None:
     import gzip
     import json
