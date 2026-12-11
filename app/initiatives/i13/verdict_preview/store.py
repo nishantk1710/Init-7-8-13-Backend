@@ -22,13 +22,14 @@ from app.models.i13_verdict_preview import VerdictPreviewRow
 from app.initiatives.i13.verdict_preview import rule
 
 #: The ``?verdict=`` values the Reservations tab filters by.
+#: "disagree" = could have saved; "covered" / "justified" / "same-higher" split
+#: "no-concern" by why the assistant agrees.
 FILTERS = (
     "disagree",
-    "disagree-saving",
-    "disagree-no-saving",
+    "covered",
+    "justified",
+    "same-higher",
     "no-concern",
-    "same",
-    "higher",
     "guide",
     "not-enough",
 )
@@ -135,11 +136,10 @@ def _filter_clause(name: str):
     R = VerdictPreviewRow
     return {
         "disagree": R.verdict == rule.WE_DISAGREE,
-        "disagree-saving": (R.verdict == rule.WE_DISAGREE) & (R.saving_qty > 0),
-        "disagree-no-saving": (R.verdict == rule.WE_DISAGREE) & (R.saving_qty <= 0),
+        "covered": (R.verdict == rule.NO_CONCERN) & (R.outcome == rule.AI_LOWER) & (R.bought_new <= 0),
+        "justified": (R.verdict == rule.NO_CONCERN) & (R.outcome == rule.AI_LOWER) & (R.bought_new > 0),
+        "same-higher": R.outcome.in_((rule.SAME, rule.AI_HIGHER)),
         "no-concern": R.verdict == rule.NO_CONCERN,
-        "same": R.outcome == rule.SAME,
-        "higher": R.outcome == rule.AI_HIGHER,
         "guide": R.outcome == rule.GUIDE_ONLY,
         "not-enough": R.verdict == rule.NOT_ENOUGH_TO_TELL,
     }[name]
