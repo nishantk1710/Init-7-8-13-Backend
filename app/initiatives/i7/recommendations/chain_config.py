@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from sqlalchemy import func, select
+from sqlalchemy import false, func, or_, select, true
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
@@ -141,14 +141,16 @@ def _in_flight_count(session: Session, kind: str) -> int:
 
     if kind == OAR:
         recs = select(func.count()).select_from(Recommendation).where(
-            Recommendation.is_oar.is_(True), Recommendation.status.in_(_IN_FLIGHT)
+            Recommendation.is_oar == true(), Recommendation.status.in_(_IN_FLIGHT)
         )
         reqs = select(func.count()).select_from(ReverseConversionRequest).where(
             ReverseConversionRequest.status.in_(_IN_FLIGHT)
         )
         return int(session.scalar(recs) or 0) + int(session.scalar(reqs) or 0)
+    # "Not OAR" as the rest of I07 writes it: SQL Server has no `IS 1` / `IS NOT 1`, so no is_(True)/is_not(True).
     recs = select(func.count()).select_from(Recommendation).where(
-        Recommendation.is_oar.is_not(True), Recommendation.status.in_(_IN_FLIGHT)
+        or_(Recommendation.is_oar.is_(None), Recommendation.is_oar == false()),
+        Recommendation.status.in_(_IN_FLIGHT),
     )
     return int(session.scalar(recs) or 0)
 

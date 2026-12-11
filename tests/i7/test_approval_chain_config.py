@@ -156,3 +156,24 @@ def test_a_missing_chain_table_falls_back_to_the_defaults_and_keeps_the_session_
         assert chain_config.load_chains(db) == chain_config.Chains()  # oar default, stock unset
         assert chain_config.load_chain(db, "stock") == chain_config.DEFAULTS["stock"]
         assert db.scalar(select(func.count()).select_from(Recommendation)) == 0  # the session still works
+
+
+def test_the_in_flight_checks_compile_for_sql_server():
+    """SQLite accepts ``IS 1``; SQL Server does not (it is a syntax error), so a save 500'd there while every test
+    passed. Compile the very statements the checks run for the SQL Server dialect and refuse that form."""
+    from sqlalchemy import false, func, or_, select, true
+    from sqlalchemy.dialects import mssql
+
+    from app.initiatives.i7.recommendations import chain_config as cc
+
+    captured: list[str] = []
+
+    class Recorder:
+        def scalar(self, statement):
+            captured.append(str(statement.compile(dialect=mssql.dialect())))
+            return 0
+
+    for kind in ("oar", "stock"):
+        cc._in_flight_count(Recorder(), kind)
+
+    assert captured and not any(" IS 1" in sql or " IS NOT 1" in sql or " IS 0" in sql for sql in captured), captured
