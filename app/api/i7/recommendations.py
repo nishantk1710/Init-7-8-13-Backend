@@ -656,7 +656,7 @@ def summaries_for(session: Session, rows: list[Recommendation]) -> list[Recommen
     # policy lookup routing.route_for() does is pure/in-memory (no DB call),
     # so this stays zero extra query cost per the module's own docstring.
     policy = PolicyDocument()
-    oar_chain = chain_config.load_oar_chain(session)
+    chains = chain_config.load_chains(session)
 
     # One batched staging lookup for the whole page -- see _display_fields_for.
     display_fields = _display_fields_for(session, {row.sap_material_number for row in rows})
@@ -665,7 +665,7 @@ def summaries_for(session: Session, rows: list[Recommendation]) -> list[Recommen
     return [
         RecommendationSummary.from_model(
             row,
-            tuple(role.value for role in routing.route_for(row.is_oar, row.criticality, policy, oar_chain)),
+            tuple(role.value for role in routing.route_for(row.is_oar, row.criticality, policy, chains)),
             description=display_fields.get(row.sap_material_number, (None, None))[0],
             currency=display_fields.get(row.sap_material_number, (None, None))[1],
             demand_type=_demand_type(row, declining_keys),

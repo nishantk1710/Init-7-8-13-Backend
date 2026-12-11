@@ -41,7 +41,7 @@ OPEN_STATUSES = frozenset(
 
 def route(session: Session) -> tuple[ApprovalRole, ...]:
     """The approval chain a conversion request follows: the admin-configured OAR chain."""
-    return chain_config.load_oar_chain(session)
+    return chain_config.load_chain(session, chain_config.OAR)
 
 #: The one category a request may be raised for.
 ELIGIBLE_CATEGORY = "Recommended for OAR"

@@ -65,7 +65,7 @@ def pending_role(db: Session, row: Recommendation, policy: PolicyDocument) -> Ap
         status=LifecycleStatus(row.status),
         chain_index=row.chain_index,
         adjustment_count=row.adjustment_count,
-        route=routing.route_for(row.is_oar, row.criticality, policy, chain_config.load_oar_chain(db)),
+        route=routing.route_for(row.is_oar, row.criticality, policy, chain_config.load_chains(db)),
     )
     return state.pending_role
 
