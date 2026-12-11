@@ -83,7 +83,7 @@ def _queue(db: Session, request: ReverseConversionRequest) -> None:
         return
 
     material, plant = request.sap_material_number, request.sap_plant_code
-    waiting = service.pending_role(request)
+    waiting = service.pending_role(db, request)
     action = entry.action
     action_line = ""
     if action in _ENTRY_ACTIONS or action == "APPROVE":

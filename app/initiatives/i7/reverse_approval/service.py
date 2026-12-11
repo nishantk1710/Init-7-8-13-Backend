@@ -2,7 +2,7 @@
 
 The rules are the OAR conversion's own, taken from the same pure state machine:
 
-* the route is :data:`~app.initiatives.i7.recommendations.types.OAR_APPROVAL_CHAIN`, fixed, whatever the criticality;
+* the route is the configured OAR chain (:func:`route`), the same whatever the criticality;
 * the acting role must be the pending role; no stage is skipped;
 * REJECT, SEND_BACK and HOLD need a comment; APPROVE and RELEASE_HOLD do not;
 * the last APPROVE ends at SAP_EXECUTION_PENDING and stops there -- no code path reaches SAP;
@@ -20,9 +20,8 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.initiatives.i7.recommendations import workflow
+from app.initiatives.i7.recommendations import chain_config, workflow
 from app.initiatives.i7.recommendations.types import (
-    OAR_APPROVAL_CHAIN,
     ApprovalAction,
     ApprovalRole,
     LifecycleStatus,
@@ -40,7 +39,9 @@ OPEN_STATUSES = frozenset(
     }
 )
 
-ROUTE: tuple[ApprovalRole, ...] = OAR_APPROVAL_CHAIN
+def route(session: Session) -> tuple[ApprovalRole, ...]:
+    """The approval chain a conversion request follows: the admin-configured OAR chain."""
+    return chain_config.load_oar_chain(session)
 
 #: The one category a request may be raised for.
 ELIGIBLE_CATEGORY = "Recommended for OAR"
@@ -59,23 +60,23 @@ class RequestError(Exception):
         self.message = message
 
 
-def _state(request: ReverseConversionRequest) -> workflow.WorkflowState:
+def _state(session: Session, request: ReverseConversionRequest) -> workflow.WorkflowState:
     return workflow.WorkflowState(
         status=LifecycleStatus(request.status),
         chain_index=request.chain_index,
         adjustment_count=request.adjustment_count,
-        route=ROUTE,
+        route=route(session),
     )
 
 
-def pending_role(request: ReverseConversionRequest) -> ApprovalRole | None:
+def pending_role(session: Session, request: ReverseConversionRequest) -> ApprovalRole | None:
     """The role whose decision is next, or None when nothing is pending."""
-    return _state(request).pending_role
+    return _state(session, request).pending_role
 
 
-def _sync_pending_role(request: ReverseConversionRequest) -> None:
+def _sync_pending_role(session: Session, request: ReverseConversionRequest) -> None:
     """Keep the stored ``pending_role`` text in step with the state: lists read it, not the state machine."""
-    role = pending_role(request)
+    role = pending_role(session, request)
     request.pending_role = role.value if role else None
 
 
@@ -153,7 +154,7 @@ def submit_request(
     if existing is not None and existing.status in OPEN_STATUSES:
         raise RequestError("REVERSE_REQUEST_OPEN", "A conversion request for this material is already in the approval chain.")
 
-    started = workflow.submit(workflow.start(LifecycleStatus.READY_FOR_REVIEW, ROUTE))  # READY_FOR_REVIEW -> PENDING_APPROVAL
+    started = workflow.submit(workflow.start(LifecycleStatus.READY_FOR_REVIEW, route(session)))  # READY_FOR_REVIEW -> PENDING_APPROVAL
     request = ReverseConversionRequest(
         sap_material_number=stored.sap_material_number,
         sap_plant_code=stored.sap_plant_code,
@@ -171,7 +172,7 @@ def submit_request(
         submitted_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
     )
-    _sync_pending_role(request)
+    _sync_pending_role(session, request)
     session.add(request)
     session.flush()  # the id
     _ledger(
@@ -199,7 +200,7 @@ def decline_request(
     if existing is not None and existing.status in OPEN_STATUSES:
         raise RequestError("REVERSE_REQUEST_OPEN", "A conversion request for this material is already in the approval chain.")
 
-    declined = workflow.reject_unsubmitted(workflow.start(LifecycleStatus.READY_FOR_REVIEW, ROUTE), comment)
+    declined = workflow.reject_unsubmitted(workflow.start(LifecycleStatus.READY_FOR_REVIEW, route(session)), comment)
     request = ReverseConversionRequest(
         sap_material_number=stored.sap_material_number,
         sap_plant_code=stored.sap_plant_code,
@@ -217,7 +218,7 @@ def decline_request(
         submitted_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
     )
-    _sync_pending_role(request)
+    _sync_pending_role(session, request)
     session.add(request)
     session.flush()
     _ledger(
@@ -240,12 +241,12 @@ def apply_action(
     if action is ApprovalAction.ADJUST:
         raise WorkflowError("ADJUST is not available for a conversion to OAR: approve, send back, hold or reject it")
     previous = request.status
-    new = workflow.apply_action(_state(request), action, actor_role, comment)
+    new = workflow.apply_action(_state(session, request), action, actor_role, comment)
     request.status = new.status.value
     request.chain_index = new.chain_index
     request.adjustment_count = new.adjustment_count
     request.updated_at = datetime.now(timezone.utc)
-    _sync_pending_role(request)
+    _sync_pending_role(session, request)
     _ledger(
         session, request, actor_id=actor_id, actor_role=actor_role.value, action=action.value,
         previous=previous, comment=comment,

@@ -20,11 +20,12 @@ from app.initiatives.i7.policy import PolicyDocument
 from app.initiatives.i7.recommendations import routing
 from app.main import create_app
 from app.models.i7_features import DecliningDemandEvaluation, MaterialFeature
+from app.models.i7_approval_chain import I7ApprovalChainStep
 from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation
 from app.models.i7_staging import StagedMaterial, StagedMaterialPlant
 
 BASE = "/api/v1/i7"
-TABLES = (Recommendation, ApprovalLedgerEntry, StagedMaterial, StagedMaterialPlant, MaterialFeature, DecliningDemandEvaluation)
+TABLES = (I7ApprovalChainStep, Recommendation, ApprovalLedgerEntry, StagedMaterial, StagedMaterialPlant, MaterialFeature, DecliningDemandEvaluation)
 OAR_ROUTE = [role for role in routing.route_for(True, None, PolicyDocument())]
 
 VERDICT_DETAIL = "It was used 0 times in the last 6 months, which does not exceed the 4 needed."

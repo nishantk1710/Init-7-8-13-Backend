@@ -13,6 +13,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.models.app_user import AppUser
 from app.models.base import Base
+from app.models.i7_approval_chain import I7ApprovalChainStep
 from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, RecommendationVersion, SapAdoptionResult
 from app.models.i7_staging import StagedMaterialPlant
 from app.models.ingestion import ODataRefreshCompletion
@@ -33,6 +34,7 @@ NOTIFICATION_TABLES = [
         NotificationReminderState,
         NotificationConfigAudit,
         AppUser,
+        I7ApprovalChainStep,
         Recommendation,
         ApprovalLedgerEntry,
         RecommendationVersion,

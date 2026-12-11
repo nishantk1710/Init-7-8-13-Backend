@@ -21,6 +21,7 @@ from app.initiatives.i7.reverse_approval.service import RequestError
 from app.initiatives.i7.reverse_conversion import snapshot
 from app.initiatives.i7.reverse_conversion.snapshot import find_stored, latest_request_briefs, run_reverse_conversion
 from app.models.base import Base
+from app.models.i7_approval_chain import I7ApprovalChainStep
 from app.models.i7_reverse import (
     ReverseApprovalLedger,
     ReverseConversionRequest,
@@ -28,7 +29,7 @@ from app.models.i7_reverse import (
     ReverseRun,
 )
 
-TABLES = [ReverseRun.__table__, ReverseRecommendation.__table__, ReverseConversionRequest.__table__, ReverseApprovalLedger.__table__]
+TABLES = [ReverseRun.__table__, ReverseRecommendation.__table__, ReverseConversionRequest.__table__, ReverseApprovalLedger.__table__, I7ApprovalChainStep.__table__]
 
 
 @pytest.fixture
@@ -64,9 +65,9 @@ def ledger(session, request):
 # --- The chain is the OAR conversion's own ----------------------------------------------------------
 
 
-def test_the_route_is_exactly_the_fixed_oar_chain():
-    assert service.ROUTE == OAR_APPROVAL_CHAIN
-    assert [r.value for r in service.ROUTE] == ["Inventory Controller", "Engineering Head", "Plant Head", "Commercial Head"]
+def test_the_route_defaults_to_the_oar_chain_until_configured(session):
+    assert service.route(session) == OAR_APPROVAL_CHAIN
+    assert [r.value for r in service.route(session)] == ["Inventory Controller", "Engineering Head", "Plant Head", "Commercial Head"]
 
 
 def test_a_new_request_waits_for_the_first_role_and_is_ledgered(session):

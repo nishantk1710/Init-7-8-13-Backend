@@ -81,7 +81,7 @@ def test_the_most_recently_moved_request_comes_first_and_paging_slices_the_rest(
 
 def test_a_fully_approved_request_is_listed_as_waiting_for_sap(session):  # noqa: F811
     request = raise_request(session, "REC1")
-    for role in service.ROUTE:
+    for role in service.route(session):
         act(session, request, role, Action.APPROVE)
 
     [row] = queue.list_requests(session, statuses=["SAP_EXECUTION_PENDING"]).rows

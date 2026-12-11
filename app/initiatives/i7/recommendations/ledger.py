@@ -21,7 +21,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.initiatives.i7.policy import PolicyDocument
-from app.initiatives.i7.recommendations import routing, workflow
+from app.initiatives.i7.recommendations import chain_config, routing, workflow
 from app.initiatives.i7.recommendations.types import (
     ApprovalAction,
     ApprovalRole,
@@ -180,7 +180,9 @@ def submit_for_approval(
     Every other recommendation keeps REJECTED as final.
     """
     policy = policy or PolicyDocument()
-    route = routing.route_for(recommendation.is_oar, recommendation.criticality, policy)
+    route = routing.route_for(
+        recommendation.is_oar, recommendation.criticality, policy, chain_config.load_oar_chain(session)
+    )
     state = workflow.WorkflowState(
         status=LifecycleStatus(recommendation.status),
         chain_index=recommendation.chain_index,
@@ -240,7 +242,9 @@ def reject_before_submission(
     under -- so the history reads as "declined at the point it would have been sent".
     """
     policy = policy or PolicyDocument()
-    route = routing.route_for(recommendation.is_oar, recommendation.criticality, policy)
+    route = routing.route_for(
+        recommendation.is_oar, recommendation.criticality, policy, chain_config.load_oar_chain(session)
+    )
     state = workflow.WorkflowState(
         status=LifecycleStatus(recommendation.status),
         chain_index=recommendation.chain_index,
@@ -286,7 +290,9 @@ def apply_approval_action(
     old -> new summary so the history and the notifications show what changed.
     """
     policy = policy or PolicyDocument()
-    route = routing.route_for(recommendation.is_oar, recommendation.criticality, policy)
+    route = routing.route_for(
+        recommendation.is_oar, recommendation.criticality, policy, chain_config.load_oar_chain(session)
+    )
     state = workflow.WorkflowState(
         status=LifecycleStatus(recommendation.status),
         chain_index=recommendation.chain_index,

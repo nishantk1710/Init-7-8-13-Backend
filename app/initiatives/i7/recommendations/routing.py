@@ -22,15 +22,22 @@ from app.initiatives.i7.recommendations.types import (
 )
 
 
-def route_for(is_oar: bool | None, criticality: str | None, policy: PolicyDocument) -> tuple[ApprovalRole, ...]:
+def route_for(
+    is_oar: bool | None,
+    criticality: str | None,
+    policy: PolicyDocument,
+    oar_chain: tuple[ApprovalRole, ...] = OAR_APPROVAL_CHAIN,
+) -> tuple[ApprovalRole, ...]:
     """The approval route for one recommendation.
 
     ``is_oar`` and ``criticality`` are read from the persisted
     ``Recommendation`` row, never recomputed -- routing is a policy lookup
     over facts Phase 7 already established, not a new business rule.
+    ``oar_chain`` is the admin-configured OAR chain (``chain_config.load_oar_chain``); it defaults to the
+    code constant.
     """
     if is_oar:
-        return OAR_APPROVAL_CHAIN
+        return oar_chain
 
     configured = policy.approval_routing.route_for(criticality)
     try:

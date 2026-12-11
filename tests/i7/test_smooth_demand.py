@@ -22,6 +22,7 @@ from app.initiatives.i7.inventory.service import _INPUT_SQL
 from app.initiatives.i7.oar import repository as oar_repository
 from app.initiatives.i7.recommendations.repository import _NORMAL_SQL
 from app.initiatives.i7.smooth_demand import SMOOTH_DEMAND_CLASS
+from app.models.i7_approval_chain import I7ApprovalChainStep
 from app.models.i7_features import DecliningDemandEvaluation, MaterialFeature
 from app.models.i7_forecast import Forecast
 from app.models.i7_inventory import InventoryCalculation
@@ -53,6 +54,7 @@ def db():
     ):
         copy = model.__table__.to_metadata(metadata)
         copy.indexes.clear()
+    I7ApprovalChainStep.__table__.to_metadata(metadata)  # read by the approval routing
     metadata.create_all(engine)
     with Session(engine) as session:
         yield session

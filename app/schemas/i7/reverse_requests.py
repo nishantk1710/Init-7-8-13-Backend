@@ -10,7 +10,6 @@ from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.initiatives.i7.recommendations.types import ApprovalAction, ApprovalRole
-from app.initiatives.i7.reverse_approval import service
 from app.models.i7_reverse import ReverseApprovalLedger, ReverseConversionRequest
 
 
@@ -90,14 +89,14 @@ class ReverseRequestOut(BaseModel):
     updated_at: datetime
 
     @classmethod
-    def of(cls, request: ReverseConversionRequest) -> "ReverseRequestOut":
+    def of(cls, request: ReverseConversionRequest, route: tuple[ApprovalRole, ...]) -> "ReverseRequestOut":
         return cls(
             id=request.id,
             material=request.sap_material_number,
             plant=request.sap_plant_code,
             status=request.status,
             pending_role=request.pending_role,
-            route=[role.value for role in service.ROUTE],
+            route=[role.value for role in route],
             chain_index=request.chain_index,
             confidence=request.confidence,
             reason=request.reason,

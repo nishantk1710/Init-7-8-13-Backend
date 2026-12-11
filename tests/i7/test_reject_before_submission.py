@@ -20,6 +20,7 @@ from app.initiatives.i7.recommendations.types import (
     LifecycleStatus,
     WorkflowError,
 )
+from app.models.i7_approval_chain import I7ApprovalChainStep
 from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation
 from app.schemas.i7.approvals import RejectRequest
 
@@ -74,7 +75,7 @@ def test_the_chain_still_refuses_a_reject_before_submission():
 def db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     metadata = MetaData()
-    for model in (Recommendation, ApprovalLedgerEntry):
+    for model in (Recommendation, ApprovalLedgerEntry, I7ApprovalChainStep):
         copy = model.__table__.to_metadata(metadata)
         copy.indexes.clear()  # the models declare some indexes twice; SQLite refuses that
     metadata.create_all(engine)

@@ -21,6 +21,7 @@ from app.initiatives.i7.kpi_formulas.working_capital import REQUEST_COUNTED_STAT
 from app.initiatives.i7.policy import PolicyDocument
 from app.initiatives.i7.recommendations import builder, ledger
 from app.initiatives.i7.recommendations.types import LifecycleStatus
+from app.models.i7_approval_chain import I7ApprovalChainStep
 from app.models.i7_features import MaterialFeature
 from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation
 from app.models.i7_staging import StagedMaterial, StagedMaterialPlant, StagedStock, StagingRun
@@ -28,7 +29,7 @@ from app.models.i7_stockout_risk import StockoutRiskInput
 from app.schemas.i7.recommendations import RecommendationDetail, RecommendationSummary
 from tests.i7.test_recommendation_ready_for_review_gate import UNSIGNED_POLICY, oar_row
 
-TABLES = (Recommendation, ApprovalLedgerEntry, StagedMaterial, StagedMaterialPlant, StagedStock, StagingRun, StockoutRiskInput, MaterialFeature)
+TABLES = (I7ApprovalChainStep, Recommendation, ApprovalLedgerEntry, StagedMaterial, StagedMaterialPlant, StagedStock, StagingRun, StockoutRiskInput, MaterialFeature)
 
 # A pending request, an approved one and every state after approval all count; a rejected one does not.
 LIVE_STATUSES = ["PENDING_APPROVAL", "HELD", "SENT_BACK", "ADJUSTED", "APPROVED", "SAP_EXECUTION_PENDING", "SAP_EXECUTED",
