@@ -93,7 +93,8 @@ def judge(
         saving_qty = max(bought - max(ai, needed), ZERO)
         value = saving_qty * unit_price if saving_qty > 0 and unit_price and unit_price > 0 else None
         if bought == 0:
-            why = f"Reserved {qty(reserved)}, {have}: issued from stock, nothing bought new, so no saving."
+            cover = "issued from stock" if stock >= reserved else "covered by stock and a PO already on order"
+            why = f"Reserved {qty(reserved)}, {have}: {cover}, nothing bought new, so no saving."
         elif saving_qty > 0:
             used = f", {qty(issued)} issued so far" if issued > 0 else ", none issued yet"
             priced = f" × {rand(unit_price)} = {rand(value)}" if value is not None else " (no price, so no rand value)"

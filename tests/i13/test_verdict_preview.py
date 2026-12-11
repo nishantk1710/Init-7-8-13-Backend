@@ -35,6 +35,8 @@ class TestRule:
         assert j.bought_new == 0 and j.saving_qty == 0 and j.saving_value is None
         assert "issued from stock, nothing bought new" in j.saving_reason
         assert "95.38 available (59.44 stock + 35.94 open PO)" in j.saving_reason
+        on_order = judge(stock_on_day=D(0), open_po_on_day=D(50))
+        assert "covered by stock and a PO already on order" in on_order.saving_reason
 
     def test_only_what_had_to_be_bought_can_be_saved(self):
         # 2071425/1 on prod: reserved 600, nothing available, AI would have bought 196.
