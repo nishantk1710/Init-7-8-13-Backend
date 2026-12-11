@@ -11,7 +11,13 @@ from typing import Any, Literal
 
 from pydantic import Field as PydanticField
 
-from app.api.assistant.schemas import AssistantModel, LinkedReservationModel, SessionDeclarationModel
+from app.api.assistant.schemas import (
+    ApprovalStatus,
+    AssistantModel,
+    LineApprovalModel,
+    LinkedReservationModel,
+    SessionDeclarationModel,
+)
 
 
 # --- preview ---------------------------------------------------------------------
@@ -200,6 +206,9 @@ class RequestLineModel(AssistantModel):
     newest, should there be more than one -- as the session trace shows it
     (4-Nov-2026). Null when none was made, and always on an OAR line, which has
     a window and a purpose instead."""
+    approval: LineApprovalModel | None = None
+    """The line's place in SAP's HOD approval, from the SAP reservation request
+    (RR10...) whose header text carries this request's ID. Null until one does."""
 
 
 class SkippedModel(AssistantModel):
@@ -227,6 +236,13 @@ class RequestResponse(AssistantModel):
     lines: list[RequestLineModel]
     skipped: list[SkippedModel]
     replayed: bool = False
+    approval_status: ApprovalStatus | None = None
+    """The request's lines in SAP's HOD approval, as one status: rejected if any line
+    is, else pending, else approved (awaiting the reservation), else reserved;
+    ``not_raised`` until an SAP reservation request names it. Null when approval
+    tracking is off or cannot be read."""
+    sap_requests: list[str] = []
+    """The SAP reservation requests (RR10...) that name this request."""
 
 
 class ConflictLineModel(AssistantModel):
@@ -245,6 +261,8 @@ class RequestSummaryModel(AssistantModel):
     department: str | None = None
     department_name: str | None = None
     departments: list[str]
+    approval_status: ApprovalStatus | None = None
+    """As on the request: null when approval tracking is off or cannot be read."""
 
 
 class RequestListResponse(AssistantModel):

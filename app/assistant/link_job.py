@@ -108,6 +108,8 @@ class Hooks:
     i08_run_since: Callable[[Session, datetime], tuple[str, str | None] | None]
     job_lock: Callable[[], Any]
     sleep: Callable[[float], None] = time.sleep
+    # Link, too: the request's SAP reservation request (RR10...) and its HOD approvals. None: not followed.
+    sync_approvals: Callable[[Session, str], Any] | None = None
 
 
 #: The lock the I08 build process holds (app/initiatives/i8/snapshot_store/__main__.py).
@@ -132,6 +134,7 @@ def _applock_held(name: str) -> bool:
 
 
 def default_hooks() -> Hooks:
+    from app.assistant import rr_approval
     from app.ingest import scheduler
     from app.initiatives.i13 import snapshot as i13_snapshot
     from app.initiatives.i13.session_link import sync_links
@@ -184,6 +187,11 @@ def default_hooks() -> Hooks:
         i08_start=lambda reason: i8_service.start_background_build(reason, force=True),
         i08_run_since=i08_run_since,
         job_lock=lambda: scheduler._Lock(LOCK_NAME),
+        sync_approvals=(
+            (lambda db, request_id: rr_approval.sync(db, request_ids=[request_id]))
+            if get_settings().assistant_rr_approval_enabled
+            else None
+        ),
     )
 
 
@@ -394,12 +402,29 @@ class _Runner:
                 kept += getattr(result, "kept", 0)
             db.commit()
         total = added + kept
+        approval = self._sync_approvals(request_id)
         self._write(lambda job, steps: setattr(job, "links", total))
-        self._end(
-            STEP_LINK,
-            f"{total} reservation item(s) linked ({added} new)" if total else "No SAP reservation names this request yet",
-        )
+        linked = f"{total} reservation item(s) linked ({added} new)" if total else "No SAP reservation names this request yet"
+        self._end(STEP_LINK, f"{linked}; {approval}" if approval else linked)
         return total
+
+    def _sync_approvals(self, request_id: str) -> str | None:
+        """The request's SAP reservation request and its approvals, from the data just pulled.
+        Never fails the job: the hourly sync catches up."""
+        if self.hooks.sync_approvals is None:
+            return None
+        try:
+            with self.sessionmaker() as db:
+                result = self.hooks.sync_approvals(db, request_id)
+                db.commit()
+        except Exception:  # noqa: BLE001
+            logger.exception("link job #%s: approval sync for request %s failed", self.job_id, request_id)
+            return "SAP approval status not refreshed"
+        numbers = list(getattr(result, "rr_numbers", None) or [])
+        if numbers:
+            return f"SAP reservation request {', '.join(numbers)}"
+        # A note is the sync saying it could not look (views unreadable); otherwise it looked and found none.
+        return getattr(result, "note", None) or "no SAP reservation request names it yet"
 
     def _step_build(self, key: str, since: datetime, *, building: Callable[[], bool], start: Callable[[str], bool],
                     run_since: Callable[[Session, datetime], tuple[str, str | None] | None], label: str) -> None:

@@ -130,7 +130,7 @@ def test_i13_reminders_do_nothing_until_switched_on():
     assert run_requester_reminders(SimpleNamespace(notification_i13_reminders_enabled=False)).startswith("disabled")
 
 
-def test_the_real_job_list_is_reminders_then_sap_adoption_then_detection_then_escalations_then_link_notices_then_delivery():
+def test_the_real_job_list_is_reminders_then_sap_adoption_then_detection_then_escalations_then_rr_sync_then_link_notices_then_delivery():
     from app.services.notification_jobs import build_jobs
 
     assert [job.name for job in build_jobs()] == [
@@ -139,6 +139,7 @@ def test_the_real_job_list_is_reminders_then_sap_adoption_then_detection_then_es
         "exception_detection",
         "requester_reminders",
         "requester_escalations",
+        "rr_approval_sync",
         "request_link_notices",
         "deliver_pending",
     ]

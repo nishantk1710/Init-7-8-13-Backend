@@ -172,6 +172,57 @@ def test_the_happy_path_walks_every_step(factory, monkeypatch):
     assert i08[0]["started"] == [f"manual: link reservation ({job_id})"]
 
 
+def test_the_link_step_also_follows_the_requests_sap_approval(factory, monkeypatch):
+    hooks, _, _ = _hooks(monkeypatch)
+    synced = []
+    hooks.sync_approvals = lambda db, request_id: synced.append(request_id) or SimpleNamespace(rr_numbers=["RR10235775"])
+    job_id, _ = _create(factory)
+    link_job.run_job(job_id, REQUEST, hooks=hooks, sessionmaker=factory)
+    job = _row(factory, job_id)
+    assert synced == [REQUEST] and job.status == link_job.SUCCEEDED
+    assert _steps(job)["link"]["detail"] == "2 reservation item(s) linked (2 new); SAP reservation request RR10235775"
+
+
+def test_a_request_no_rr_names_yet_says_so(factory, monkeypatch):
+    hooks, _, _ = _hooks(monkeypatch)
+    hooks.sync_approvals = lambda db, request_id: SimpleNamespace(rr_numbers=[])
+    job_id, _ = _create(factory)
+    link_job.run_job(job_id, REQUEST, hooks=hooks, sessionmaker=factory)
+    assert _steps(_row(factory, job_id))["link"]["detail"].endswith("; no SAP reservation request names it yet")
+
+
+def test_a_sync_that_could_not_look_says_why_rather_than_none_found(factory, monkeypatch):
+    hooks, _, _ = _hooks(monkeypatch)
+    hooks.sync_approvals = lambda db, request_id: SimpleNamespace(
+        rr_numbers=[], note="SAP reservation request views not readable; nothing changed"
+    )
+    job_id, _ = _create(factory)
+    link_job.run_job(job_id, REQUEST, hooks=hooks, sessionmaker=factory)
+    assert _steps(_row(factory, job_id))["link"]["detail"].endswith("; SAP reservation request views not readable; nothing changed")
+
+
+def test_with_tracking_off_the_real_hooks_do_not_follow_approval(monkeypatch):
+    from app.core.config import get_settings
+
+    off = get_settings().model_copy(update={"assistant_rr_approval_enabled": False})
+    monkeypatch.setattr(link_job, "get_settings", lambda: off)
+    assert link_job.default_hooks().sync_approvals is None
+
+
+def test_a_failed_approval_sync_never_fails_the_job(factory, monkeypatch):
+    hooks, i13, _ = _hooks(monkeypatch)
+
+    def broken(db, request_id):
+        raise RuntimeError("view gone")
+
+    hooks.sync_approvals = broken
+    job_id, _ = _create(factory)
+    link_job.run_job(job_id, REQUEST, hooks=hooks, sessionmaker=factory)
+    job = _row(factory, job_id)
+    assert job.status == link_job.SUCCEEDED and i13[0]["started"]
+    assert _steps(job)["link"]["detail"].endswith("; SAP approval status not refreshed")
+
+
 def test_a_running_sap_pull_is_waited_for_then_the_job_pulls_itself(factory, monkeypatch):
     lock = FakeLock(answers=[False, False, True])
     hooks, _, _ = _hooks(monkeypatch, delta_lock=lock)

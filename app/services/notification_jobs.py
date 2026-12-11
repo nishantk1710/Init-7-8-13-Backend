@@ -222,6 +222,28 @@ def _request_link_notices() -> str:
     return run_job()
 
 
+_last_rr_sync: float | None = None
+
+
+def _rr_approval_sync() -> str:
+    """Follow requests through SAP's HOD approval (app/assistant/rr_approval.py), at most every
+    ASSISTANT_RR_SYNC_INTERVAL_MINUTES: the scheduler ticks every minute, SAP's data moves hourly."""
+    global _last_rr_sync
+    import time
+
+    from app.assistant.rr_approval import run_job
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    if not settings.assistant_rr_approval_enabled:
+        return "disabled (ASSISTANT_RR_APPROVAL_ENABLED is false)"
+    interval = max(settings.assistant_rr_sync_interval_minutes, 1) * 60
+    if _last_rr_sync is not None and time.monotonic() - _last_rr_sync < interval:
+        return "skipped: synced less than ASSISTANT_RR_SYNC_INTERVAL_MINUTES ago"
+    _last_rr_sync = time.monotonic()
+    return run_job(settings)
+
+
 def _sap_adoption_notices() -> str:
     """Remind the Inventory Controller to change approved values in SAP, while the monitoring window is open."""
     from app.initiatives.i7.adoption_notices import run_job
@@ -239,6 +261,8 @@ def build_jobs() -> list[Job]:
         # Before escalations: one whose time is up is escalated, never reminded.
         Job("requester_reminders", _requester_reminders),
         Job("requester_escalations", _requester_escalations),
+        # Before the link notices (and Phase 2's approval notices), so they read today's status.
+        Job("rr_approval_sync", _rr_approval_sync),
         Job("request_link_notices", _request_link_notices),
         Job("deliver_pending", _deliver_pending),
     ]

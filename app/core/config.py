@@ -1653,6 +1653,25 @@ class Settings(BaseSettings):
     # the database. Values above the hard maximum are clamped to it.
     assistant_request_max_lines: int = 20
 
+    # SAP reservation request (RR10...) approval tracking (app/assistant/rr_approval.py). Read only:
+    # approvals happen in SAP; this follows ZMM_RESREQ / ZMM_RESREQ_ITM for the requests whose header
+    # text carries our request ID and shows each line's HOD chain. Off hides it and stops the sync.
+    assistant_rr_approval_enabled: bool = True
+    # Which HOD levels a line needs, by the line's value (ITEMVAL, ZAR, per line -- measured on QA,
+    # 11 Dec 2026): "limit:levels" pairs, ascending, "*" for everything above. A value up to and
+    # including a limit needs that many levels. SAP's own record wins where it shows more levels
+    # approved, or a reservation already made. A malformed value falls back to the default.
+    assistant_rr_bands: str = "50000:1,200000:2,*:3"
+    # Plant -> SAP company code ("1300:1000,1500:1050"), to pick a department's approvers out of
+    # ZMM_RESAPPR when the same department code exists under two company codes. Empty: not filtered.
+    assistant_rr_plant_company_codes: str = ""
+    # The sync reads the RR headers created since the oldest request issued this many days ago.
+    assistant_rr_sync_lookback_days: int = 90
+    # The sync runs on the notification scheduler at most this often. SAP's data moves hourly.
+    assistant_rr_sync_interval_minutes: int = 15
+    # A level pending this many days is shown as overdue (and, in Phase 2, reminded).
+    assistant_rr_stuck_days: int = 3
+
     @field_validator("i13_qty_cover_ceiling_months", "i13_qty_minimum_history_count", mode="before")
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:

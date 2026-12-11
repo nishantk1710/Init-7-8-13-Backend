@@ -604,6 +604,23 @@ by `Crdat` with a 30-day look-back, the items through their headers'
 release-code names (`ReleaseCodeDescriptionSet`, T16FD) are small: list them
 in `ODATA_FULL_PULL_SETS`.
 
+**What reads them: HOD approval tracking** (`app/assistant/rr_approval.py`).
+After submitting a request, the requester raises an RR in SAP with our bare
+request ID in the header text; SAP runs the HOD chain on each item and creates
+the reservation (RSNUM) after the last level. We only read it back:
+`reservation_request_link` keeps one row per RR item tied to a request line
+(request ID in the header text, then material + plant), refreshed by the
+`rr_approval_sync` scheduler job (every `ASSISTANT_RR_SYNC_INTERVAL_MINUTES`)
+and by the "Link reservation" job's link step. The request and session APIs
+carry each line's `approval`, and the request list filters on
+`approvalStatus`. Levels needed come from the line's ITEMVAL
+(`ASSISTANT_RR_BANDS`: up to R 50,000 HOD 1, up to R 200,000 HOD 1+2, above
+HOD 1+2+3, measured on QA 11 Dec 2026); SAP's own record wins where it
+disagrees. Approvers shown for a pending level are ZMM_RESAPPR's list for the
+RR's department -- "listed in SAP", since SAP does not always route to them.
+The table needs the `d4f2a9c61e08` migration; until it is run the screens
+leave the approval block out.
+
 The same command brings a CSV-route table's new columns to rows the nightly
 refresh does not reach (it re-reads twelve months), e.g.
 `--first-load --set PurchaseRequisitionSet`.
