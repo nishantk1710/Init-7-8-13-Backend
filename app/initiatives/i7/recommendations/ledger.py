@@ -181,7 +181,7 @@ def submit_for_approval(
     """
     policy = policy or PolicyDocument()
     route = routing.route_for(
-        recommendation.is_oar, recommendation.criticality, policy, chain_config.load_oar_chain(session)
+        recommendation.is_oar, recommendation.criticality, policy, chain_config.load_chains(session)
     )
     state = workflow.WorkflowState(
         status=LifecycleStatus(recommendation.status),
@@ -243,7 +243,7 @@ def reject_before_submission(
     """
     policy = policy or PolicyDocument()
     route = routing.route_for(
-        recommendation.is_oar, recommendation.criticality, policy, chain_config.load_oar_chain(session)
+        recommendation.is_oar, recommendation.criticality, policy, chain_config.load_chains(session)
     )
     state = workflow.WorkflowState(
         status=LifecycleStatus(recommendation.status),
@@ -291,7 +291,7 @@ def apply_approval_action(
     """
     policy = policy or PolicyDocument()
     route = routing.route_for(
-        recommendation.is_oar, recommendation.criticality, policy, chain_config.load_oar_chain(session)
+        recommendation.is_oar, recommendation.criticality, policy, chain_config.load_chains(session)
     )
     state = workflow.WorkflowState(
         status=LifecycleStatus(recommendation.status),

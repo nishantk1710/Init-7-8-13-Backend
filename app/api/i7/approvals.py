@@ -51,7 +51,7 @@ router = APIRouter(tags=["i7-approvals"])
 
 
 def _state_response(session: Session, row: Recommendation, policy: PolicyDocument) -> WorkflowStateResponse:
-    route = routing.route_for(row.is_oar, row.criticality, policy, chain_config.load_oar_chain(session))
+    route = routing.route_for(row.is_oar, row.criticality, policy, chain_config.load_chains(session))
     state = workflow.WorkflowState(
         status=row.status,
         chain_index=row.chain_index,
