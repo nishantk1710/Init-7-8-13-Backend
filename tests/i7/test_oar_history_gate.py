@@ -36,6 +36,7 @@ from app.initiatives.i7.recommendations.types import (
     WorkflowError,
     recommendation_formula_version_for,
 )
+from app.models.i7_approval_chain import I7ApprovalChainStep
 from app.models.i7_features import DecliningDemandEvaluation
 from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation
 from app.models.i7_staging import StagedMaterial, StagedMaterialPlant
@@ -308,7 +309,7 @@ _n = {"n": 0}
 def db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     metadata = MetaData()
-    for model in (Recommendation, ApprovalLedgerEntry, DecliningDemandEvaluation, StagedMaterial, StagedMaterialPlant):
+    for model in (I7ApprovalChainStep, Recommendation, ApprovalLedgerEntry, DecliningDemandEvaluation, StagedMaterial, StagedMaterialPlant):
         copy = model.__table__.to_metadata(metadata)
         copy.indexes.clear()
     metadata.create_all(engine)
