@@ -63,6 +63,10 @@ class EscalationConfig:
     hod_recipients_raw: str
     #: ``"SAP name:Entra object id,..."`` -- who a SAP requester name is, so they can be notified.
     requester_recipients_raw: str = ""
+    #: ``I13_SYSTEM_USERS``: SAP user IDs / patterns that never own an exception.
+    system_users_raw: str = "MII_*"
+    #: ``I13_OWNERLESS_TO_HOD``: an exception with no owner goes straight to the HOD.
+    ownerless_to_hod: bool = True
 
     def __post_init__(self) -> None:
         if self.requester_response_days <= 0:
@@ -164,6 +168,8 @@ def build_i13_config(settings: Settings) -> I13Config:
             requester_response_days=settings.i13_requester_response_days,
             hod_recipients_raw=settings.i13_hod_recipients,
             requester_recipients_raw=settings.i13_requester_recipients,
+            system_users_raw=settings.i13_system_users,
+            ownerless_to_hod=settings.i13_ownerless_to_hod,
         ),
         quantity_suggestion=QuantitySuggestionConfig(
             enabled=settings.i13_qty_suggestion_enabled,

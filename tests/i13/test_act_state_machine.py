@@ -9,6 +9,8 @@ from app.initiatives.i13.act.state_machine import InvalidTransitionError, valida
     [
         (ExceptionStatus.OPEN, ExceptionStatus.AWAITING_REQUESTER),
         (ExceptionStatus.OPEN, ExceptionStatus.RESOLVED),
+        # No owner in SAP: straight to the HOD (11 Dec 2026).
+        (ExceptionStatus.OPEN, ExceptionStatus.ESCALATED),
         (ExceptionStatus.AWAITING_REQUESTER, ExceptionStatus.CONFIRMED),
         (ExceptionStatus.AWAITING_REQUESTER, ExceptionStatus.ESCALATED),
         (ExceptionStatus.AWAITING_REQUESTER, ExceptionStatus.RESOLVED),
@@ -24,7 +26,6 @@ def test_allowed_transitions_do_not_raise(from_status: ExceptionStatus, to_statu
     "from_status,to_status",
     [
         (ExceptionStatus.OPEN, ExceptionStatus.CONFIRMED),
-        (ExceptionStatus.OPEN, ExceptionStatus.ESCALATED),
         (ExceptionStatus.AWAITING_REQUESTER, ExceptionStatus.OPEN),
         (ExceptionStatus.CONFIRMED, ExceptionStatus.AWAITING_REQUESTER),
         (ExceptionStatus.CONFIRMED, ExceptionStatus.ESCALATED),

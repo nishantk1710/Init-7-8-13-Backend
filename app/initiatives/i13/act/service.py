@@ -58,6 +58,12 @@ it -- where RESB and the plan name different people, it yields *no* entry
 rather than a guess, so an AMBIGUOUS attribution leaves the exception unowned.
 That is deliberate. An exception routed to the wrong named person is worse
 than one routed to nobody, because somebody answers it.
+
+Since 11 Dec 2026 the reservation's SAP creator (RKPF-USNAM) comes before
+both, for assistant and Non-AI reservations alike, and a reservation with no
+owner at all goes straight to the plant's HOD (``app.initiatives.i13
+.act_owner`` has the whole order). A waiting exception whose owner changes is
+handed over with a fresh response window (``OWNER_CHANGED``).
 """
 
 from __future__ import annotations
@@ -103,6 +109,7 @@ from app.initiatives.i13.act.ports import (
     NotificationPort,
 )
 from app.initiatives.i13.act.state_machine import validate_transition
+from app.initiatives.i13.act_owner import OwnerSource, sap_creator, source_rank
 from app.integrations.notifications.templates import (
     EXCEPTION_ESCALATED,
     EXCEPTION_REMINDER,
@@ -131,6 +138,10 @@ class DetectionRunResult:
     reused: int
     resolved: int
     routed: int
+    #: Waiting exceptions handed to a different owner (``OWNER_CHANGED``).
+    reassigned: int = 0
+    #: Exceptions with no owner at all, sent straight to the plant's HOD.
+    to_hod: int = 0
 
 
 @dataclass(frozen=True)
@@ -293,6 +304,13 @@ def _notify(
     )
 
 
+def _with_owner_source(exception: ActException, owner_source: str | None) -> dict[str, str]:
+    """The exception's evidence, saying where its owner came from."""
+    if not owner_source:
+        return exception.evidence
+    return {**exception.evidence, "owner_source": owner_source}
+
+
 def _route_to_requester(
     exception: ActException,
     requester_id: str,
@@ -300,6 +318,7 @@ def _route_to_requester(
     as_of_time: datetime,
     repository: ExceptionRepository,
     notification_port: NotificationPort,
+    owner_source: str | None = None,
 ) -> ActException:
     updated = _transition(
         exception,
@@ -309,18 +328,115 @@ def _route_to_requester(
         actor_id=None,
         actor_type="SYSTEM",
         event_type=EventType.ROUTED_TO_REQUESTER,
-        metadata={"requester_id": requester_id},
+        metadata={"requester_id": requester_id, **({"owner_source": owner_source} if owner_source else {})},
         owner_requester_id=requester_id,
         requester_due_at=as_of_time + response_period,
         current_assignee_type=AssigneeType.REQUESTER,
         current_assignee_id=requester_id,
         routing_status=RoutingStatus.RESOLVED,
+        evidence=_with_owner_source(exception, owner_source),
     )
     subject = "Confirm Exception"
     body = _requester_message(updated)
     for channel in (NotificationChannel.PLATFORM_QUEUE, NotificationChannel.EMAIL):
         _notify(repository, notification_port, updated, channel, requester_id, subject=subject, body=body, as_of_time=as_of_time, event_type=EXCEPTION_RESPONSE_REQUIRED)
     return updated
+
+
+def _reassign(
+    exception: ActException,
+    owner: str,
+    owner_source: str | None,
+    response_period: timedelta,
+    as_of_time: datetime,
+    repository: ExceptionRepository,
+    notification_port: NotificationPort,
+) -> ActException:
+    """Hand a waiting exception to a different owner: a fresh response window
+    from today, so nobody inherits an overdue question, and the new owner is
+    asked as the first one was. Not a status change (it stays
+    AWAITING_REQUESTER), so it is audited as OWNER_CHANGED directly."""
+    updated = dataclasses.replace(
+        exception,
+        owner_requester_id=owner,
+        requester_due_at=as_of_time + response_period,
+        current_assignee_type=AssigneeType.REQUESTER,
+        current_assignee_id=owner,
+        routing_status=RoutingStatus.RESOLVED,
+        evidence=_with_owner_source(exception, owner_source),
+        updated_at=as_of_time,
+    )
+    repository.upsert(updated)
+    repository.append_event(
+        ExceptionEvent(
+            exception_id=exception.exception_id,
+            event_type=EventType.OWNER_CHANGED,
+            from_status=exception.status,
+            to_status=exception.status,
+            actor_id=None,
+            actor_type="SYSTEM",
+            timestamp=as_of_time,
+            metadata={
+                "from_owner": exception.owner_requester_id or "",
+                "to_owner": owner,
+                "owner_source": owner_source or "",
+            },
+        )
+    )
+    body = _requester_message(updated)
+    for channel in (NotificationChannel.PLATFORM_QUEUE, NotificationChannel.EMAIL):
+        _notify(
+            repository, notification_port, updated, channel, owner, subject="Confirm Exception", body=body,
+            as_of_time=as_of_time, event_type=EXCEPTION_RESPONSE_REQUIRED,
+        )
+    return updated
+
+
+def _ownerless_hod_message(exception: ActException) -> str:
+    return "\n".join([
+        "Nobody could be identified in SAP to answer this exception: the reservation has no creator or goods "
+        "recipient that can be asked.",
+        *_details(exception),
+        "Action required: please review it, or tell the platform team who should own it.",
+    ])
+
+
+def _escalate_ownerless(
+    exception: ActException,
+    provider: EscalationRecipientProvider,
+    as_of_time: datetime,
+    repository: ExceptionRepository,
+    notification_port: NotificationPort,
+) -> bool:
+    """Send an exception nobody owns straight to the plant's HOD (11 Dec 2026).
+    Without a HOD for the plant it is left OPEN, as before -- an owner found by
+    a later run still routes it then. Returns whether it went."""
+    hod_id = provider.get_hod(material=exception.material, plant=exception.plant, requester_id=None)
+    if not hod_id:
+        return False
+    updated = _transition(
+        exception,
+        ExceptionStatus.ESCALATED,
+        repository=repository,
+        as_of_time=as_of_time,
+        actor_id=None,
+        actor_type="SYSTEM",
+        event_type=EventType.ESCALATED_TO_HOD,
+        metadata={"hod_id": hod_id, "reason": "no owner in SAP"},
+        escalated_at=as_of_time,
+        current_assignee_type=AssigneeType.HOD,
+        current_assignee_id=hod_id,
+        routing_status=RoutingStatus.RESOLVED,
+        evidence=_with_owner_source(exception, OwnerSource.NONE.value),
+    )
+    body = _ownerless_hod_message(updated)
+    for channel in (NotificationChannel.PLATFORM_QUEUE, NotificationChannel.EMAIL):
+        _notify(
+            repository, notification_port, updated, channel, hod_id,
+            subject="Exception With No Owner – Action Required", body=body, as_of_time=as_of_time,
+            event_type=EXCEPTION_ESCALATED,
+        )
+    return True
 
 
 def _apply_detection(
@@ -342,6 +458,9 @@ def _apply_detection(
     repository: ExceptionRepository,
     notification_port: NotificationPort,
     route: bool = True,
+    owner_source: str | None = None,
+    escalation_recipient_provider: EscalationRecipientProvider | None = None,
+    tally: dict[str, int] | None = None,
 ) -> tuple[int, int, int, int]:
     """One exception type's evaluation against one business key. Returns
     ``(created, reused, resolved, routed)`` counts. See this module's
@@ -349,7 +468,15 @@ def _apply_detection(
 
     ``route=False`` records the exception without sending it to its owner:
     nobody is asked, notified or given a due date (QUANTITY_OVERRIDE, whose
-    reason is already on file -- see :func:`_confirm_recorded_override`)."""
+    reason is already on file -- see :func:`_confirm_recorded_override`).
+
+    ``owner_source`` says where ``owner_requester_id`` came from
+    (:class:`act_owner.OwnerSource`), kept in the evidence. A waiting
+    exception is handed to a new owner only from a source at least as strong
+    (:func:`_reassign`). With ``escalation_recipient_provider``, an exception
+    with no owner goes to the plant's HOD (:func:`_escalate_ownerless`);
+    without it, it waits OPEN as before. ``tally`` counts both."""
+    tally = tally if tally is not None else {}
     existing = repository.get(exception_id)
 
     if not condition_holds:
@@ -388,7 +515,7 @@ def _apply_detection(
             current_assignee_id=None,
             routing_status=None,
             reason=reason,
-            evidence=evidence,
+            evidence={**evidence, "owner_source": owner_source} if owner_requester_id and owner_source else evidence,
             created_at=as_of_time,
             updated_at=as_of_time,
         )
@@ -407,8 +534,15 @@ def _apply_detection(
         )
         routed = 0
         if owner_requester_id and route:
-            _route_to_requester(new_exception, owner_requester_id, response_period, as_of_time, repository, notification_port)
+            _route_to_requester(
+                new_exception, owner_requester_id, response_period, as_of_time, repository, notification_port,
+                owner_source,
+            )
             routed = 1
+        elif route and escalation_recipient_provider is not None and _escalate_ownerless(
+            new_exception, escalation_recipient_provider, as_of_time, repository, notification_port
+        ):
+            tally["to_hod"] = tally.get("to_hod", 0) + 1
         return (1, 0, 0, routed)
 
     if existing.status == ExceptionStatus.RESOLVED:
@@ -417,10 +551,35 @@ def _apply_detection(
         return (0, 1, 0, 0)
 
     routed = 0
-    if route and existing.status is ExceptionStatus.OPEN and owner_requester_id and not existing.owner_requester_id:
-        with_owner = dataclasses.replace(existing, owner_requester_id=owner_requester_id)
-        _route_to_requester(with_owner, owner_requester_id, response_period, as_of_time, repository, notification_port)
-        routed = 1
+    if not route:
+        return (0, 1, 0, 0)
+    if existing.status is ExceptionStatus.OPEN:
+        if owner_requester_id and owner_requester_id != existing.owner_requester_id:
+            with_owner = dataclasses.replace(existing, owner_requester_id=owner_requester_id)
+            _route_to_requester(
+                with_owner, owner_requester_id, response_period, as_of_time, repository, notification_port,
+                owner_source,
+            )
+            routed = 1
+        elif (
+            not owner_requester_id
+            and not existing.owner_requester_id
+            and escalation_recipient_provider is not None
+            and _escalate_ownerless(existing, escalation_recipient_provider, as_of_time, repository, notification_port)
+        ):
+            tally["to_hod"] = tally.get("to_hod", 0) + 1
+    elif existing.status is ExceptionStatus.AWAITING_REQUESTER and owner_requester_id:
+        held_source = existing.evidence.get("owner_source")
+        if owner_requester_id != existing.owner_requester_id:
+            if source_rank(owner_source) >= source_rank(held_source):
+                _reassign(
+                    existing, owner_requester_id, owner_source, response_period, as_of_time, repository,
+                    notification_port,
+                )
+                tally["reassigned"] = tally.get("reassigned", 0) + 1
+        elif owner_source and held_source != owner_source:
+            # Same person, now known by where they came from: recorded quietly.
+            repository.upsert(dataclasses.replace(existing, evidence=_with_owner_source(existing, owner_source)))
     return (0, 1, 0, routed)
 
 
@@ -506,6 +665,8 @@ def _detect_not_issued(
     created_by_reservation: Mapping[tuple[str, str], date] = {},
     repository: ExceptionRepository,
     notification_port: NotificationPort,
+    escalation_recipient_provider: EscalationRecipientProvider | None = None,
+    tally: dict[str, int] | None = None,
 ) -> tuple[int, int, int, int]:
     """NOT_ISSUED_30_DAYS, one per reservation item of an assistant request line.
 
@@ -561,6 +722,7 @@ def _detect_not_issued(
                 NotIssuedBasis.RECEIVED: f"Received {finding.since} for this reservation, nothing issued after {finding.days} days",
                 NotIssuedBasis.PLANNED: f"Planned use from {finding.since}, nothing issued after {finding.days} days",
             }.get(finding.basis, f"Required by {finding.since}, nothing issued after {finding.days} days")
+        owner, source = owner_for(plan, key[0], key[1], first.created_by) if plan is not None else (None, None)
         c, r, res, rt = _apply_detection(
             exception_id=build_exception_id("NOT_ISSUED_30_DAYS", *key),
             condition_holds=finding is not None,
@@ -571,13 +733,16 @@ def _detect_not_issued(
             reservation_item=key[1],
             session_id=plan.session_id if plan is not None else None,
             ledger_entry_id=first.ledger_id,
-            owner_requester_id=owner_for(plan, *key) if plan is not None else None,
+            owner_requester_id=owner,
+            owner_source=source,
             reason=reason,
             evidence=evidence,
             as_of_time=as_of_time,
             response_period=response_period,
             repository=repository,
             notification_port=notification_port,
+            escalation_recipient_provider=escalation_recipient_provider,
+            tally=tally,
         )
         created += c
         reused += r
@@ -630,6 +795,8 @@ def detect_exceptions(
     final_issued: Collection[tuple[str, str]] = frozenset(),
     no_plan_eligible: Collection[tuple[str, str]] | None = None,
     created_by_reservation: Mapping[tuple[str, str], date] = {},
+    system_users: Collection[str] = (),
+    escalation_recipient_provider: EscalationRecipientProvider | None = None,
 ) -> DetectionRunResult:
     """Run PLAN_BREACH, NO_PLAN, NOT_ISSUED_30_DAYS and QUANTITY_OVERRIDE
     detection for the given already-fetched evidence, and persist/update/resolve
@@ -665,6 +832,11 @@ def detect_exceptions(
 
     ``created_by_reservation`` is the day SAP made each reservation (RESB-CRDAT),
     where known: NOT_ISSUED_30_DAYS never measures a planned window from before it.
+
+    ``system_users`` are SAP user-ID patterns (``I13_SYSTEM_USERS``) that never
+    own an exception as its creator. With ``escalation_recipient_provider``, an
+    exception nobody owns goes straight to the plant's HOD; without it (the
+    default, and every older caller) it waits OPEN as before.
     """
 
     def wanted(exception_type: ExceptionType) -> bool:
@@ -677,24 +849,36 @@ def detect_exceptions(
     breach_response_period = timedelta(days=plan_breach_grace_days)
     response_period = timedelta(days=requester_response_days)
     created = reused = resolved = routed = 0
+    tally: dict[str, int] = {}
 
     def owner_for(
         plan: ConsumptionPlan | None,
         reservation_number: str | None,
         reservation_item: str | None,
-    ) -> str | None:
-        """The requester to route to, preferring the one who spoke to us.
+        creator: str | None = None,
+    ) -> tuple[str | None, str | None]:
+        """The owner to route to, and where they came from
+        (:class:`act_owner.OwnerSource`): the reservation's SAP creator
+        (RKPF-USNAM) unless it is a system account; else, for an assistant
+        reservation, the requester the assistant recorded -- the person named
+        in its Requester box when known (``requester_by_session``), else the
+        plan's; else the goods recipient (W6.4, RESB-WEMPF).
 
-        Returns ``None`` when neither source knows, which is a real answer:
-        the exception is persisted unowned and routed by a later run once a
-        requester becomes resolvable (``_apply_detection`` handles that), and
-        never routed to a guess in the meantime.
+        ``(None, None)`` when nobody is known, which is a real answer: never a
+        guess. The exception then goes to the plant's HOD when a provider is
+        given, else waits OPEN for a later run (``_apply_detection``).
         """
-        if plan is not None and plan.requester:
-            return plan.requester
+        who = sap_creator(creator, system_users)
+        if who:
+            return who, OwnerSource.SAP_CREATOR.value
+        if plan is not None:
+            named = requester_by_session.get(plan.session_id) if plan.session_id else None
+            if named or plan.requester:
+                return named or plan.requester, OwnerSource.ASSISTANT.value
         if reservation_number is None or reservation_item is None:
-            return None
-        return requester_by_reservation.get((reservation_number, reservation_item))
+            return None, None
+        recipient = requester_by_reservation.get((reservation_number, reservation_item))
+        return (recipient, OwnerSource.GOODS_RECIPIENT.value) if recipient else (None, None)
 
     # Reference plans match reservations by number, captured plans by the
     # reservations their ID is typed on; an unlinked captured plan matches none
@@ -706,6 +890,9 @@ def detect_exceptions(
         # The window's last day counts in full: raised from the next day on, as the
         # dashboard's Overdue marker and the snapshot's queue count it.
         breached = detect_plan_breach(plan, entries, as_of_time=as_of_time, grace_period=timedelta(days=1))
+        owner, source = owner_for(
+            plan, plan.reservation_number, plan.reservation_item, entries[0].created_by if entries else None
+        )
         c, r, res, rt = _apply_detection(
             exception_id=build_exception_id("PLAN_BREACH", plan.plan_id),
             condition_holds=breached,
@@ -717,14 +904,10 @@ def detect_exceptions(
             reservation_item=plan.reservation_item or None,
             session_id=plan.session_id,
             ledger_entry_id=entries[0].ledger_id if entries else None,
-            # A plan breach always has a plan, so this is almost always
-            # plan.requester. The fallback covers a plan captured with no
-            # requester recorded against it. The person named in the assistant's
-            # Requester box wins when they are known (requester_by_session).
-            owner_requester_id=(
-                (requester_by_session.get(plan.session_id) if plan.session_id else None)
-                or owner_for(plan, plan.reservation_number, plan.reservation_item)
-            ),
+            # The reservation's SAP creator first; with none (an unlinked plan,
+            # or a system account), the assistant's requester (owner_for).
+            owner_requester_id=owner,
+            owner_source=source,
             reason=(
                 f"Planned consumption overdue: consumption plan {plan.plan_id}'s window ended "
                 f"{plan.breach_reference_date} with no goods issue evidence"
@@ -734,6 +917,8 @@ def detect_exceptions(
             response_period=breach_response_period,
             repository=repository,
             notification_port=notification_port,
+            escalation_recipient_provider=escalation_recipient_provider,
+            tally=tally,
         )
         created += c
         reused += r
@@ -774,6 +959,7 @@ def detect_exceptions(
         if no_plan_reason is not None:
             evidence["no_plan_reason"] = no_plan_reason.value
 
+        owner, source = owner_for(plan, entry.reservation_number, entry.reservation_item, entry.created_by)
         c, r, res, rt = _apply_detection(
             exception_id=build_exception_id("NO_PLAN", entry.reservation_number, entry.reservation_item),
             condition_holds=no_plan_reason is not None,
@@ -784,16 +970,18 @@ def detect_exceptions(
             reservation_item=entry.reservation_item,
             session_id=plan.session_id if plan else None,
             ledger_entry_id=entry.ledger_id,
-            # THE case this fallback exists for: a NO_PLAN exception has no
-            # plan by definition, so before W6.4 was consulted here the owner
-            # was unconditionally None and nothing ever routed.
-            owner_requester_id=owner_for(plan, entry.reservation_number, entry.reservation_item),
+            # A NO_PLAN exception has no plan by definition: its owner is the
+            # reservation's SAP creator, else its goods recipient (W6.4).
+            owner_requester_id=owner,
+            owner_source=source,
             reason=f"OAR reservation has no valid plan/session ({no_plan_reason.value if no_plan_reason else 'n/a'})",
             evidence=evidence,
             as_of_time=as_of_time,
             response_period=response_period,
             repository=repository,
             notification_port=notification_port,
+            escalation_recipient_provider=escalation_recipient_provider,
+            tally=tally,
         )
         created += c
         reused += r
@@ -807,15 +995,14 @@ def detect_exceptions(
             as_of_time=as_of_time,
             threshold_days=not_issued_days,
             final_issued=final_issued,
-            # The person named in the assistant's Requester box first, as for a breach.
-            owner_for=lambda plan, number, item: (
-                (requester_by_session.get(plan.session_id) if plan.session_id else None)
-                or owner_for(plan, number, item)
-            ),
+            # The SAP creator first, then the assistant's requester, as for a breach.
+            owner_for=owner_for,
             response_period=response_period,
             repository=repository,
             notification_port=notification_port,
             created_by_reservation=created_by_reservation,
+            escalation_recipient_provider=escalation_recipient_provider,
+            tally=tally,
         )
         created += c
         reused += r
@@ -855,7 +1042,12 @@ def detect_exceptions(
             # suggestion was recorded without one.
             owner_requester_id=(
                 record.requester_id
-                or owner_for(None, record.reservation_number, record.reservation_item)
+                or owner_for(None, record.reservation_number, record.reservation_item)[0]
+            ),
+            owner_source=(
+                OwnerSource.ASSISTANT.value
+                if record.requester_id
+                else owner_for(None, record.reservation_number, record.reservation_item)[1]
             ),
             reason="Requester-confirmed quantity differs from the system suggestion",
             evidence=evidence,
@@ -883,7 +1075,10 @@ def detect_exceptions(
                 repository=repository,
             )
 
-    return DetectionRunResult(as_of_time=as_of_time, created=created, reused=reused, resolved=resolved, routed=routed)
+    return DetectionRunResult(
+        as_of_time=as_of_time, created=created, reused=reused, resolved=resolved, routed=routed,
+        reassigned=tally.get("reassigned", 0), to_hod=tally.get("to_hod", 0),
+    )
 
 
 #: Which exception types are reminded. Only Planned Consumption Overdue: the
@@ -924,15 +1119,22 @@ def send_requester_reminders(
             if not recipient or exception.requester_due_at is None or as_of_time >= exception.requester_due_at:
                 continue
             events = repository.list_events(exception.exception_id)
+            # From when the current owner was asked: routed, or handed over
+            # (OWNER_CHANGED restarts the count, and the reminders with it).
             routed_at = max(
-                (e.timestamp for e in events if e.event_type is EventType.ROUTED_TO_REQUESTER), default=None
+                (
+                    e.timestamp
+                    for e in events
+                    if e.event_type in (EventType.ROUTED_TO_REQUESTER, EventType.OWNER_CHANGED)
+                ),
+                default=None,
             )
             if routed_at is None:
                 continue
             number = (as_of_time - routed_at).days // every_days
             if number < 1:
                 continue
-            already = {e.metadata.get("reminder") for e in events if e.metadata}
+            already = {e.metadata.get("reminder") for e in events if e.metadata and e.timestamp >= routed_at}
             if str(number) in already:
                 continue
             body = "\n".join([

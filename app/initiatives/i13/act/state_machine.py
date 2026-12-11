@@ -14,7 +14,11 @@ from app.initiatives.i13.act.domain import ExceptionStatus
 ALLOWED_TRANSITIONS: dict[ExceptionStatus, frozenset[ExceptionStatus]] = {
     # A newly detected condition can be routed to its requester, or resolved
     # directly if the underlying condition clears before routing ever happens.
-    ExceptionStatus.OPEN: frozenset({ExceptionStatus.AWAITING_REQUESTER, ExceptionStatus.RESOLVED}),
+    # With no owner in SAP at all it goes straight to the HOD (11 Dec 2026):
+    # there is no requester to wait for.
+    ExceptionStatus.OPEN: frozenset(
+        {ExceptionStatus.AWAITING_REQUESTER, ExceptionStatus.ESCALATED, ExceptionStatus.RESOLVED}
+    ),
     # Routed to the requester: they can confirm, the response window can
     # elapse (escalate), or the condition can clear on its own before either.
     ExceptionStatus.AWAITING_REQUESTER: frozenset(
