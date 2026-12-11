@@ -10,6 +10,7 @@ as the new request. Rows are ordered by when they last moved, newest first.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -22,6 +23,14 @@ class QueueRow:
     request: ReverseConversionRequest
     description: str | None
     """The material's description from the recommendation the request was raised for."""
+    criticality: str | None = None
+    current_rop: Decimal | None = None
+    """MARC MINBE as the recommendation saw it: the reorder point the conversion would set to zero."""
+    current_max_stock: Decimal | None = None
+    """MARC MABST as the recommendation saw it: the maximum stock the conversion would set to zero."""
+    rop_value: Decimal | None = None
+    """Reorder point x unit price, in ZAR: the working capital the conversion would release. None when the price is
+    missing or not counted in rand."""
 
 
 @dataclass(frozen=True)
@@ -38,6 +47,24 @@ def _newest_ids():
         select(func.max(ReverseConversionRequest.id).label("id"))
         .group_by(ReverseConversionRequest.sap_material_number, ReverseConversionRequest.sap_plant_code)
         .subquery()
+    )
+
+
+def _row(request: ReverseConversionRequest, rec: ReverseRecommendation | None) -> QueueRow:
+    if rec is None:
+        return QueueRow(request=request, description=None)
+    rop_value = (
+        rec.minbe * rec.unit_price
+        if rec.minbe is not None and rec.unit_price is not None and rec.value_currency
+        else None
+    )
+    return QueueRow(
+        request=request,
+        description=rec.description,
+        criticality=rec.criticality,
+        current_rop=rec.minbe,
+        current_max_stock=rec.mabst,
+        rop_value=rop_value,
     )
 
 
@@ -71,28 +98,22 @@ def list_requests(
         )
     )
 
-    descriptions: dict[tuple[int, str, str], str | None] = {}
+    figures: dict[tuple[int, str, str], ReverseRecommendation] = {}
     run_ids = sorted({request.run_id for request in requests if request.run_id is not None})
     if run_ids:
         materials = sorted({request.sap_material_number for request in requests})
-        for run_id, material, plant, description in session.execute(
-            select(
-                ReverseRecommendation.run_id,
-                ReverseRecommendation.sap_material_number,
-                ReverseRecommendation.sap_plant_code,
-                ReverseRecommendation.description,
-            ).where(ReverseRecommendation.run_id.in_(run_ids), ReverseRecommendation.sap_material_number.in_(materials))
+        for recommendation in session.scalars(
+            select(ReverseRecommendation).where(
+                ReverseRecommendation.run_id.in_(run_ids), ReverseRecommendation.sap_material_number.in_(materials)
+            )
         ):
-            descriptions[(run_id, material, plant)] = description
+            figures[(recommendation.run_id, recommendation.sap_material_number, recommendation.sap_plant_code)] = (
+                recommendation
+            )
 
     return QueuePage(
-        rows=[
-            QueueRow(
-                request=request,
-                description=descriptions.get((request.run_id, request.sap_material_number, request.sap_plant_code)),
-            )
-            for request in requests
-        ],
+        rows=[_row(request, figures.get((request.run_id, request.sap_material_number, request.sap_plant_code)))
+              for request in requests],
         total=int(total),
         counts=counts,
     )
