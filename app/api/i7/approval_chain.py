@@ -61,10 +61,12 @@ def get_approval_chain(kind: str, session: Annotated[Session, Depends(get_sessio
     "/approval-chain/{kind}",
     response_model=ApprovalChainResponse,
     summary="Save a new version of an approval chain (Admin; kind: oar or stock)",
-    description="Appends a new version with the approver roles and their order; earlier versions are kept and the latest is in force. 409 if requests on that chain are mid-approval, or the "
-    "chain is empty, has a duplicate, or names a role that is not available. Calls no SAP API.",
+    description="Appends a new version with the approver roles and their order; earlier versions are kept and the "
+    "latest is in force. It applies at once, including to items already in approval: each keeps its pending approver "
+    "where that role is still in the chain, otherwise moves to the next remaining one. 409 if the chain is empty, "
+    "has a duplicate, or names a role that is not available. Calls no SAP API.",
     dependencies=[Depends(require_roles(Roles.ADMIN))],
-    responses={404: {"description": "Unknown chain"}, 409: {"description": "Invalid chain, or requests still in approval"}},
+    responses={404: {"description": "Unknown chain"}, 409: {"description": "Invalid chain"}},
 )
 def save_approval_chain(
     kind: str,
