@@ -135,6 +135,6 @@ def test_a_missing_chain_table_falls_back_to_the_defaults_and_keeps_the_session_
     Recommendation.__table__.to_metadata(metadata).indexes.clear()  # no chain table: the migration has not run
     metadata.create_all(engine)
     with sessionmaker(bind=engine)() as db:
-        assert chain_config.load_chains(db) == chain_config.Chains()
+        assert chain_config.load_chains(db) == chain_config.Chains()  # oar default, stock unset
         assert chain_config.load_chain(db, "stock") == chain_config.DEFAULTS["stock"]
         assert db.scalar(select(func.count()).select_from(Recommendation)) == 0  # the session still works

@@ -46,7 +46,9 @@ _IN_FLIGHT = (
 @dataclass(frozen=True)
 class Chains:
     oar: tuple[ApprovalRole, ...] = OAR_APPROVAL_CHAIN
-    stock: tuple[ApprovalRole, ...] = APPROVAL_CHAIN
+    stock: tuple[ApprovalRole, ...] | None = None
+    """The admin-saved stock chain, or ``None`` when none is saved: the policy document's own default route then
+    applies, exactly as before this was configurable."""
 
 
 class ChainConfigError(Exception):
@@ -66,7 +68,7 @@ def available_roles(kind: str) -> tuple[ApprovalRole, ...]:
     return DEFAULTS[check_kind(kind)]
 
 
-def _load(session: Session, kind: str) -> tuple[ApprovalRole, ...]:
+def _stored(session: Session, kind: str) -> tuple[ApprovalRole, ...] | None:
     # The table comes from a migration that may not have run yet (migrations are applied on the App Service, not by
     # deploy). The approval routing sits under the main Recommendations lists, so a missing table must mean "use the
     # default chain", never an error page. Only that table's absence is tolerated, inside a savepoint so the caller's
@@ -84,18 +86,22 @@ def _load(session: Session, kind: str) -> tuple[ApprovalRole, ...]:
         if I7ApprovalChainStep.__tablename__ not in str(exc):
             raise
         logger.warning("approval chain table is missing; using the default %s chain (has the migration run?)", kind)
-        return DEFAULTS[kind]
+        return None
     if not values:
-        return DEFAULTS[kind]
+        return None
     try:
         return tuple(ApprovalRole(v) for v in values)
     except ValueError:
-        return DEFAULTS[kind]
+        return None
+
+
+def _load(session: Session, kind: str) -> tuple[ApprovalRole, ...]:
+    return _stored(session, kind) or DEFAULTS[kind]
 
 
 def load_chains(session: Session) -> Chains:
-    """Both chains in force: the stored ones, else the code defaults."""
-    return Chains(oar=_load(session, OAR), stock=_load(session, STOCK))
+    """The chains in force: the OAR chain (stored, else the default) and the stock chain (stored, else ``None``)."""
+    return Chains(oar=_load(session, OAR), stock=_stored(session, STOCK))
 
 
 def load_chain(session: Session, kind: str) -> tuple[ApprovalRole, ...]:

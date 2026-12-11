@@ -16,7 +16,7 @@ only decides which tuple of roles that machine uses for one recommendation.
 
 from app.initiatives.i7.policy import PolicyDocument
 from app.initiatives.i7.recommendations.chain_config import Chains
-from app.initiatives.i7.recommendations.types import ApprovalRole
+from app.initiatives.i7.recommendations.types import APPROVAL_CHAIN, ApprovalRole
 
 
 def route_for(
@@ -38,9 +38,12 @@ def route_for(
     if is_oar:
         return chains.oar
 
-    stock = tuple(role.value for role in chains.stock)
-    tiers = policy.approval_routing.rop_max_route_by_tier
-    configured = tiers.get(criticality, stock) if criticality is not None else stock
+    if chains.stock is None:
+        configured = policy.approval_routing.route_for(criticality)
+    else:
+        stock = tuple(role.value for role in chains.stock)
+        tiers = policy.approval_routing.rop_max_route_by_tier
+        configured = tiers.get(criticality, stock) if criticality is not None else stock
     try:
         return tuple(ApprovalRole(value) for value in configured)
     except ValueError:
@@ -48,4 +51,4 @@ def route_for(
         # silently produce an empty or wrong route -- fall back to the
         # historical default rather than let a typo in configuration reach
         # the workflow machine as a route nobody can act on.
-        return chains.stock
+        return APPROVAL_CHAIN
