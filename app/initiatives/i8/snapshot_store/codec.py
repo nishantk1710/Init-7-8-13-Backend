@@ -114,7 +114,21 @@ from typing import Any
 # new-purchase PRs nobody has ordered yet. A version-13 payload holds none of
 # them, so the register would go on showing a new purchase only once it had
 # become a PO line, which is the whole thing this fixes.
-CODEC_VERSION = 14
+# 15 since 11-Dec-2026: RepairLine LOST lead_time_status and
+# days_over_lead_time, and RegisterStats lost lines_beyond_lead_time, when the
+# "beyond lead time" verdict was removed. Unlike every raise above, a
+# version-14 payload does not merely go stale -- it does not construct at all:
+# `_dec` calls RepairLine(**fields) with the fields the old shape wrote, and
+# raises `TypeError: RepairLine.__init__() got an unexpected keyword argument
+# 'lead_time_status'`. That is what nonprod served after the deploy: every I08
+# screen down behind "I08 data could not be prepared", because load_or_build
+# finds a READY row, decodes it, and never reaches the build that would have
+# replaced it.
+#
+# The lesson is the one at the top of this file and it was missed: raise this
+# whenever a stored dataclass changes shape, REMOVALS included. An addition
+# degrades quietly; a removal takes the initiative down.
+CODEC_VERSION = 15
 _ALLOWED = "app.initiatives.i8."
 
 
