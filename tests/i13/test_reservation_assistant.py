@@ -160,6 +160,28 @@ class TestTheStoredRecord:
         )
         assert assessment.as_record(TODAY)["monthsOfCover"] == "5.29498153846153846"
 
+    def test_the_open_po_lines_are_kept_line_by_line(self) -> None:
+        """11 Dec 2026: the session keeps which POs made up "N on open PO"."""
+        from app.initiatives.i13.watch import OpenPoLine
+
+        line = OpenPoLine(
+            material="1000000123", plant="1300", po_number="4500000012", po_item="00010", pr_number="10001",
+            ordered_quantity=Decimal("8"), received_quantity=Decimal("3"), open_quantity=Decimal("5"),
+            po_created_on=date(2026, 7, 1), po_created_by="KKUNDERU",
+        )
+        assessment = build(
+            material="1000000123", plant="1300", metric=watch_metric(open_po_quantity=Decimal("5")),
+            open_po_lines=[line],
+        )
+        assert assessment.as_record(TODAY)["openPoLines"] == [
+            {
+                "poNumber": "4500000012", "poItem": "00010", "prNumber": "10001",
+                "orderedQuantity": "8", "receivedQuantity": "3", "openQuantity": "5",
+                "poCreatedOn": "2026-07-01", "poCreatedBy": "KKUNDERU",
+            }
+        ]
+        assert _assessment().as_record(TODAY)["openPoLines"] == []
+
     def test_unknown_stock_is_null_in_the_record(self) -> None:
         record = _assessment(watch_metric(stock_on_hand=None)).as_record(TODAY)
         assert record["stockOnHand"] is None
