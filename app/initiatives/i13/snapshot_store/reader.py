@@ -35,6 +35,7 @@ from app.initiatives.i13.ledger_compat import (
     LegacyLedgerEntry,
     PoDetails,
     PrDetails,
+    ProcurementStatus,
     document_numbers,
     legacy_ledger_id,
     matches_document,
@@ -62,6 +63,7 @@ from app.initiatives.i13.plans import (
 from app.initiatives.i13.snapshot import GrniEntry, MonthlyConsumption
 from app.initiatives.i13.snapshot_store import codec, kinds
 from app.initiatives.i13.summary import I13Summary
+from app.initiatives.i13.watch import OpenPoLine, open_po_lines, with_po_details
 from app.models.i13_snapshot_store import I13SnapshotRecord, I13SnapshotRun
 from app.shared.material_scope import MaterialScope
 
@@ -903,6 +905,20 @@ class SqlSnapshot:
                         _date_or_none(r.get("requisition_date")), _text_or_none(r.get("created_by"))
                     )
         return found
+
+    def open_po_lines(self, material: str, plant: str) -> list[OpenPoLine]:
+        """The PO lines behind this material+plant's open-PO quantity, with the
+        PO's creation date and creator (11 Dec 2026). The chain gives ordered and
+        received; the ledger, built from the same ``po_lines`` rule as the
+        total, says which lines SAP has closed."""
+        entries, _ = self.procurement_chain(material=material, plant=plant)
+        closed = set()
+        for status in (ProcurementStatus.CLOSED, ProcurementStatus.NOT_AN_ORDER):
+            ledger, _ = self.legacy_ledger(
+                material=material, plant=plant, oar_only=False, procurement_status=status.value
+            )
+            closed |= {(e.po_number, e.po_item) for e in ledger if e.po_number}
+        return with_po_details(open_po_lines(entries, closed), self.po_details_for)
 
     def po_details_for(self, lines: Iterable[Key]) -> dict[Key, PoDetails]:
         """(PO, item) -> EKKO-AEDAT and EKKO-ERNAM, for these lines (8 Dec

@@ -367,3 +367,31 @@ def test_a_contract_or_a_request_for_quotation_is_never_on_order(data_dir: Path,
         {**_po_line("4100000002", "2"), "Bsart": "ZDOM"},
     ]
     assert _open_po(data_dir, i13_config, po_items, []) == 2
+
+
+def test_open_po_lines_are_the_lines_the_figure_is_summed_from(data_dir: Path, i13_config) -> None:
+    """11 Dec 2026: a session keeps these lines beside its "N on open PO". A
+    closed or deleted line is left out exactly as the figure leaves it out, and
+    each line says what is still to come on it."""
+    from app.initiatives.i13.po_lines import po_line_states
+    from app.initiatives.i13.procurement_chain import build_procurement_chain
+    from app.initiatives.i13.watch import open_po_lines
+
+    po_items = [
+        _po_line("4500000012", "8"),
+        _po_line("4500000010", "10", elikz="X"),
+        _po_line("4500000011", "5", loekz="L"),
+        _po_line("4500000013", "4"),
+    ]
+    gr_rows = [_gr("4500000010", "6"), _gr("4500000012", "3"), _gr("4500000013", "4")]
+    _, pr = _reservation_and_pr()
+    repo = FakeProcurementRepository(prs=[pr], po_items=po_items, gr_rows=gr_rows)
+
+    lines = open_po_lines(
+        build_procurement_chain(repo, material="MAT1", plant="1000"),
+        po_line_states(repo, material="MAT1", plant="1000"),
+    )
+    assert [(l.po_number, l.ordered_quantity, l.received_quantity, l.open_quantity) for l in lines] == [
+        ("4500000012", Decimal("8"), Decimal("3"), Decimal("5")),
+    ]
+    assert sum(l.open_quantity for l in lines) == _open_po(data_dir, i13_config, po_items, gr_rows)
