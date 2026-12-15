@@ -114,6 +114,19 @@ def captured_keys(db: Session) -> dict[Key, str]:
     }
 
 
+def of_record(row: R) -> StoredVerdict:
+    """One stored row in the shape the API maps from.
+
+    Public for the register import, which rebuilds rows from a file and has
+    to hand the register exactly what this environment's own table would:
+    findings parsed, rule codes split, and no ORM instance left where the
+    register would later lazy-load from a closed session. Reaching for a
+    private helper there would have been the same call with no promise
+    attached to it.
+    """
+    return _of(row)
+
+
 def read(db: Session, keys: Iterable[Key]) -> dict[Key, StoredVerdict]:
     """The stored verdicts for these lines, by key."""
     wanted = list(dict.fromkeys(keys))

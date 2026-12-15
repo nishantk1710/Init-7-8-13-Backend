@@ -172,10 +172,20 @@ def verdicts_for(
 
 
 def _record(row):
+    """One imported verdict, in the shape the register reads.
+
+    Through the live path's own converter, not straight out of the columns.
+    The register reads ``findings`` and ``rule_codes``, which are not columns
+    at all -- ``findings_json`` is parsed and ``rule_codes`` is split on the
+    way out -- so a record built from the columns alone raises AttributeError
+    the moment a JUDGED row reaches the page. Sharing the converter means an
+    imported verdict cannot drift from a live one.
+    """
+    from app.initiatives.i8.assistant_verdict import store as verdict_store
     from app.models.i8_assistant_verdict import AssistantVerdictRecord
 
     fields = {k: _decode_value(v) for k, v in json.loads(row.payload).items()}
-    return AssistantVerdictRecord(**fields)
+    return verdict_store.of_record(AssistantVerdictRecord(**fields))
 
 
 def all_verdicts_for(db: Session, run: RegisterImportRun) -> dict[tuple[str, str], Any]:
