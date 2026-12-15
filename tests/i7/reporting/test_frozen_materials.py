@@ -215,3 +215,48 @@ def test_every_recommendation_of_the_report_is_saved_and_the_excel_keeps_listing
     assert _sheet_materials(workbook, "Adoption - Stock item") == {"A", "D"}
     notes = [row[0] for row in workbook["Metadata"].iter_rows(values_only=True) if row and row[0]]
     assert any(str(n).startswith("This report is final") for n in notes)
+
+
+def test_the_stock_item_to_oar_rows_are_saved_and_survive_the_runs_rows_being_pruned(client, factory):
+    from decimal import Decimal
+
+    from sqlalchemy import delete
+
+    from app.initiatives.i7.reporting import recommendations_export as layout
+    from app.models.i7_reporting import QuarterlyReportReverseMaterial
+    from app.models.i7_reverse import ReverseRecommendation, ReverseRun
+
+    with factory() as session:
+        session.add(rec("A", at(2026, 10, 10), status="PENDING_APPROVAL"))
+        session.add(ReverseRun(id=7, status="succeeded", started_at=at(2026, 11, 20), anchor_month=date(2026, 10, 1)))
+        session.add(ReverseRecommendation(
+            run_id=7, sort_order=0, sap_material_number="OARME", sap_plant_code="1300", mrp_type="VB",
+            category="Recommended for OAR", reason="sparse_recurring_demand", detail="d", decision_rule=1,
+            issues_latest_12m=1, months_with_use_12m=1, issues_prior_12m=0, lifetime_months_with_use=1,
+            lead_time_bucket="<90", unit_price=Decimal("10"), minbe=Decimal("20"), mabst=Decimal("40"),
+        ))
+        session.commit()
+    finalise_q4(factory)  # final: the Stock item to OAR rows are saved with it
+    with factory() as session:
+        [saved] = session.execute(select(QuarterlyReportReverseMaterial)).scalars()
+        assert (saved.sap_material_number, saved.run_id, saved.convert_to_oar) == ("OARME", 7, True)
+        # The pipeline prunes the run's own rows later (snapshot.KEEP_RUNS); a newer run now exists too.
+        session.execute(delete(ReverseRecommendation).where(ReverseRecommendation.run_id == 7))
+        session.add(ReverseRun(id=8, status="succeeded", started_at=at(2027, 1, 10), anchor_month=date(2027, 1, 1)))
+        session.add(ReverseRecommendation(
+            run_id=8, sort_order=0, sap_material_number="LATER", sap_plant_code="1300", mrp_type="VB",
+            category="Recommended for OAR", reason="sparse_recurring_demand", detail="d", decision_rule=1,
+            issues_latest_12m=1, months_with_use_12m=1, issues_prior_12m=0, lifetime_months_with_use=1,
+            lead_time_bucket="<90", unit_price=Decimal("10"), minbe=Decimal("20"), mabst=Decimal("40"),
+        ))
+        session.commit()
+
+    response = client.get(f"/api/v1/i7/reports/quarterly/{Q4}/export")
+    assert response.status_code == 200, response.text
+    import io
+
+    sheet = load_workbook(io.BytesIO(response.content))["Rec - Stock item to OAR"]
+    header, *body = [list(r) for r in sheet.iter_rows(values_only=True)]
+    assert [dict(zip(header, r))[layout.MATERIAL] for r in body] == ["OARME"]  # the saved row, not the newer run's
+    row = dict(zip(header, body[0]))
+    assert row[layout.RECOMMENDED_ROP] == 0 and row[layout.VALUE_CHANGE] == -200

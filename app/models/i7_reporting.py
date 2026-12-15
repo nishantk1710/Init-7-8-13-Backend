@@ -92,6 +92,9 @@ class QuarterlyReportRecord(Base):
     """When the report's material lists were saved with it (``i7_quarterly_report_material``): set once, when the
     final report is saved. ``None`` for a report that is not final, or was finalised before the lists were kept -- its
     lists are then read live."""
+    reverse_frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    """When the report's Stock item to OAR rows were saved with it (``i7_quarterly_report_reverse_material``). ``None``
+    for a report finalised before they were kept: its Stock item to OAR sheets are then read from the stored runs."""
 
     def __repr__(self) -> str:
         return f"<QuarterlyReportRecord {self.quarter} status={self.status}>"
@@ -143,3 +146,32 @@ class QuarterlyReportMaterial(Base):
     """Material number and description, lower case, for the search box."""
     payload: Mapped[str] = mapped_column(Text)
     """The ``RecommendationSummary`` JSON served for the row."""
+
+
+class QuarterlyReportReverseMaterial(Base):
+    """One Stock item to OAR (Min-Max -> OAR) row of a FINAL quarterly report, saved with the report.
+
+    The pipeline keeps the rows of only the newest runs (``reverse_conversion.snapshot.KEEP_RUNS``), so a quarter's run
+    loses its rows soon after the quarter closes. The report's Rec / Adoption "Stock item to OAR" sheets therefore read
+    these saved rows, never the run's own:
+
+    * ``payload`` is the Excel row (column name -> value, numbers as strings), with the "Counted in Working Capital"
+      cell as it was worked out when the report was saved, plus the figures the Adoption sheet needs;
+    * ``convert_to_oar`` marks the rows the run put in Convert to OAR (the Adoption sheet's population).
+    """
+
+    __tablename__ = "i7_quarterly_report_reverse_material"
+    __table_args__ = (
+        UniqueConstraint("quarter", "sap_material_number", "sap_plant_code", name="uq_i7_quarterly_report_reverse_row"),
+        Index("ix_i7_quarterly_report_reverse_quarter", "quarter", "sort_order"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    quarter: Mapped[str] = mapped_column(String(16))
+    run_id: Mapped[int] = mapped_column(Integer)
+    """``i7_reverse_run.id`` the rows were taken from (the run's own rows may be gone; the run record stays)."""
+    sort_order: Mapped[int] = mapped_column(Integer)
+    sap_material_number: Mapped[str] = mapped_column(String(40))
+    sap_plant_code: Mapped[str] = mapped_column(String(8))
+    convert_to_oar: Mapped[bool] = mapped_column(Boolean)
+    payload: Mapped[str] = mapped_column(Text)

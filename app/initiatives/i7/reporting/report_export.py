@@ -287,12 +287,12 @@ def collect_quarter_materials(
     from app.api.i7.adoption import adoption_items, stock_to_oar_adoption_items
     from app.api.i7.recommendations import _apply_filters, _not_smooth, export_rows_for
     from app.api.i7.reverse_conversion_excel import counted_labels
-    from app.initiatives.i7.reporting import frozen_materials, kpi_definitions
+    from app.initiatives.i7.reporting import frozen_materials, frozen_reverse, kpi_definitions
     from app.initiatives.i7.reverse_conversion import export as reverse_export
-    from app.initiatives.i7.reverse_conversion.snapshot import load_report_for_run, run_in_force_at
     from app.initiatives.i7.reverse_conversion.types import ReverseCategory
     from app.models.i7_recommendation import Recommendation
     from app.models.i7_reporting import QuarterlyReportMaterial as saved
+    from app.models.i7_reverse import ReverseRun
 
     exclusive_end = period_end + timedelta(days=1)
     newest_first = (Recommendation.generated_at.desc(), Recommendation.id.desc())
@@ -347,34 +347,49 @@ def collect_quarter_materials(
             for item in adoption_items(session, rows)
         ]
 
-    # Stock item to OAR: the Min-Max -> OAR run in force at the quarter's end.
-    run = run_in_force_at(session, exclusive_end)
-    report = load_report_for_run(session, run)
-    if report is None:
-        out.recommendations[layout.TYPE_STOCK_ITEM_TO_OAR] = []
+    # Stock item to OAR: a final report's saved rows (frozen_reverse), else the Min-Max -> OAR run in force at the
+    # quarter's end (or, when its rows have been pruned, the newest run that still has them).
+    adoption_run = None
+    if quarter is not None and frozen_reverse.is_frozen(session, quarter):
+        saved_reverse = frozen_reverse.load_saved(session, quarter)
+        recommendations, conversions = saved_reverse.rows, saved_reverse.conversions
+        if saved_reverse.fallback:
+            out.stock_to_oar_note = frozen_reverse.FALLBACK_NOTE
+        if saved_reverse.run_id is not None:
+            adoption_run = session.get(ReverseRun, saved_reverse.run_id)
+        convert_keys = saved_reverse.convert_keys
+    else:
+        run, report, fallback = frozen_reverse.pick_run(session, exclusive_end)
+        recommendations, conversions, convert_keys = [], {}, None
+        if report is not None:
+            counted = counted_labels(session, report.rows)
+            recommendations = [
+                reverse_export.excel_row(row, counted.get((row.material, row.plant), "No")) for row in report.rows
+            ]
+            conversions = {
+                (row.material, row.plant): {
+                    "unit_price": row.unit_price,
+                    "currency": row.price_currency,
+                    "release": (
+                        row.unit_price * row.minbe
+                        if row.category is ReverseCategory.RECOMMENDED_FOR_OAR and row.unit_price is not None and row.minbe is not None
+                        else None
+                    ),
+                }
+                for row in report.rows
+            }
+            adoption_run = run
+            if fallback:
+                out.stock_to_oar_note = frozen_reverse.FALLBACK_NOTE
+    out.recommendations[layout.TYPE_STOCK_ITEM_TO_OAR] = recommendations
+    if not recommendations:
         out.adoption[layout.TYPE_STOCK_ITEM_TO_OAR] = []
         out.stock_to_oar_note = (
             "No Min-Max to OAR run is on record for this quarter (none had run by its end, or it has since been "
             "replaced by newer runs), so the Stock item to OAR sheets are empty."
         )
         return out
-    counted = counted_labels(session, report.rows)
-    out.recommendations[layout.TYPE_STOCK_ITEM_TO_OAR] = [
-        reverse_export.excel_row(row, counted.get((row.material, row.plant), "No")) for row in report.rows
-    ]
-    conversions = {
-        (row.material, row.plant): {
-            "unit_price": row.unit_price,
-            "currency": row.price_currency,
-            "release": (
-                row.unit_price * row.minbe
-                if row.category is ReverseCategory.RECOMMENDED_FOR_OAR and row.unit_price is not None and row.minbe is not None
-                else None
-            ),
-        }
-        for row in report.rows
-    }
-    items, _ = stock_to_oar_adoption_items(session, run=run)
+    items, _ = stock_to_oar_adoption_items(session, run=adoption_run, candidates=convert_keys)
     out.adoption[layout.TYPE_STOCK_ITEM_TO_OAR] = [
         adoption_row(
             item,

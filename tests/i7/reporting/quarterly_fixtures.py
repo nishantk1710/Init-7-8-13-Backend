@@ -25,10 +25,11 @@ from app.models.i7_approval_chain import I7ApprovalChainStep
 from app.models.i7_features import DecliningDemandEvaluation, MaterialFeature
 from app.models.i7_reverse import ReverseApprovalLedger, ReverseConversionRequest, ReverseRecommendation, ReverseRun
 from app.models.i7_forecast import Forecast, ForecastBacktestPath, ForecastRun
+from app.models.i7_kpi_formula import KpiFormulaVersion
 from app.models.i7_kpi_snapshot import KpiSnapshot, KpiSnapshotLog
 from app.models.i7_pipeline import PipelineRun
 from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, RecommendationVersion, SapAdoptionResult
-from app.models.i7_reporting import QuarterlyReportMaterial, QuarterlyReportRecord
+from app.models.i7_reporting import QuarterlyReportMaterial, QuarterlyReportRecord, QuarterlyReportReverseMaterial
 from app.models.i7_staging import StagedConsumption, StagedMaterial, StagedMaterialPlant, StagedStock, StagingRun
 from app.models.i7_stockout_risk import StockoutRiskInput
 from app.models.ingestion import IngestionRun, ODataRefreshCompletion
@@ -40,10 +41,11 @@ TABLES = (
     ReverseApprovalLedger,  # the Stock item to OAR requests handed to SAP, in the SAP adoption figures
     ODataRefreshCompletion,  # the MARC refresh the Excel export's adoption check reads
     RecommendationVersion,  # the approver adjustments the Excel export's adoption values read
+    KpiFormulaVersion,  # read by counted_labels; without it the formulas loader rolls the session back
    
     Recommendation, ApprovalLedgerEntry, SapAdoptionResult, StagedConsumption, StagedMaterial, StagedMaterialPlant,
     StagedStock, StagingRun, StockoutRiskInput, MaterialFeature, DecliningDemandEvaluation, ForecastRun, ForecastBacktestPath, Forecast,
-    KpiSnapshot, KpiSnapshotLog, QuarterlyReportRecord, QuarterlyReportMaterial, PipelineRun, IngestionRun,
+    KpiSnapshot, KpiSnapshotLog, QuarterlyReportRecord, QuarterlyReportMaterial, QuarterlyReportReverseMaterial, PipelineRun, IngestionRun,
 )
 
 OCT, NOV, DEC = date(2026, 10, 1), date(2026, 11, 1), date(2026, 12, 1)

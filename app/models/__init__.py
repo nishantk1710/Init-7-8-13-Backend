@@ -39,7 +39,7 @@ from app.models.i7_policy import PolicyVersion
 from app.models.i7_approval_chain import I7ApprovalChainStep
 from app.models.i7_kpi_formula import KpiFormulaVersion
 from app.models.i7_kpi_snapshot import KpiSnapshot, KpiSnapshotLog
-from app.models.i7_reporting import QuarterlyReportMaterial, QuarterlyReportRecord
+from app.models.i7_reporting import QuarterlyReportMaterial, QuarterlyReportRecord, QuarterlyReportReverseMaterial
 from app.models.i7_stockout_risk import StockoutRiskInput
 from app.models.i7_staging import (
     StagedConsumption,
