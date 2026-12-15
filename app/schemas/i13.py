@@ -111,6 +111,37 @@ class ProcurementChainDiagnosticsResponse(BaseModel):
     duplicate_po_keys: list[tuple[str, str]]
 
 
+class AssessmentLineResponse(BaseModel):
+    label: str
+    value: str
+
+
+class ReservationAssessmentResponse(BaseModel):
+    """A row's verdict and saving (``app/initiatives/i13/reservations_import/assess.py``):
+    on rows served from an imported copy only (``?source=prod``)."""
+
+    #: ``non_ai`` (raised directly in SAP) or ``ai`` (made through the assistant).
+    kind: str
+    #: The pill: We disagree / No concern / Guide only / Not enough to tell /
+    #: Not judged; Saved / No saving / No record for the assistant's.
+    verdict: str
+    #: The ``?verdict=`` class it falls in (disagree, covered, ai-saved, ...).
+    verdict_class: str
+    #: One short line under the pill.
+    note: str
+    #: Why, in a sentence, with the numbers.
+    reason: str
+    saving_units: Decimal | None = None
+    saving_value: Decimal | None = None
+    unit_price: Decimal | None = None
+    #: The Details panel: each input and result, in order.
+    workings: list[AssessmentLineResponse] = []
+    #: How the numbers combine, one line each.
+    formula: list[str] = []
+    #: How the assistant worked its quantity out, word for word.
+    assistant_reason: str | None = None
+
+
 class ReservationLedgerEntryResponse(BaseModel):
     """W6.2: Reservation -> PR -> PO -> GR -> GI."""
 
@@ -214,6 +245,11 @@ class ReservationLedgerEntryResponse(BaseModel):
     plan_recorded: bool = False
     planned_start: date | None = None
     planned_end: date | None = None
+    #: Set when the row comes from another environment's imported copy
+    #: (``prod``): its session lives there, not here.
+    source_environment: str | None = None
+    #: The verdict and saving, on an imported row only.
+    assessment: ReservationAssessmentResponse | None = None
 
 
 class UtilisationLedgerEntryResponse(BaseModel):
