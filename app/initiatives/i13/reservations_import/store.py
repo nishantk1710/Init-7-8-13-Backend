@@ -27,18 +27,15 @@ from app.models.i13_reservations_import import ReservationsImportRun as Run
 from app.schemas.i13 import ReservationLedgerEntryResponse
 
 #: The ``?verdict=`` values the Reservations tab filters by.
+# The Verdict filter: five buckets that never overlap, so they add up to the
+# whole tab (user, 15 Dec 2026). "no-concern" is every No concern that is not
+# "covered" (it was used / the AI agrees or asked for more).
 FILTERS: dict[str, tuple[str, ...]] = {
     "disagree": (assess.DISAGREE,),
     "covered": (assess.COVERED,),
-    "justified": (assess.JUSTIFIED,),
-    "same-higher": (assess.SAME_HIGHER,),
-    "no-concern": (assess.COVERED, assess.JUSTIFIED, assess.SAME_HIGHER),
-    "guide": (assess.GUIDE,),
-    "not-enough": (assess.NOT_ENOUGH,),
+    "no-concern": (assess.JUSTIFIED, assess.SAME_HIGHER),
+    "ai": assess.AI_CLASSES,
     "not-judged": (assess.NOT_JUDGED,),
-    "ai-saved": (assess.AI_SAVED,),
-    "ai-no-saving": (assess.AI_NO_SAVING,),
-    "ai-no-record": (assess.AI_NO_RECORD,),
 }
 
 BATCH = 1000

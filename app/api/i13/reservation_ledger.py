@@ -372,7 +372,7 @@ def list_reservation_ledger(
         ),
     ),
     verdict: str | None = Query(
-        None, description="With source only: one verdict class (disagree, covered, ..., ai-saved). See reservations_import."
+        None, description="With source only: one verdict bucket (disagree, covered, no-concern, ai, not-judged). See reservations_import."
     ),
     source: str | None = Query(
         None, description="'prod': the imported copy of that environment's ledger, with verdicts (Reservations tab)."

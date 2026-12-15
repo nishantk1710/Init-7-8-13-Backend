@@ -27,14 +27,12 @@ DISAGREE = "disagree"
 COVERED = "covered"
 JUSTIFIED = "justified"
 SAME_HIGHER = "same-higher"
-GUIDE = "guide"
-NOT_ENOUGH = "not-enough"
 NOT_JUDGED = "not-judged"
 AI_SAVED = "ai-saved"
 AI_NO_SAVING = "ai-no-saving"
 AI_NO_RECORD = "ai-no-record"
 
-NON_AI_CLASSES = (DISAGREE, COVERED, JUSTIFIED, SAME_HIGHER, GUIDE, NOT_ENOUGH, NOT_JUDGED)
+NON_AI_CLASSES = (DISAGREE, COVERED, JUSTIFIED, SAME_HIGHER, NOT_JUDGED)
 AI_CLASSES = (AI_SAVED, AI_NO_SAVING, AI_NO_RECORD)
 
 
@@ -164,9 +162,11 @@ def assess_non_ai(sizing: dict, *, reserved: Decimal, issued: Decimal) -> Assess
         cls = SAME_HIGHER
         note = "AI agrees" if outcome == rule.SAME else "AI would have suggested more"
     elif j.verdict == rule.GUIDE:
-        cls, note = GUIDE, "Used in bursts: guide only"
+        # No firm quantity to compare with (user, 15 Dec 2026): Not judged,
+        # with the reason as its note; the workings still show the day.
+        cls, note = NOT_JUDGED, "Used in bursts: guide only"
     else:
-        cls, note = NOT_ENOUGH, "Too little history for a suggestion"
+        cls, note = NOT_JUDGED, "Too little history for a suggestion"
 
     available = j.available
     needed = max(issued - (available or ZERO), ZERO)
@@ -192,7 +192,7 @@ def assess_non_ai(sizing: dict, *, reserved: Decimal, issued: Decimal) -> Assess
     if pattern or window:
         workings.append(("Demand pattern · window", " · ".join(x for x in (pattern.lower(), f"{window} month(s)" if window else "") if x)))
     return Assessment(
-        "non_ai", j.verdict, cls, note, j.saving_reason,
+        "non_ai", "Not judged" if cls == NOT_JUDGED else j.verdict, cls, note, j.saving_reason,
         saving_units=j.saving_qty, saving_value=j.saving_value, unit_price=price,
         workings=workings, formula=NON_AI_FORMULA,
         assistant_reason=(sizing.get("reason") or "").strip() or None,
