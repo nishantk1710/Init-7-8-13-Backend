@@ -74,3 +74,68 @@ class TestValuesSurviveTheTrip:
         encoded = register_import.encode_value(Decimal("1234.56"))
         assert encoded == {"__dec__": "1234.56"}
         assert isinstance(register_import._decode_value(encoded), Decimal)
+
+
+class TestAnImportedVerdictIsShapedLikeALiveOne:
+    """The register reads attributes that are not columns.
+
+    ``findings`` is ``findings_json`` parsed and ``rule_codes`` is a string
+    split on ``|``; the live store does both on the way out. An import that
+    rebuilt rows straight from the columns raised AttributeError the moment a
+    JUDGED row reached the page -- and only a JUDGED one, because every other
+    status returns before the register reads them. Hence this test.
+    """
+
+    @staticmethod
+    def _row(**over):
+        import json as _json
+
+        from app.initiatives.i8 import register_import as ri
+
+        fields = {
+            "requisition": "2000029353",
+            "requisition_item": "10",
+            "material": "8000004055",
+            "plant": "1500",
+            "line_type": "REPAIR",
+            "status": "JUDGED",
+            "outcome": "DISAGREE",
+            "reason": "Stock covered it",
+            "rule_codes": "R1|R2",
+            "findings_json": _json.dumps([{"headline": "Stock covered it", "detail": "102 on hand"}]),
+            "capture_kind": "HOURLY",
+            "raised_on_basis": "EBAN.BADAT",
+            "quantity": Decimal("1.000"),
+            "line_value": Decimal("1234.56"),
+            "raised_on": date(2026, 11, 20),
+            "open_po_lines": 0,
+            "price_checked": True,
+            "stock_is_floor": False,
+            "stock_condition_unknown": False,
+            "po_dating_known": True,
+            "session_id": None,
+        }
+        fields.update(over)
+        encoded = {k: ri.encode_value(v) for k, v in fields.items()}
+        return type("Row", (), {"payload": _json.dumps(encoded)})()
+
+    def test_findings_are_parsed_not_left_as_json(self):
+        verdict = register_import._record(self._row())
+        assert verdict.findings == ({"headline": "Stock covered it", "detail": "102 on hand"},)
+        assert verdict.findings[0]["headline"] == "Stock covered it"
+
+    def test_rule_codes_are_split(self):
+        assert register_import._record(self._row()).rule_codes == ("R1", "R2")
+
+    def test_it_is_not_an_orm_instance(self):
+        from app.initiatives.i8.assistant_verdict.store import StoredVerdict
+
+        assert isinstance(register_import._record(self._row()), StoredVerdict)
+
+    def test_figures_keep_their_precision(self):
+        verdict = register_import._record(self._row())
+        assert verdict.line_value == Decimal("1234.56")
+        assert verdict.raised_on == date(2026, 11, 20)
+
+    def test_no_findings_is_an_empty_tuple_not_a_crash(self):
+        assert register_import._record(self._row(findings_json=None)).findings == ()
