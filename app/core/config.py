@@ -949,6 +949,15 @@ class Settings(BaseSettings):
     # i8_snapshot_run (app/initiatives/i8/snapshot_store): the worker only loads
     # it, and a restart reloads the stored version instead of rebuilding.
     i8_snapshot_store: str = "memory"
+    # The Repair Register from an imported copy
+    # (app/initiatives/i8/register_import/): another environment's I08 snapshot,
+    # exported read-only, loaded into i8_register_import_run with the assistant
+    # verdicts behind its Session / Verdict column. Only the register page asks
+    # for it (``?source=prod``); every other screen stays on this environment's
+    # data, and so does the register itself for any request that does not ask.
+    # Off by default -- while off the import route answers 404, nothing reads the
+    # tables, and the register is the live one it always was.
+    i8_register_import_enabled: bool = False
     # "sql" store only: automatic build failures per hour before the store stops
     # retrying. `python -m app.initiatives.i8.snapshot_store build --force`
     # still runs one.

@@ -61,6 +61,7 @@ from app.api.i8.schemas import (
     FeaturesResponse,
     MaterialReference,
     RepairChain,
+    RegisterImportSummary,
     RegisterResponse,
     RegisterViewCounts,
     RepairableUnitResponse,
@@ -84,6 +85,7 @@ from app.initiatives.i8.coding_candidates import (
 )
 from app.initiatives.i8.config import I8Settings, get_i8_settings
 from app.initiatives.i8.material_number import is_eighty_series, normalise
+from app.initiatives.i8 import register_import
 from app.initiatives.i8.assistant_verdict import store as verdict_store
 from app.initiatives.i8.register import (
     CLOSED,
@@ -119,12 +121,47 @@ T = TypeVar("T")
 SNAPSHOT_RETRY_AFTER_SECONDS = 10
 
 
-def snapshot_dependency(db: Session = Depends(get_db)) -> Snapshot:
+def import_run_dependency(
+    db: Session = Depends(get_db),
+    source: str | None = Query(
+        None,
+        description=(
+            "Serve an imported register instead of this environment's own -- "
+            "`prod` where one is loaded. Ignored unless I8_REGISTER_IMPORT_ENABLED "
+            "is on and a run by that name is ready, so a request that asks for an "
+            "import nobody loaded gets live data rather than an error."
+        ),
+    ),
+):
+    """The import run this request should be served from, or ``None``.
+
+    Declared as a dependency rather than resolved per route so the snapshot
+    and its verdicts cannot disagree about which register they are serving:
+    FastAPI resolves it once per request and hands both the same answer.
+    """
+    return register_import.ready_run(db, source)
+
+
+ImportRunDep = Annotated[object | None, Depends(import_run_dependency)]
+
+
+def snapshot_dependency(
+    db: Session = Depends(get_db),
+    import_run=Depends(import_run_dependency),
+) -> Snapshot:
     """The assembled I08 read models, built once per process.
 
     503 with ``Retry-After`` while it is unavailable -- the I13 contract, which
     the frontend already renders as "still preparing".
+
+    When the request asks for an import and one is ready, that snapshot is
+    served instead. It is already built, so none of the 503 below applies:
+    an imported register never waits on this environment's build.
     """
+    if import_run is not None:
+        imported = register_import.decoded(import_run)
+        if imported is not None:
+            return imported
     try:
         return get_snapshot(db, wait_seconds=get_settings().i8_snapshot_wait_seconds)
     except SnapshotBuilding as building:
@@ -437,7 +474,7 @@ VERDICT_FILTER_WORDS = (
 
 
 def _with_verdicts(
-    db: Session, chains: list[RepairChain], cfg: I8Settings
+    db: Session, chains: list[RepairChain], cfg: I8Settings, *, import_run=None
 ) -> list[RepairChain]:
     """The rows, each with what we make of the decision behind it.
 
@@ -452,7 +489,15 @@ def _with_verdicts(
         return chains
 
     keys = [k for k in (_requisition_key(c) for c in chains) if k]
-    stored = verdict_store.read(db, keys) if keys else {}
+    if not keys:
+        stored = {}
+    elif import_run is not None:
+        # The imported register's own verdicts. This environment's
+        # i8_assistant_verdict is not read for an imported row and never
+        # written to -- it belongs to this environment.
+        stored = register_import.verdicts_for(db, import_run, keys)
+    else:
+        stored = verdict_store.read(db, keys)
 
     out: list[RepairChain] = []
     for chain in chains:
@@ -829,6 +874,38 @@ def get_universe_material(
 
 
 @router.get(
+    "/register-import/summary",
+    response_model=RegisterImportSummary,
+    summary="The imported register available here, if any",
+)
+def get_register_import_summary(
+    db: DbDep,
+    source: str = Query("prod", description="The name an import was loaded under"),
+) -> RegisterImportSummary:
+    """What the page asks before it decides which register to request.
+
+    404 when there is nothing loaded, the flag is off, or the stored run is
+    of a shape this code cannot read. The page treats all three the same way
+    -- it asks for the live register -- so they do not need telling apart,
+    and saying which would only describe this environment's configuration to
+    anyone who asked.
+    """
+    found = register_import.summary(db, source)
+    if found is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No imported register is being served here.",
+        )
+    return RegisterImportSummary(
+        source=found.source,
+        exported_at=found.exported_at,
+        reference_date=found.reference_date,
+        lines=found.lines,
+        verdicts=found.verdicts,
+    )
+
+
+@router.get(
     "/register",
     response_model=RegisterResponse,
     summary="Open repair lines, at material + repair-PO-line grain",
@@ -838,6 +915,7 @@ def get_register(
     snapshot: SnapshotDep,
     cfg: SettingsDep,
     view: AttestationViewDep,
+    import_run: ImportRunDep,
     plant: str | None = Query(None),
     vendor: str | None = Query(
         None, description="Vendor code. The literal `none` returns the lines with no vendor."
@@ -1028,7 +1106,12 @@ def get_register(
     def _verdict_rows() -> dict:
         nonlocal verdict_rows_cache
         if verdict_rows_cache is None:
-            raw = verdict_store.read_all(db) if cfg.assistant_verdict_enabled else {}
+            if not cfg.assistant_verdict_enabled:
+                raw = {}
+            elif import_run is not None:
+                raw = register_import.all_verdicts_for(db, import_run)
+            else:
+                raw = verdict_store.read_all(db)
             verdict_rows_cache = {k: v for k, v in raw.items() if _served(v, cfg) is not None}
         return verdict_rows_cache
 
@@ -1354,6 +1437,7 @@ def get_register(
                 ],
             ),
             cfg,
+            import_run=import_run,
         ),
         page=page,
         page_size=page_size,
@@ -1377,6 +1461,7 @@ def get_repair_line(
     snapshot: SnapshotDep,
     cfg: SettingsDep,
     view: AttestationViewDep,
+    import_run: ImportRunDep,
 ) -> RepairDetail:
     """One register row and its timeline.
 
@@ -1403,6 +1488,7 @@ def get_repair_line(
                     db, [_request_chain(request, cfg, _stock_lookup(snapshot), view=view)]
                 ),
                 cfg,
+                import_run=import_run,
             )[0],
             timeline=request_timeline(
                 request,
@@ -1427,6 +1513,7 @@ def get_repair_line(
             db,
             _with_session_references(db, [_chain(line, cfg, _stock_lookup(snapshot), view)]),
             cfg,
+            import_run=import_run,
         )[0],
         timeline=timeline(
             line,
