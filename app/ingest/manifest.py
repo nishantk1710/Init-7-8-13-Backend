@@ -135,6 +135,9 @@ LITERAL_DOTTED = "dotted"      # CpudtMkpf ge '15.09.2026'
 LITERAL_MONTH = "month"        # Spmon ge '202609'
 LITERALS = frozenset({LITERAL_DATETIME, LITERAL_DATS, LITERAL_DOTTED, LITERAL_MONTH})
 
+# SAP's "no date" in a DATS field: a row that never moved, never dated.
+UNDATED_DATS = "00000000"
+
 
 @dataclass(frozen=True)
 class Delta:
@@ -194,6 +197,14 @@ class Delta:
     # Only where ``key ge '<number>'`` was measured honoured on the set.
     number_key: str | None = None
 
+    # Whether ``field eq '00000000'`` -- SAP's "no date" in a DATS field --
+    # was measured honoured on this set, so the rows that carry no date of
+    # their own can be read on their own. No date window ever returns such a
+    # row; the nightly refresh reads them when its list names the set as
+    # ``NAME:undated`` (refresh.py). Only for a DATS field: the zero date is
+    # that shape's.
+    undated: bool = False
+
     def __post_init__(self) -> None:
         if isinstance(self.via, str):
             # One parent, written the short way.
@@ -212,11 +223,21 @@ class Delta:
             raise ValueError(f"number_key names the property a set is numbered on; got {self.number_key!r}.")
         if self.number_key is not None and self.field is None:
             raise ValueError("number_key adds to a set's own window, so it needs a field= of its own as well.")
+        if self.undated and (self.field is None or self.literal != LITERAL_DATS):
+            raise ValueError("undated reads a DATS field= at its zero date, so it needs one, in the dats literal.")
 
     @property
     def direct(self) -> bool:
         """Whether this set reads a window of its own."""
         return self.field is not None
+
+    @property
+    def undated_filter(self) -> str | None:
+        """The filter for this set's rows with no date, or None where that
+        read was not measured honoured (``undated``)."""
+        if not self.undated or self.field is None:
+            return None
+        return f"{self.field} eq '{UNDATED_DATS}'"
 
     @property
     def derived(self) -> bool:
@@ -317,8 +338,17 @@ DELTAS: dict[str, Delta] = {
     #
     # S032: the date of the last goods movement per material/plant/location.
     # Moves on every movement, so this is a true change window. Rows that
-    # never moved hold '00000000' and stay with the full extract.
-    "StockMovementStatisticSet": Delta(field="Letztbew", literal=LITERAL_DATS),
+    # never moved hold '00000000', which no window returns.
+    #
+    # They used to stay with the full extract, and no full extract of S032
+    # has run since the 5 Nov CSV load. Measured on PRD 2026-12-15, every
+    # key compared: SAP holds 75,063 rows with no storage location, ours
+    # 75,033; the 30 missing are all plant-level rows created since 18 Nov
+    # (29 at plant 1500, 1 at 1820), every one with Letztbew '00000000' and
+    # zero stock. 'Letztbew eq '00000000'' is honoured: SAP 74,622 rows, ours
+    # 74,592 -- the same 30 -- while an impossible day answers 0. Read by the
+    # nightly refresh as StockMovementStatisticSet:undated (refresh.py).
+    "StockMovementStatisticSet": Delta(field="Letztbew", literal=LITERAL_DATS, undated=True),
     # S031: keyed by month. The newest month's row is rewritten all month, so
     # the window re-reads from the first day of the newest month seen.
     "MonthlyMovementStatisticSet": Delta(field="Spmon", literal=LITERAL_MONTH),

@@ -906,6 +906,77 @@ def _fetch_keys_only(
     return result
 
 
+def _fetch_where(
+    spec: IngestSpec,
+    *,
+    client: SapClient,
+    storage: Storage,
+    run_date: date,
+    prefix: str,
+    started: float,
+    where: str,
+) -> FetchResult:
+    """``fetch_set(..., where=...)``: the rows ``where`` selects and nothing
+    else, landed as an increment. Never raises; never touches a mark.
+
+    For a filter the manifest declares measured (``Delta.undated_filter``):
+    sent past the client's guard like a measured window, with the same
+    evidence -- $count against the rows read, and duplicate keys -- deciding
+    whether the file may be loaded.
+    """
+    result = FetchResult(entity_set=spec.name, prefix=prefix, mode=MODE_DELTA)
+    try:
+        if not spec.pageable:
+            raise ValueError("SAP does not page this set, so a filtered read cannot be trusted whole")
+        expression = combine(spec.required_filter, where) or ""
+        logger.info("%s: $filter=%s", spec.name, expression)
+        read = _Read()
+        read.absorb(client.read_all(spec.name, filter=expression, allow_unsupported_filter=True))
+    except Exception as exc:
+        result.error = f"{type(exc).__name__}: {exc}"
+        result.seconds = time.monotonic() - started
+        logger.error("%s: fetch failed -- %s", spec.name, result.error)
+        return result
+
+    rows = read.rows
+    result.rows = len(rows)
+    result.requests = read.requests
+    result.counted = read.expected
+    result.order_by = read.order_by
+    result.order_by_degraded = read.order_by_degraded
+    result.unknown_properties = list(read.unknown_properties)
+    result.columns = columns_of(spec, rows)
+    result.duplicate_keys = count_duplicate_keys(rows, spec.identity_keys)
+    result.stable = result.duplicate_keys == 0
+    shortfall = read.shortfall()
+    if shortfall:
+        result.stable = False
+        result.error = shortfall
+
+    try:
+        result.bytes_written = _write_jsonl(storage, result.data_key, rows)
+        _write_manifest(storage, prefix, spec, result, run_date)
+    except Exception as exc:
+        result.error = f"{type(exc).__name__}: {exc}"
+        logger.error("%s: fetched %d rows but could not land them -- %s", spec.name, result.rows, result.error)
+        return result
+    finally:
+        result.seconds = time.monotonic() - started
+
+    if not result.stable:
+        logger.error(
+            "%s: %d row(s), %d duplicate key(s)%s -- the read lost rows. "
+            "Landed at %s and marked unstable; it must not be loaded.",
+            spec.name, result.rows, result.duplicate_keys,
+            f"; {result.error}" if result.error else "", prefix,
+        )
+    logger.info(
+        "%s: %d rows where %s, %d bytes -> %s (%.1fs)",
+        spec.name, result.rows, where, result.bytes_written, result.data_key, result.seconds,
+    )
+    return result
+
+
 def fetch_set(
     spec: IngestSpec,
     *,
@@ -921,6 +992,7 @@ def fetch_set(
     extra_keys: tuple[str, list[str]] | None = None,
     keys_only: bool = False,
     number_window: int = 0,
+    where: str | None = None,
 ) -> FetchResult:
     """Pull one entity set and land it. Never raises -- failures are returned.
 
@@ -952,6 +1024,11 @@ def fetch_set(
     above the highest number in our table less this span, dated or not (see
     "The number window" above). Zero, the default, reads nothing more; only
     the hourly sweep passes it.
+
+    ``where`` reads the rows that filter selects and nothing else, landed as
+    an increment like ``keys_only`` and never touching a mark: how the
+    refresh reads a set's rows with no date (``Delta.undated_filter``),
+    which no window returns. Only for a filter the manifest declares.
     """
     client = client or SapClient()
     storage = storage or get_storage()
@@ -963,6 +1040,11 @@ def fetch_set(
         return _fetch_keys_only(
             spec, client=client, storage=storage, run_date=run_date, prefix=prefix,
             started=started, extra_keys=extra_keys,
+        )
+    if where is not None:
+        return _fetch_where(
+            spec, client=client, storage=storage, run_date=run_date, prefix=prefix,
+            started=started, where=where,
         )
 
     delta = spec.delta if mode == MODE_DELTA else None

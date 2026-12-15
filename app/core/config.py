@@ -298,6 +298,11 @@ class Settings(BaseSettings):
     # delta date falls in the last 12 months (units: d, w, m, y). A window
     # needs a set with a date of its own (manifest.DELTAS, field=...) that is
     # measured HONOURED on this system; a set without one is read whole.
+    # NAME:undated reads the set's rows with no date of their own ('00000000'),
+    # which no window returns -- only where the manifest declares that read
+    # measured (Delta.undated; today StockMovementStatisticSet). Not in the
+    # default list: add StockMovementStatisticSet:undated to turn it on (PRD,
+    # 15 Dec 2026: 30 undated S032 rows missing, about 75,000 read, ~1 min).
     odata_refresh_sets: str = (
         "PurchaseRequisitionSet:12m,ReservationItemSet:12m,MaterialSet,MaterialPlantSet"
     )

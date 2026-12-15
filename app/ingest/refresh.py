@@ -44,6 +44,16 @@ By hand::
     python -m app.ingest --odata-refresh                       # the configured list
     python -m app.ingest --odata-refresh --set MaterialSet     # one set, whole
     python -m app.ingest --odata-refresh --set PurchaseRequisitionSet --window 24m
+    python -m app.ingest --odata-refresh --set StockMovementStatisticSet --window undated
+
+ROWS WITH NO DATE
+
+``NAME:undated`` reads the set's rows whose own delta date is SAP's zero date
+('00000000') and merges them the same way. No date window returns such a row,
+so a row created without a date never arrives otherwise (PRD, 15 Dec 2026: 30
+plant-level S032 rows, every one with Letztbew '00000000'). Only for a set
+whose manifest Delta declares ``undated`` -- the zero-date filter measured
+honoured; anything else is refused by name.
 """
 
 from __future__ import annotations
@@ -63,6 +73,9 @@ logger = get_logger(__name__)
 # --- The window ---------------------------------------------------------------
 
 UNITS = {"d": "day", "w": "week", "m": "month", "y": "year"}
+
+# ``NAME:undated`` in the list: the set's rows with no date (Delta.undated).
+UNDATED = "undated"
 
 _WINDOW = re.compile(r"^\s*(\d+)\s*([dwmy])\s*$", re.IGNORECASE)
 
@@ -123,19 +136,29 @@ class RefreshEntry:
     name: str
     window: Window | None = None
     error: str | None = None
+    # ``NAME:undated``: the rows with no date of their own (Delta.undated).
+    undated: bool = False
 
     @property
     def whole(self) -> bool:
-        return self.window is None
+        return self.window is None and not self.undated
+
+    @property
+    def scope(self) -> str:
+        """What is read: ``whole``, ``last 12m`` or ``undated``."""
+        if self.undated:
+            return UNDATED
+        return "whole" if self.whole else f"last {self.window}"
 
     def describe(self) -> str:
         if self.error:
             return f"{self.name} (skipped: {self.error})"
-        return f"{self.name} whole" if self.whole else f"{self.name} last {self.window}"
+        return f"{self.name} {self.scope}"
 
 
 def parse_entry(text: str) -> RefreshEntry:
-    """``NAME`` or ``NAME:12m``. Never raises: a bad entry carries its error."""
+    """``NAME``, ``NAME:12m`` or ``NAME:undated``. Never raises: a bad entry
+    carries its error."""
     raw = (text or "").strip()
     name, _, window_text = raw.partition(":")
     name = name.strip()
@@ -147,6 +170,13 @@ def parse_entry(text: str) -> RefreshEntry:
         return RefreshEntry(name=name, error=str(exc).strip('"'))
     if not window_text.strip():
         return RefreshEntry(name=spec.name)
+    if window_text.strip().lower() == UNDATED:
+        if spec.delta is None or spec.delta.undated_filter is None:
+            return RefreshEntry(
+                name=spec.name,
+                error="has no measured read for rows with no date (manifest Delta.undated)",
+            )
+        return RefreshEntry(name=spec.name, undated=True)
     try:
         window = parse_window(window_text)
     except ValueError as exc:
@@ -304,7 +334,13 @@ def _refresh_one(entry: RefreshEntry, root: str, today: date, include_open: bool
     if spec.blocked:
         raise RuntimeError(f"cannot be read: {spec.blocked}")
 
-    if entry.whole:
+    if entry.undated:
+        where = spec.delta.undated_filter if spec.delta is not None else None
+        if not where:
+            raise RuntimeError("has no measured read for rows with no date (manifest Delta.undated)")
+        outcome.window = f"undated ({where})"
+        fetched = fetch_set(spec, root=root, mode=MODE_DELTA, where=where, advance_watermark=False)
+    elif entry.whole:
         fetched = fetch_set(spec, root=root, mode=MODE_FULL, advance_watermark=False)
     else:
         # The same gate as the delta: a window on a date SAP ignores answers
@@ -400,7 +436,7 @@ def run_odata_refresh_cycle(
         return summary
 
     for entry in chosen:
-        outcome = RefreshOutcome(name=entry.name, window="whole" if entry.whole else f"last {entry.window}")
+        outcome = RefreshOutcome(name=entry.name, window=entry.scope)
         started = time.monotonic()
         if entry.error:
             outcome.error = entry.error
