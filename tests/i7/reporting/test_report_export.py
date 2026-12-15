@@ -279,6 +279,29 @@ def test_with_no_min_max_to_oar_run_the_stock_item_to_oar_sheets_are_empty_and_s
     assert any(r and isinstance(r[0], str) and r[0].startswith("No Min-Max to OAR run") for r in rows(wb["Metadata"]))
 
 
+def test_when_the_run_in_force_has_lost_its_rows_the_latest_run_fills_the_stock_item_to_oar_sheets(db):
+    from app.models.i7_reverse import ReverseRecommendation, ReverseRun
+
+    report = generated(db)
+    db.add_all([
+        ReverseRun(id=5, status="succeeded", started_at=at(2026, 10), anchor_month=date(2026, 9, 1)),  # rows pruned
+        ReverseRun(id=6, status="succeeded", started_at=at(2026, 12, 15), anchor_month=date(2026, 12, 1)),
+    ])
+    db.add(ReverseRecommendation(
+        run_id=6, sort_order=1, sap_material_number="LATER", sap_plant_code="1300", mrp_type="VB",
+        category="Recommended for OAR", reason=REASON, detail="d", decision_rule=1, issues_latest_12m=1,
+        months_with_use_12m=1, issues_prior_12m=0, lifetime_months_with_use=1, lead_time_bucket="<90",
+        unit_price=Decimal("10"), minbe=Decimal("20"), mabst=Decimal("40"),
+    ))
+    db.commit()
+
+    wb = downloaded(db, report)
+    [rec] = table(wb["Rec - Stock item to OAR"])
+    assert rec[layout.MATERIAL] == "LATER"
+    assert rec[layout.RECOMMENDED_ROP] == 0 and rec[layout.VALUE_CHANGE] == -200
+    assert any(r and isinstance(r[0], str) and "latest run instead" in r[0] for r in rows(wb["Metadata"]))
+
+
 def test_the_export_is_a_valid_workbook_with_no_none_in_a_figure_cell(db):
     wb = downloaded(db, generated(db))
     for name in SHEETS[1:]:

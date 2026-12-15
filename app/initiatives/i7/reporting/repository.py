@@ -125,6 +125,10 @@ def save_report(
         from app.initiatives.i7.reporting.frozen_materials import freeze_materials
 
         freeze_materials(session, row)
+        # The Stock item to OAR rows too: the Min-Max -> OAR run they come from loses its rows when newer runs replace it.
+        from app.initiatives.i7.reporting.frozen_reverse import freeze_reverse_materials
+
+        freeze_reverse_materials(session, row)
 
     logger.info(
         "i7.reporting.quarterly.save",

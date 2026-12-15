@@ -612,14 +612,15 @@ def _handed_request_ids(session: Session) -> set[int]:
 
 
 def _stock_to_oar_population(
-    session: Session, *, plant: str | None, material: str | None, handed_ids: set[int], run=None
+    session: Session, *, plant: str | None, material: str | None, handed_ids: set[int], run=None, candidates=None
 ) -> tuple[set[tuple[str, str]], dict]:
     """The Stock item to OAR material-plants, ``(keys, newest request per key)``: every one the newest Min-Max -> OAR run
     puts in Convert to OAR, and every one whose newest request a final approval handed to SAP. One definition for the
     Adoption Tracking tab and for every SAP adoption count.
 
     ``run``: one given run (a quarterly report's) instead of the newest -- its Convert to OAR materials and only the
-    requests raised from it."""
+    requests raised from it. ``candidates``: the run's Convert to OAR material-plants as a final report saved them, for a
+    run whose own rows have since been pruned."""
     from app.initiatives.i7.reverse_conversion.snapshot import latest_run
     from app.initiatives.i7.reverse_conversion.types import ReverseCategory
     from app.models.i7_reverse import ReverseConversionRequest, ReverseRecommendation
@@ -629,8 +630,11 @@ def _stock_to_oar_population(
 
     one_run = run is not None
     run = run if one_run else latest_run(session)
-    candidates: set[tuple[str, str]] = set()
-    if run is not None:
+    if candidates is not None:
+        candidates = {key for key in candidates if wanted(*key)}
+    elif run is None:
+        candidates = set()
+    else:
         candidates = {
             (m, p)
             for m, p in session.execute(
@@ -718,13 +722,14 @@ def stock_to_oar_adoption_items(
     plant: str | None = None,
     material: str | None = None,
     run=None,
+    candidates=None,
     page: int | None = None,
     page_size: int | None = None,
 ) -> tuple[list[AdoptionListItem], int]:
     """The Stock item to OAR tab's rows, ``(items, total)``: one page of them, or every one with no ``page``. ``run``
     narrows them to one Min-Max -> OAR run (see :func:`_stock_to_oar_population`)."""
     handed = {subject.request_id: subject for subject in tracker.reverse_subjects(session, include_past=True)}
-    keys, newest = _stock_to_oar_population(session, plant=plant, material=material, handed_ids=set(handed), run=run)
+    keys, newest = _stock_to_oar_population(session, plant=plant, material=material, handed_ids=set(handed), run=run, candidates=candidates)
     with_request: list[tuple[date, str, tuple[str, str]]] = []
     without: list[tuple[str, str]] = []
     for key in keys:
