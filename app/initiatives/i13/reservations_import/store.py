@@ -301,8 +301,17 @@ def _where(run: Run, f: Filters) -> list:
     return clauses
 
 
+# Added here, never exported: not "missing" from an export.
+_SERVED_HERE = frozenset({"source_environment", "assessment", "unavailable_fields"})
+
+
 def to_response(row: Row, source: str) -> ReservationLedgerEntryResponse:
     data = json.loads(row.payload)
+    # A field the export has no key for at all came from code older than this
+    # schema (prod behind dev); a key with null is SAP's own blank.
+    data["unavailable_fields"] = sorted(
+        name for name in ReservationLedgerEntryResponse.model_fields if name not in data and name not in _SERVED_HERE
+    )
     data["assessment"] = json.loads(row.assessment)
     data["source_environment"] = source
     return ReservationLedgerEntryResponse.model_validate(data)
