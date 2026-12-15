@@ -33,6 +33,7 @@ from typing import Any
 from app.core.logging import get_logger
 from app.integrations.sap.contract import EntitySet
 from app.integrations.sap.errors import RequestError, SapError, TransientError
+from app.integrations.sap.known_conditions import SAP_REPEATED_ROWS, repeated_key
 
 logger = get_logger(__name__)
 
@@ -273,6 +274,13 @@ def extract(
 
         page = read_page(skip=len(rows), top=page_size, order_by=list(order_by))
 
+    # Rows SAP itself returns twice (known_conditions.SAP_REPEATED_ROWS) are
+    # not a paging loss: one copy is kept, and the $count they were part of is
+    # lowered to match, so the checks below measure paging alone.
+    rows, repeated = drop_repeated_rows(entity_set.name, rows, entity_set.keys)
+    if count is not None:
+        count -= repeated
+
     # Direct evidence, not an assumption. $skip/$top over a non-total order
     # returns some rows twice and others never, so duplicates here mean rows are
     # missing -- whatever the ordering claimed to be.
@@ -317,6 +325,40 @@ def extract(
         "counted" if counted else "fallback paging",
     )
     return result
+
+
+def drop_repeated_rows(
+    name: str, rows: list[dict[str, Any]], keys: tuple[str, ...]
+) -> tuple[list[dict[str, Any]], int]:
+    """``rows`` without the extra copies SAP itself returns of a key listed in
+    ``known_conditions.SAP_REPEATED_ROWS``, and how many were dropped.
+
+    The first copy is kept. At most (copies - 1) more are dropped per key, so a
+    copy beyond what SAP was measured to return stays, and is counted as the
+    paging duplicate it is. Every other set, and every other key, is untouched.
+    """
+    known = SAP_REPEATED_ROWS.get(name)
+    if not known or not keys:
+        return rows, 0
+    seen: dict[tuple[str, ...], int] = {}
+    kept: list[dict[str, Any]] = []
+    dropped = 0
+    for row in rows:
+        identity = repeated_key(row.get(k) for k in keys)
+        copies = known.get(identity)
+        if copies is not None:
+            seen[identity] = seen.get(identity, 0) + 1
+            if 1 < seen[identity] <= copies:
+                dropped += 1
+                continue
+        kept.append(row)
+    if dropped:
+        logger.info(
+            "%s: kept one copy of %d row(s) SAP itself returns twice "
+            "(known_conditions.SAP_REPEATED_ROWS)",
+            name, dropped,
+        )
+    return kept, dropped
 
 
 def count_duplicate_keys(rows: list[dict[str, Any]], keys: tuple[str, ...]) -> int:

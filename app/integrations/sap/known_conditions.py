@@ -451,3 +451,39 @@ NON_UNIQUE_DECLARED_KEYS = {
         "Chngind",
     ),
 }
+
+# Rows SAP itself returns more than once, by key, and how many copies it
+# returns. Measured on PRD 2026-12-15, reading each key by Matnr and Werks:
+# BatchStockSet answers TWO rows for each of these batches, both with zero
+# stock. Not paging: the same two rows come back read alone. For the first the
+# two rows are identical; for the second they differ only in Ersda (20250224
+# and 20250213), which points at a join in the service rather than at MCHB,
+# whose key is unique. Our raw_mchb holds two copies of each from before the
+# OData sync, so the counts never showed it.
+#
+# Why it matters: duplicate keys are how every read proves it lost no rows.
+# A goods movement on either material hands it to the hourly batch-stock read,
+# which would see the pair, refuse the whole increment as a paging loss, and
+# hold the goods-movement mark -- the same window, the same pair, every hour.
+#
+# paging.extract keeps the first copy and drops up to (copies - 1) further
+# ones of a key listed here, and lowers the expected total by as many. A copy
+# beyond the measured number still counts as a duplicate: that one is paging.
+# Key values are written without leading zeros on numbers (``repeated_key``),
+# in the set's key order. Remove an entry once SAP answers one row for it.
+SAP_REPEATED_ROWS: dict[str, dict[tuple[str, ...], int]] = {
+    "BatchStockSet": {
+        ("3000000052", "1500", "SBZC", "21804/ADJ"): 2,
+        ("3000000101", "1300", "ZNWP", "ZNCG20225"): 2,
+    },
+}
+
+
+def repeated_key(values) -> tuple[str, ...]:
+    """A key as SAP_REPEATED_ROWS writes it: trimmed, and a number without its
+    leading zeros (OData pads Matnr to 18 characters, the CSV route did not)."""
+    out = []
+    for value in values:
+        text = "" if value is None else str(value).strip()
+        out.append((text.lstrip("0") or "0") if text.isdigit() else text)
+    return tuple(out)
