@@ -218,6 +218,7 @@ class TestLoad:
             assert total == 6 and [r.reservation_number for r in rows][:3] == ["2071425", "2071425", "2073940"]
             assert rows[0].assessment.verdict == "We disagree" and rows[0].source_environment == "prod"
             assert rows[0].created_by_name == "Jane Doe"  # prod's value, kept as exported
+            assert "goods_recipient" not in rows[0].unavailable_fields
             _, n = store.list_rows(db, run, store.Filters(verdict="disagree"), limit=25, offset=0)
             assert n == 2  # both rows of the split item
             _, n = store.list_rows(db, run, store.Filters(ai=True), limit=25, offset=0)
@@ -231,6 +232,21 @@ class TestLoad:
             assert store.summary(db, run, store.Filters(plant="1300"))["non_ai_with_saving"] == 0
             assert store.one(db, run, "2041345", "1").assessment.verdict == "Saved"
             assert store.clear(db) == 6 and store.current_run(db, "prod") is None
+
+
+    def test_fields_older_code_does_not_send_are_named(self, factory, tmp_path):
+        old = {k: v for k, v in ledger_row("2071425", "1", "5000091704").items()
+               if k not in ("created_by", "created_by_name", "goods_recipient")}
+        blank = {**ledger_row("2073940", "1", "5000071817"), "goods_recipient": None}
+        with factory() as db:
+            store.load(db, write_export(tmp_path / "old.jsonl.gz", rows=[old, blank]), sizing=None,
+                       prefixes=PREFIXES, progress=lambda *_: None)
+            rows, _ = store.list_rows(db, store.current_run(db, "prod"), store.Filters(), limit=25, offset=0)
+            by_number = {r.reservation_number: r for r in rows}
+            missing = by_number["2071425"].unavailable_fields
+            assert {"created_by", "created_by_name", "goods_recipient"} <= set(missing)
+            assert not {"assessment", "source_environment", "unavailable_fields"} & set(missing)
+            assert "goods_recipient" not in by_number["2073940"].unavailable_fields  # SAP's blank
 
 
 # --- export --------------------------------------------------------------------------

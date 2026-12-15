@@ -250,6 +250,10 @@ class ReservationLedgerEntryResponse(BaseModel):
     source_environment: str | None = None
     #: The verdict and saving, on an imported row only.
     assessment: ReservationAssessmentResponse | None = None
+    unavailable_fields: list[str] | None = None
+    """Imported rows only: fields the exporting environment's code does not
+    send yet (prod on older code has no goods_recipient, created_by, ...).
+    Empty because they are missing there, not because SAP left them blank."""
 
 
 class UtilisationLedgerEntryResponse(BaseModel):
