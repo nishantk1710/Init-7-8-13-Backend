@@ -59,7 +59,7 @@ from app.models.i13_consumption_attribution import ConsumptionAttributionRecord
 from app.models.i13_quantity_suggestion import QuantityJustificationRecord, QuantitySuggestionRecord
 from app.models.i13_reclassification import ReclassificationCandidateMart
 from app.models.i13_session_link import SessionReservationLink, UatReservationSgtxt
-from app.models.i13_verdict_preview import VerdictPreviewRow
+from app.models.i13_reservations_import import ReservationsImportRow, ReservationsImportRun
 from app.models.i13_snapshot_store import I13SnapshotRecord, I13SnapshotRun
 from app.models.i13_summary_report import I13SummaryReport
 from app.models.i13_watch_mart import WatchMetricMart
@@ -149,7 +149,8 @@ __all__ = [
     "SessionReservationLink",
     "StockoutRiskInput",
     "UatReservationSgtxt",
-    "VerdictPreviewRow",
+    "ReservationsImportRow",
+    "ReservationsImportRun",
     "ReclassificationCandidateMart",
     "WatchMetricMart",
     "Zmm065Upload",

@@ -876,14 +876,17 @@ class Settings(BaseSettings):
     # provider. Off by default -- while off, its routes answer 404 and the
     # frontend hides the button, so deploying the code changes nothing visible.
     i13_report_enabled: bool = False
-    # The OAR Verdict preview (app/initiatives/i13/verdict_preview/): results
-    # worked out on prod, loaded into i13_verdict_preview, shown on the Ledger's
-    # Reservations tab only (cards, Verdict column and filter). Off by default --
-    # while off its routes answer 404 and the tab looks as it always has.
-    i13_verdict_preview_enabled: bool = False
-    # Material series the loader leaves out (by the number's first digits once
-    # leading zeros go): 1 ore, 2 hoisted ore, 3 concentrate, 4 reagents, 9 tailings.
-    i13_verdict_preview_exclude_prefixes: str = "1,2,3,4,9"
+    # The Reservations tab from an imported copy (app/initiatives/i13/reservations_import/):
+    # prod's reservation ledger, exported read-only, loaded into
+    # i13_reservations_import with each row's verdict and saving. Only the
+    # Ledger's Reservations tab asks for it (``?source=prod``); every other
+    # screen stays on this environment's data. Off by default -- while off the
+    # import routes answer 404 and the tab is the live ledger it always was.
+    i13_reservations_import_enabled: bool = False
+    # Material series the loader leaves out of the verdict (by the number's
+    # first digits once leading zeros go): 1 ore, 2 hoisted ore, 3 concentrate,
+    # 4 reagents, 9 tailings. A full material number leaves that one out.
+    i13_reservations_import_exclude: str = "1,2,3,4,9"
     # "sql" store only: how many distinct materials one build batch covers. A
     # batch is read, computed and written before the next one starts, so this
     # bounds the build's memory -- smaller is leaner and slower.

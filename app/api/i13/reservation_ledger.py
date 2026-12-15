@@ -5,12 +5,14 @@ OAR-scoped by default (W2.4). Reads real Postgres data only -- routes stay
 thin; all stitching lives in ``app.initiatives.i13.reservation_ledger``.
 """
 
+from collections.abc import Mapping
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from app.api.i13.deps import (
+    CREATED_DATES_HEADER,
     CreatedRange,
     created_range,
     mark_created_dates,
@@ -25,8 +27,6 @@ from app.initiatives.i13.attribution import attribute_consumption
 from app.initiatives.i13.models import LifecycleStatus, ReservationLedgerEntry
 from app.initiatives.i13.ordering import newest_created_first
 from app.initiatives.i13.reservation_ledger import build_reservation_ledger
-from collections.abc import Mapping
-
 from app.initiatives.i13.session_link import (
     session_by_reservation,
     session_plan_windows,
@@ -156,11 +156,10 @@ def _to_response(
     )
 
 
-@router.get("/utilisation-ledger", response_model=list[ReservationLedgerEntryResponse])
 @with_material_names()
 @with_expected_delivery()
 @with_sap_user_names()
-def list_reservation_ledger(
+def live_reservation_ledger(
     response: Response,
     material: str | None = Query(None),
     plant: str | None = Query(None),
@@ -274,10 +273,9 @@ def list_reservation_ledger(
     ]
 
 
-@router.get("/utilisation-ledger/{reservation_number}/{reservation_item}", response_model=ReservationLedgerEntryResponse)
 @with_expected_delivery()
 @with_sap_user_names()
-def get_reservation_ledger_entry(
+def live_reservation_ledger_entry(
     reservation_number: str,
     reservation_item: str,
     include_out_of_scope: bool = Query(False, description="See /utilisation-ledger."),
@@ -329,4 +327,115 @@ def get_reservation_ledger_entry(
         matching[0], sessions, sgtxt, snapshot.movement_history_start if snapshot is not None else None, references, requesters,
         _Dates(db, [matching[0]], sessions),
         _signed_in(db, [matching[0]], sessions),
+    )
+
+
+# --- the routes: this environment's ledger, or an imported copy -------------------
+#
+# ``?source=prod`` (the Reservations tab only, 15 Dec 2026) serves the copy of
+# prod's ledger loaded into ``i13_reservations_import``, row for row in prod's
+# order and shape, with each row's verdict and saving. Without it -- every
+# other screen -- the route is the live ledger it always was. The live
+# functions above carry the name, unit and delivery decorators; the copy
+# already holds what prod's filled in, so it skips them.
+
+
+def _import_run(db: Session, source: str):
+    from app.core.config import get_settings
+    from app.initiatives.i13.reservations_import import store as import_store
+
+    if not get_settings().i13_reservations_import_enabled:
+        raise HTTPException(status_code=404, detail="The reservations import is off (I13_RESERVATIONS_IMPORT_ENABLED).")
+    run = import_store.current_run(db, source.strip().lower())
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"No {source} reservations are loaded.")
+    return run
+
+
+@router.get("/utilisation-ledger", response_model=list[ReservationLedgerEntryResponse])
+def list_reservation_ledger(
+    response: Response,
+    material: str | None = Query(None),
+    plant: str | None = Query(None),
+    reservation_number: str | None = Query(None),
+    pr_number: str | None = Query(None),
+    lifecycle_status: str | None = Query(
+        None, description="One status, or several comma-separated (RESERVED,PR_CREATED,...): any of them matches."
+    ),
+    include_out_of_scope: bool = Query(False, description="Include non-OAR (Min-Max/Excluded) materials."),
+    session_id: str | None = Query(None, description="Only reservations whose SGTXT names this session."),
+    ai: bool | None = Query(
+        None,
+        description=(
+            "true: only reservations made through the assistant (their item text names a session); "
+            "false: only those raised directly in SAP (Non-AI). Unset: both."
+        ),
+    ),
+    verdict: str | None = Query(
+        None, description="With source only: one verdict class (disagree, covered, ..., ai-saved). See reservations_import."
+    ),
+    source: str | None = Query(
+        None, description="'prod': the imported copy of that environment's ledger, with verdicts (Reservations tab)."
+    ),
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    created: CreatedRange = Depends(created_range),
+    db: Session = Depends(get_db),
+    snapshot: I13Snapshot | SqlSnapshot | None = Depends(snapshot_or_live),
+) -> list[ReservationLedgerEntryResponse]:
+    """Newest created (RESB-CRDAT) first, then newest reservation number.
+    ``created_from`` / ``created_to`` keep the reservations created in that
+    range, both days included."""
+    if source:
+        from app.initiatives.i13.reservations_import import store as import_store
+
+        if verdict and verdict not in import_store.FILTERS:
+            raise HTTPException(status_code=422, detail=f"verdict must be one of: {', '.join(import_store.FILTERS)}")
+        run = _import_run(db, source)
+        rows, total = import_store.list_rows(
+            db, run, import_filters(
+                material, plant, reservation_number, pr_number, lifecycle_status, session_id, ai, created, verdict
+            ),
+            limit=limit, offset=offset,
+        )
+        response.headers["X-Total-Count"] = str(total)
+        if created:
+            response.headers[CREATED_DATES_HEADER] = "stored"
+        return rows
+    return live_reservation_ledger(
+        response=response, material=material, plant=plant, reservation_number=reservation_number,
+        pr_number=pr_number, lifecycle_status=lifecycle_status, include_out_of_scope=include_out_of_scope,
+        session_id=session_id, ai=ai, limit=limit, offset=offset, created=created, db=db, snapshot=snapshot,
+    )
+
+
+def import_filters(material, plant, reservation_number, pr_number, lifecycle_status, session_id, ai, created, verdict):
+    from app.initiatives.i13.reservations_import.store import Filters
+
+    return Filters(
+        material=material, plant=plant, reservation_number=reservation_number, pr_number=pr_number,
+        statuses=lifecycle_filter(lifecycle_status), session_id=session_id, ai=ai,
+        created_from=created.start, created_to=created.end, verdict=verdict or None,
+    )
+
+
+@router.get("/utilisation-ledger/{reservation_number}/{reservation_item}", response_model=ReservationLedgerEntryResponse)
+def get_reservation_ledger_entry(
+    reservation_number: str,
+    reservation_item: str,
+    include_out_of_scope: bool = Query(False, description="See /utilisation-ledger."),
+    source: str | None = Query(None, description="See /utilisation-ledger."),
+    db: Session = Depends(get_db),
+    snapshot: I13Snapshot | SqlSnapshot | None = Depends(snapshot_or_live),
+) -> ReservationLedgerEntryResponse:
+    if source:
+        from app.initiatives.i13.reservations_import import store as import_store
+
+        found = import_store.one(db, _import_run(db, source), reservation_number, reservation_item)
+        if found is None:
+            raise HTTPException(status_code=404, detail="Reservation ledger entry not found")
+        return found
+    return live_reservation_ledger_entry(
+        reservation_number=reservation_number, reservation_item=reservation_item,
+        include_out_of_scope=include_out_of_scope, db=db, snapshot=snapshot,
     )

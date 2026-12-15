@@ -131,3 +131,68 @@ def judge(
         return Judged(GUIDE, available, bought, ZERO, None, why)
     why = "Used in fewer than 5 of the 24 months before: the assistant gives no quantity."
     return Judged(NOT_ENOUGH_TO_TELL, available, bought, ZERO, None, why)
+
+
+# --- reservations made through the assistant ---------------------------------
+
+
+@dataclass(frozen=True)
+class AiJudged:
+    #: What the saving counts from: the larger of the locked quantity and what SAP reserved.
+    counted_from: Decimal
+    saving_qty: Decimal
+    saving_value: Decimal | None
+    saving_reason: str
+
+
+def judge_ai(
+    *,
+    required: Decimal,
+    suggested: Decimal | None,
+    final: Decimal,
+    choice: str | None,
+    decision: str | None,
+    sap_reserved: Decimal,
+    unit_price: Decimal | None,
+) -> AiJudged:
+    """What the assistant saved on one reservation made through it.
+
+    The requester typed what they needed **before** the suggestion was shown
+    (``required``), then locked the suggestion or their own number
+    (``final``; 0 for a line marked not needed). The saving is what they would
+    have reserved less what was reserved -- counted from the larger of the
+    locked quantity and what SAP was actually reserved at, so a reservation
+    keyed in above the plan saves only down to what SAP holds -- never below 0,
+    at the I07 (MBEW) unit price recorded at submit. No suggestion: nothing is
+    counted, as on the request screen.
+    """
+    required = max(required, ZERO)
+    final = max(final, ZERO)
+    sap = max(sap_reserved, ZERO)
+    counted_from = max(final, sap)
+    if suggested is None:
+        why = (
+            f"Needed {qty(required)}; the assistant had too little history to suggest a quantity, "
+            "so nothing is counted as saved."
+        )
+        return AiJudged(counted_from, ZERO, None, why)
+    saving_qty = max(required - counted_from, ZERO)
+    value = saving_qty * unit_price if saving_qty > 0 and unit_price and unit_price > 0 else None
+    if decision == "not_needed":
+        locked = "marked it not needed (0)"
+    elif choice == "own":
+        locked = f"kept their own {qty(final)}"
+    else:
+        locked = f"took the suggestion of {qty(final)}"
+    why = (
+        f"Needed {qty(required)} (typed before the suggestion was shown); the assistant suggested "
+        f"{qty(suggested)} and the requester {locked}; SAP reserved {qty(sap)}."
+    )
+    if sap > final:
+        why += f" SAP holds more than was locked, so the saving counts from {qty(sap)}."
+    if saving_qty > 0:
+        priced = f" × {rand(unit_price)} = {rand(value)}" if value is not None else " (no price, so no rand value)"
+        why += f" Saved {qty(saving_qty)}{priced}."
+    else:
+        why += " Nothing saved."
+    return AiJudged(counted_from, saving_qty, value, why)
