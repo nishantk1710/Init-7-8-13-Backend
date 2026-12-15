@@ -29,7 +29,6 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 
-from app.core.config import get_settings
 
 def token_session(login: str, tenant: str | None):
     """A read session on DATABASE_URL signed in with an Entra token fetched
