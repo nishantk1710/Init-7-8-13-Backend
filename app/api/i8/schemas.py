@@ -1316,3 +1316,18 @@ class SessionJobResponse(I8Model):
     session_id: str
     reservations: list[SessionJobReservation] = Field(default_factory=list)
     repairs: list[SessionJobRepair] = Field(default_factory=list)
+
+
+class RegisterImportSummary(I8Model):
+    """What the register page needs to decide which source to ask for.
+
+    Deliberately not a list of runs: the page has one question -- is there an
+    imported register to show, and what is it -- and anything more would invite
+    the page to start choosing between them.
+    """
+
+    source: str
+    exported_at: datetime
+    reference_date: date | None = None
+    lines: int
+    verdicts: int
