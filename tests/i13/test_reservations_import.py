@@ -99,6 +99,14 @@ class TestAssess:
         used = assess.assess_non_ai(sized, reserved=D(600), issued=D(600))
         assert used.verdict_class == assess.JUSTIFIED
 
+    def test_no_firm_suggestion_is_not_judged(self):
+        sized = {"reserved": "50", "suggested": "", "stock_on_day": "0", "open_po_on_day": "0", "unit_price": "10"}
+        guide = assess.assess_non_ai({**sized, "outcome": "Guide only"}, reserved=D(50), issued=D(0))
+        assert (guide.verdict, guide.verdict_class, guide.note) == ("Not judged", assess.NOT_JUDGED, "Used in bursts: guide only")
+        short = assess.assess_non_ai({**sized, "outcome": "Not enough history"}, reserved=D(50), issued=D(0))
+        assert (short.verdict, short.verdict_class, short.note) == ("Not judged", assess.NOT_JUDGED, "Too little history for a suggestion")
+        assert ("Stock on hand that day", "0") in guide.workings  # the day is still shown
+
     def test_reserved_changed_in_sap_compares_again(self):
         sized = {"outcome": "AI lower", "reserved": "600", "suggested": "196", "stock_on_day": "0",
                  "open_po_on_day": "0", "unit_price": "1"}
@@ -223,12 +231,15 @@ class TestLoad:
             assert n == 2  # both rows of the split item
             _, n = store.list_rows(db, run, store.Filters(ai=True), limit=25, offset=0)
             assert n == 1
-            _, n = store.list_rows(db, run, store.Filters(plant="1300", verdict="no-concern"), limit=25, offset=0)
+            _, n = store.list_rows(db, run, store.Filters(plant="1300", verdict="covered"), limit=25, offset=0)
+            assert n == 1
+            _, n = store.list_rows(db, run, store.Filters(verdict="ai"), limit=25, offset=0)
             assert n == 1
             s = store.summary(db, run, store.Filters())
             assert s["non_ai_with_saving"] == 1 and s["non_ai_saving_value"] == D(404) * D("1302.03")
             assert s["ai_with_saving"] == 1 and s["ai_saving_value"] == D(798)
             assert s["filter_counts"]["disagree"] == 1 and s["filter_counts"]["not-judged"] == 2
+            assert sum(s["filter_counts"].values()) == 5  # the five buckets never overlap: every item once
             assert store.summary(db, run, store.Filters(plant="1300"))["non_ai_with_saving"] == 0
             assert store.one(db, run, "2041345", "1").assessment.verdict == "Saved"
             assert store.clear(db) == 6 and store.current_run(db, "prod") is None
