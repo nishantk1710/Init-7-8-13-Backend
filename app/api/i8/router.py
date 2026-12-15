@@ -16,6 +16,7 @@ and records its own findings beside it.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from datetime import date
 from decimal import Decimal
@@ -62,6 +63,7 @@ from app.api.i8.schemas import (
     MaterialReference,
     RepairChain,
     RegisterResponse,
+    RegisterVerdictSummary,
     RegisterViewCounts,
     RepairableUnitResponse,
     RepairDetail,
@@ -460,6 +462,40 @@ def _with_verdicts(
         row = stored.get(key) if key else None
         out.append(chain.model_copy(update=_verdict_update(chain, _served(row, cfg))))
     return out
+
+
+def _register_universe(snapshot, cfg: I8Settings):
+    """Every row the register can show, before a single filter is applied.
+
+    Shared by the register and its summary cards (15-Dec-2026) so the two can
+    never disagree about what "the whole register" is -- the cards are counted
+    over this, and the register's filters narrow it.
+
+    The repair PO lines, and -- while I8_UNIFIED_REGISTER_ENABLED is on -- the
+    new-purchase ones beside them. This is the ONLY place the two halves meet.
+    They are built and stored apart (``Snapshot.purchase_lines``) because
+    ``lines`` feeds ``open_repair_index`` and through it the reservation
+    assistant's "is a repair already open for this part"; joining them any
+    earlier would let a new purchase answer that question.
+
+    The requests are the requisitions nobody has ordered: the open repair PRs
+    with no PO yet (27-Oct-2026), and since 9-Dec-2026 the new-purchase half
+    of the same idea -- a new purchase was invisible until purchasing ordered
+    it, which is 673 lines on the 2-Dec-2026 export and weeks of delay on
+    each. Both sit behind ``I8_REPAIR_REQUESTS_ENABLED``, so with it off these
+    tuples are empty and the register is exactly what it was.
+    """
+    lines = snapshot.lines
+    if cfg.unified_register_enabled and snapshot.purchase_lines:
+        lines = tuple(lines) + tuple(snapshot.purchase_lines)
+    if not cfg.repair_requests_enabled:
+        return lines, ()
+    # getattr: a snapshot stored before this field existed, and every test
+    # double, simply has no new purchases waiting.
+    requests = tuple(snapshot.repair_requests) + tuple(
+        getattr(snapshot, "new_purchase_requests", ())
+    )
+    return lines, requests
 
 
 def _served(row, cfg: I8Settings):
@@ -988,31 +1024,7 @@ def get_register(
     page_size = min(page_size or cfg.default_page_size, cfg.max_page_size)
     lookup = _stock_lookup(snapshot)
 
-    # The repair PO lines, and -- while I8_UNIFIED_REGISTER_ENABLED is on --
-    # the new-purchase ones beside them. This is the ONLY place the two halves
-    # meet. They are built and stored apart (Snapshot.purchase_lines) because
-    # `lines` feeds open_repair_index and through it the reservation
-    # assistant's "is a repair already open for this part"; joining them any
-    # earlier would let a new purchase answer that question.
-    lines = snapshot.lines
-    if cfg.unified_register_enabled and snapshot.purchase_lines:
-        lines = tuple(lines) + tuple(snapshot.purchase_lines)
-    # The open repair PRs with no PO yet, served after every PO row while the
-    # switch is on. Never read while it is off, so the register is then exactly
-    # what it was before they existed. Every filter below narrows them by what
-    # their row shows: no vendor, PR Raised, NOT_ORDERED, Required, days from
-    # the PR date, no expected return date.
-    requests = snapshot.repair_requests if cfg.repair_requests_enabled else ()
-    # The new-purchase half of the same idea (9-Dec-2026): a new purchase was
-    # invisible until purchasing ordered it, which is 673 lines on the
-    # 2-Dec-2026 export and weeks of delay on each. Behind the same switch,
-    # because both are "a requisition nobody has ordered"; built only while
-    # the unified register is on, so with that off this tuple is empty and the
-    # register is exactly what it was.
-    if cfg.repair_requests_enabled:
-        # getattr: a snapshot stored before this field existed, and every
-        # test double, simply has no new purchases waiting.
-        requests = tuple(requests) + tuple(getattr(snapshot, "new_purchase_requests", ()))
+    lines, requests = _register_universe(snapshot, cfg)
 
     # Open/closed first, before the facets are taken: a dropdown offering a
     # vendor that only appears on closed lines would come back empty on the
@@ -1859,6 +1871,87 @@ def get_snapshot_info(snapshot: SnapshotDep, cfg: SettingsDep) -> SnapshotInfo:
             # still served for a frontend deployed before that release.
             "completeFlowEnabled": True,
         },
+    )
+
+
+@router.get(
+    "/register/verdict-summary",
+    response_model=RegisterVerdictSummary,
+    summary="The Repair Register's four cards, over the whole register",
+)
+def get_register_verdict_summary(
+    db: DbDep, snapshot: SnapshotDep, cfg: SettingsDep
+) -> RegisterVerdictSummary:
+    """What the assistant has been worth across every 80-series line.
+
+    Separate from ``/register`` and NOT narrowed by its filters (user,
+    15-Dec-2026): Initiative 13's ledger cards are fixed prod totals for the
+    same reason. A card that moved with every plant or vendor filter would be
+    read as a per-plant saving, which is not a number anybody has signed off.
+
+    Its own route rather than a block on the register response, so a filter
+    change redraws the table without re-reading the verdict table, and so the
+    cards can be cached independently of a paged list.
+
+    Every figure comes from the same two helpers the Verdict column uses --
+    :func:`_verdict_word` and :func:`_avoided_value` -- so a card can never
+    say something the column below it would not.
+    """
+    lines, requests = _register_universe(snapshot, cfg)
+    total_lines = len(lines) + len(requests)
+    cutover = cfg.assistant_verdict_cutover
+
+    if not cfg.assistant_verdict_enabled:
+        # The switch is off. The screen gets the one figure that is true
+        # anyway and is told not to draw the verdict pair -- a confident
+        # "0 saved" would be a claim we have not earned.
+        #
+        # ``DbDep``, not ``OptionalDbDep``: this route reads the same table
+        # the register's Verdict column reads, so a database it cannot open
+        # must fail the request rather than answer "nothing saved". The screen
+        # treats a failure as "no cards", which is the honest outcome.
+        return RegisterVerdictSummary(
+            enabled=False,
+            total_lines=total_lines,
+            with_session=0,
+            judged=0,
+            disagree=0,
+            no_concern=0,
+            awaiting_price=0,
+            nothing_to_say=0,
+            with_saving=0,
+            saving_value=None,
+            cutover=cutover,
+        )
+
+    # One read of the verdict table, filtered by this environment's cutover
+    # exactly as the register's own filter is.
+    rows = [row for row in verdict_store.read_all(db).values() if _served(row, cfg) is not None]
+
+    counts = Counter(_verdict_word(row) for row in rows)
+    with_session = sum(1 for row in rows if row.session_id)
+
+    savings = [v for v in (_avoided_value(row) for row in rows) if v is not None]
+    dates = sorted(row.raised_on for row in rows if row.raised_on is not None)
+
+    return RegisterVerdictSummary(
+        enabled=True,
+        total_lines=total_lines,
+        with_session=with_session,
+        # Judged = every stored row this environment serves, the assistant's
+        # own included: the card under it says how they split.
+        judged=len(rows),
+        disagree=counts[VERDICT_WORDS["QUESTIONED"]],
+        no_concern=counts[VERDICT_WORDS["NO_CONCERN"]],
+        awaiting_price=counts[VERDICT_AWAITING_PRICE],
+        nothing_to_say=counts[VERDICT_NOTHING_TO_SAY],
+        with_saving=len(savings),
+        # None, not 0, where nothing carries a figure: "we have not priced
+        # anything" and "we priced it at nothing" are different statements.
+        saving_value=sum(savings) if savings else None,
+        cutover=cutover,
+        judged_from=dates[0] if dates else None,
+        judged_to=dates[-1] if dates else None,
     )
 
 

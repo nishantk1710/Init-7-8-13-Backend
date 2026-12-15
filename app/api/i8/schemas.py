@@ -683,6 +683,61 @@ class RegisterResponse(I8Model):
     view_counts: RegisterViewCounts | None = None
 
 
+class RegisterVerdictSummary(I8Model):
+    """The Repair Register's four cards, over the WHOLE register.
+
+    Deliberately not part of :class:`RegisterResponse` and deliberately not
+    narrowed by the filters (user, 15-Dec-2026). Initiative 13's ledger cards
+    are fixed prod totals the same way: "what has the assistant been worth" is
+    a question about the programme, not about the 25 rows somebody is looking
+    at, and a card that moved with every plant filter would be read as a
+    per-plant saving nobody has signed off.
+
+    ``total_lines`` is the one exception and is the register's own total, so
+    the first card can say what the others are a share of.
+
+    Every figure here is worked out by the same helpers the Verdict column
+    uses -- ``_verdict_word`` and ``_avoided_value`` -- so a card can never
+    say something the column it summarises would not.
+    """
+
+    enabled: bool
+    """False while ``I8_ASSISTANT_VERDICT_ENABLED`` is off. The screen then
+    shows the two cards it can stand behind and leaves the verdict pair out
+    rather than printing a confident zero."""
+
+    total_lines: int
+    """Every 80-series line the register holds, open and closed."""
+
+    with_session: int
+    """Lines the assistant raised (a checksum-valid session in RESB-SGTXT).
+    Zero on every environment so far, which is the finding, not a gap."""
+
+    judged: int
+    """Rows with a verdict, after this environment's cutover is applied."""
+    disagree: int
+    no_concern: int
+    awaiting_price: int
+    nothing_to_say: int
+    """Judged, and the day could not be seen well enough to say anything --
+    the blank column, not "No concern"."""
+
+    with_saving: int
+    """Questioned lines that carry a figure. A line we disagree with but
+    cannot price is counted in ``disagree`` and not here."""
+    saving_value: Decimal | None = None
+    """The sum of those figures. **No currency**, for the same reason the
+    column carries none: a repair is priced in the vendor's currency and MBEW
+    in the plant's, so this is a magnitude, not an amount of rand."""
+
+    cutover: date
+    """Nothing raised before this is ever judged."""
+    judged_from: date | None = None
+    judged_to: date | None = None
+    """The raised dates the judged rows actually span, so the card can say
+    what period it is talking about rather than implying "all time"."""
+
+
 class LifecycleStage(I8Model):
     """One step of the repair lifecycle, for the detail timeline."""
 
