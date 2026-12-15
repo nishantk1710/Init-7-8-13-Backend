@@ -1698,3 +1698,120 @@ class TestSortingTheRegister:
     def test_an_unknown_field_is_refused(self, queues) -> None:
         queues.lines = (repair_line(1),)
         assert queues.client.get(REGISTER, params={"sort": "vendor"}).status_code == 422
+
+
+SUMMARY = "/api/i8/register/verdict-summary"
+
+
+class TestTheRegistersFourCards:
+    """``/register/verdict-summary`` -- what the four cards above the register
+    print (15-Dec-2026).
+
+    The point of the route is that it is NOT the register's filters: the
+    savings and the disagreements are programme totals, as Initiative 13's
+    ledger cards are, and a card that fell when somebody picked a plant would
+    be read as a per-plant saving nobody has signed off.
+    """
+
+    def test_it_says_nothing_while_the_switch_is_off(self, queues) -> None:
+        """A confident "0 saved" would be a claim the backend has not earned,
+        so the screen is told the verdict pair is not available at all."""
+        queues.lines = (repair_line(1),)
+        body = queues.client.get(SUMMARY).json()
+
+        assert body["enabled"] is False
+        assert body["judged"] == 0
+        assert body["savingValue"] is None
+        # The one figure that is true whatever the switch says.
+        assert body["totalLines"] == 1
+
+    @pytest.fixture
+    def judged(self, queues, factory):
+        """Three judged lines: one questioned with a price, one questioned
+        with nothing to put a figure on, one clear."""
+        queues.cfg = queues.cfg.model_copy(update={"assistant_verdict_enabled": True})
+        queues.lines = (repair_line(1), repair_line(2), repair_line(3))
+        with factory() as session:
+            session.add(
+                _stored_verdict(
+                    "10000001",
+                    outcome="QUESTIONED",
+                    rule_codes="STOCK_COVERED",
+                    quantity=Decimal(3),
+                    line_value=Decimal("100.00"),
+                )
+            )
+            session.add(
+                _stored_verdict(
+                    "10000002",
+                    outcome="QUESTIONED",
+                    rule_codes="STOCK_COVERED",
+                    quantity=Decimal(2),
+                    # No price on the order and none in MBEW: we disagree and
+                    # cannot say what it cost.
+                    line_value=None,
+                    new_price=None,
+                )
+            )
+            session.add(_stored_verdict("10000003", outcome="NO_CONCERN"))
+            session.commit()
+        return queues
+
+    def test_it_counts_the_words_the_column_prints(self, judged) -> None:
+        body = judged.client.get(SUMMARY).json()
+
+        assert body["enabled"] is True
+        assert body["judged"] == 3
+        assert body["disagree"] == 2
+        assert body["noConcern"] == 1
+
+    def test_the_saving_sums_only_the_lines_that_carry_a_figure(self, judged) -> None:
+        """A line we disagree with but cannot price is a disagreement, not a
+        zero: it counts in ``disagree`` and not in the money."""
+        body = judged.client.get(SUMMARY).json()
+
+        assert body["withSaving"] == 1
+        assert Decimal(body["savingValue"]) == Decimal(300)
+
+    def test_the_filters_do_not_narrow_it(self, judged) -> None:
+        """The whole point. The route takes no filter parameters, so a
+        filtered register still shows the programme total."""
+        plain = judged.client.get(SUMMARY).json()
+        filtered = judged.client.get(SUMMARY, params={"plant": "9999", "verdict": "No concern"}).json()
+
+        assert filtered == plain
+
+    def test_a_line_raised_before_the_cutover_is_not_judged(self, queues, factory) -> None:
+        """Same rule as the column's: the cards cannot count a row the
+        register reads as NA."""
+        queues.cfg = queues.cfg.model_copy(update={"assistant_verdict_enabled": True})
+        queues.lines = (repair_line(1),)
+        with factory() as session:
+            session.add(
+                _stored_verdict(
+                    "10000001",
+                    raised_on=date(2020, 1, 1),
+                    outcome="QUESTIONED",
+                    rule_codes="STOCK_COVERED",
+                    quantity=Decimal(1),
+                    line_value=Decimal("500.00"),
+                )
+            )
+            session.commit()
+
+        body = queues.client.get(SUMMARY).json()
+
+        assert body["judged"] == 0
+        assert body["disagree"] == 0
+        assert body["savingValue"] is None
+
+    def test_no_line_came_through_the_assistant(self, judged) -> None:
+        """True of every environment so far, and the finding rather than a
+        gap: nobody has raised an 80-series repair through the assistant."""
+        assert judged.client.get(SUMMARY).json()["withSession"] == 0
+
+    def test_it_says_which_days_the_judged_lines_span(self, judged) -> None:
+        body = judged.client.get(SUMMARY).json()
+        assert body["judgedFrom"] == "2026-12-12"
+        assert body["judgedTo"] == "2026-12-12"
+        assert body["cutover"] == str(judged.cfg.assistant_verdict_cutover)

@@ -112,12 +112,21 @@ class TestTheRegisterEndpointServesBothHalves:
     def test_the_endpoint_adds_the_purchase_half_when_the_switch_is_on(self) -> None:
         from app.api.i8 import router
 
-        source = inspect.getsource(router.get_register)
+        source = inspect.getsource(router._register_universe)
         assert "snapshot.purchase_lines" in source, (
             "the register endpoint does not read the new-purchase lines; the "
             "switch would build them and show nobody"
         )
         assert "cfg.unified_register_enabled" in source
+
+    def test_the_endpoint_goes_through_it(self) -> None:
+        """The join was inline in ``get_register`` until 15-Dec-2026, when the
+        summary cards needed the same universe and it became
+        ``_register_universe``. The endpoint must still go through it, or the
+        switch builds the purchase half and shows nobody again."""
+        from app.api.i8 import router
+
+        assert "_register_universe(" in inspect.getsource(router.get_register)
 
     def test_it_is_the_only_place_the_two_halves_meet(self) -> None:
         """Everywhere else they stay apart, so a new purchase can never answer
@@ -130,7 +139,7 @@ class TestTheRegisterEndpointServesBothHalves:
             if inspect.isfunction(fn)
             and "snapshot.purchase_lines" in (inspect.getsource(fn) or "")
         ]
-        assert readers == ["get_register"], readers
+        assert readers == ["_register_universe"], readers
 
 
 class TestTheApiSaysWhichKindOfLineItIs:
