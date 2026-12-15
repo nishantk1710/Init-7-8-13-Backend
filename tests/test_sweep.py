@@ -63,11 +63,15 @@ class Harness:
         # DELTA_SEED_FLOOR, blank unless a test sets one; fetches serial.
         self.seed_floor = ""
         self.fetch_concurrency = 1
+        # DELTA_NUMBER_WINDOW, off unless a test sets one; what each fetch got.
+        self.number_window = 0
+        self.number_windows: dict[str, int] = {}
         monkeypatch.setattr(
             sweep_mod, "get_settings",
             lambda: type("S", (), {
                 "delta_seed_floor": self.seed_floor,
                 "cpi_fetch_concurrency": self.fetch_concurrency,
+                "delta_number_window": self.number_window,
             })(),
         )
 
@@ -79,9 +83,10 @@ class Harness:
         self.log.append(("keys", parent, since))
         return list(self.keys[parent])
 
-    def fetch(self, spec, *, mode, since, parent_keys, advance_watermark, **_):
+    def fetch(self, spec, *, mode, since, parent_keys, advance_watermark, **kw):
         self.log.append(("fetch", spec.name, mode, since,
                          None if parent_keys is None else sorted(parent_keys)))
+        self.number_windows[spec.name] = kw.get("number_window", 0)
         assert advance_watermark is False, "the sweep advances marks, not fetch_set"
         result = FetchResult(entity_set=spec.name, prefix=f"p/{spec.name}", mode=mode,
                              rows=self.rows.get(spec.name, 0))
@@ -317,6 +322,17 @@ def test_no_rows_leaves_the_mark_where_it_was(h, monkeypatch) -> None:
     _run()
     assert not any(e[0] == "advance" for e in h.log)
     assert h.marks[PO] == STORED
+
+
+def test_the_number_window_setting_reaches_every_fetch(h) -> None:
+    """DELTA_NUMBER_WINDOW is handed to fetch_set as given -- 0, off, unless
+    set; fetch_set decides which sets declare a number to read by."""
+    _run()
+    assert set(h.number_windows.values()) == {0}
+
+    h.number_window = 10_000
+    _run()
+    assert set(h.number_windows.values()) == {10_000}
 
 
 def test_the_summary_counts_what_the_scheduler_logs(h) -> None:

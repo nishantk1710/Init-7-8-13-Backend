@@ -435,6 +435,17 @@ class Settings(BaseSettings):
     # tables was taken, less a few days. Blank means: no floor, pull in full.
     delta_seed_floor: str = ""
 
+    # Rows with no date: the number window. A set that declares a number key
+    # (manifest.Delta.number_key; today only ReservationItemSet, on Rsnum)
+    # also reads, each hourly delta, every row numbered at or above the
+    # highest number in our table less this many -- dated or not. How a new
+    # reservation with no date (Crdat '00000000') arrives: no date window and
+    # no goods movement ever names it (PRD, 15 Dec 2026: 24 missing). 0 is
+    # off. 10000 is about a month of reservation numbers on PRD (3,062 rows,
+    # 15 Dec 2026); a window above fetch.NUMBER_WINDOW_MAX_ROWS rows is
+    # skipped with a warning.
+    delta_number_window: int = 0
+
     # Keep the odata_<table> archive beside raw_<table>. A delta increment is
     # merged into raw_<table> (the table the pages read) and then written to
     # odata_<table>, which accumulates what OData has delivered since the

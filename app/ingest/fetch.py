@@ -106,6 +106,11 @@ class FetchResult:
     watermark: str | None = None
     requests: int = 1
 
+    # The number window (``number_window``): the lowest number it read from,
+    # and the rows it brought. None where it did not run.
+    number_from: str | None = None
+    number_rows: int | None = None
+
     unknown_properties: list[str] = field(default_factory=list)
 
     # Recorded here so the loader can create the table in a single pass.
@@ -715,6 +720,117 @@ def _union(spec: IngestSpec, *reads: _Read) -> list[dict]:
     return list(merged.values()) + keyless
 
 
+# --- The number window -------------------------------------------------------
+#
+# A row with no date is outside every date window, and a row nobody has issued
+# against is outside every parent's keys: an undated new reservation reached
+# no route at all (PRD, 15 Dec 2026: 24 of them, 19 Nov - 11 Dec). Its number
+# does reach it. SAP hands out a set's numbers upwards from one range, so every
+# document created since the last cycle is numbered near the top of the ones
+# we already hold. The window reads every row numbered at or above the highest
+# number in our table less a span (``DELTA_NUMBER_WINDOW``), whatever its date.
+#
+# An addition to the delta, never a replacement: the set's own window, its
+# parents' keys and its mark are exactly as before. A window that cannot be
+# sized or read cleanly is skipped with a warning and the rest of the read
+# lands as it would have without it.
+
+# The most rows one number window may hold. Measured on PRD 15 Dec 2026: the
+# 10,000 reservation numbers below our highest held 3,062 rows. A count far
+# above that is either a span set much too wide or SAP no longer honouring the
+# filter -- which answers the whole set (993,308 rows), every hour.
+NUMBER_WINDOW_MAX_ROWS = 25_000
+
+
+def highest_number(spec: IngestSpec, key_property: str, *, engine=None) -> int | None:
+    """The highest numeric ``key_property`` in this set's table, or None when
+    the set has no table or the table no number. Raises on a database error."""
+    from sqlalchemy import text
+
+    from app.core.db import get_engine
+    from app.ingest.raw_merge import raw_table_for, sap_field
+    from app.seed.sqlserver import quote
+
+    target = raw_table_for(spec)
+    if target is None:
+        return None
+    # TRY_CAST: a padded '0002079234' and an unpadded '2079234' are the same
+    # number, and anything that is not a number is left out.
+    sql = f"SELECT MAX(TRY_CAST([{sap_field(key_property)}] AS bigint)) FROM {quote(target.raw_table)}"
+    engine = engine or get_engine()
+    with engine.connect() as connection:
+        value = connection.execute(text(sql)).scalar()
+    return int(value) if value else None
+
+
+def number_window_start(spec: IngestSpec, highest: int, span: int) -> str:
+    """The lowest number the window reads, as OData spells the key: zero-padded
+    to the property's declared length (``Rsnum`` '0002069234')."""
+    from app.ingest.refresh import pad_key
+
+    key_property = spec.delta.number_key if spec.delta is not None else None
+    if not key_property:
+        raise ValueError(f"{spec.name} declares no number key")
+    return pad_key(str(max(highest - span, 1)), spec, key_property)
+
+
+def _read_number_window(client: SapClient, spec: IngestSpec, span: int, result: FetchResult) -> _Read | None:
+    """Every row numbered at or above our highest number less ``span``, or
+    None when the window is not read this cycle (said in the log). Raises
+    nothing: this is an addition, and its failure must not cost the read it
+    was added to."""
+    delta = spec.delta
+    key_property = delta.number_key if delta is not None else None
+    if not key_property or span <= 0:
+        return None
+    try:
+        if not spec.pageable:
+            logger.warning("%s: SAP does not page this set; the number window is not read", spec.name)
+            return None
+        highest = highest_number(spec, key_property)
+        if highest is None:
+            logger.warning("%s: no %s in our table to start a number window from; not read this cycle",
+                           spec.name, key_property)
+            return None
+        start = number_window_start(spec, highest, span)
+        expression = combine(
+            spec.required_filter, f"{key_property} ge {odata_literal(start, _edm_type(spec, key_property))}"
+        ) or ""
+        counted = client.count(spec.name, filter=expression, allow_unsupported_filter=True)
+        if counted is None:
+            logger.warning("%s: SAP gave no $count for %s, so the number window cannot be sized; "
+                           "not read this cycle", spec.name, expression)
+            return None
+        if counted > NUMBER_WINDOW_MAX_ROWS:
+            logger.warning(
+                "%s: number window %s holds %d row(s), above the %d it is sized for -- the span is "
+                "too wide or SAP is not honouring the filter; not read this cycle",
+                spec.name, expression, counted, NUMBER_WINDOW_MAX_ROWS,
+            )
+            return None
+        logger.info("%s: number window $filter=%s (%d row(s); highest held %d, span %d)",
+                    spec.name, expression, counted, highest, span)
+        read = _Read()
+        read.absorb(client.read_all(spec.name, filter=expression, allow_unsupported_filter=True))
+    except Exception as exc:
+        logger.warning("%s: number window not read this cycle -- %s: %s", spec.name, type(exc).__name__, exc)
+        return None
+
+    # Checked here, not with the other reads: a short or repeated number
+    # window is dropped, where the same defect in the set's own window
+    # condemns the whole file.
+    read.duplicate_keys = count_duplicate_keys(read.rows, spec.identity_keys)
+    problem = read.shortfall() or (
+        f"{read.duplicate_keys} duplicate key(s)" if read.duplicate_keys else None
+    )
+    if problem:
+        logger.warning("%s: number window dropped this cycle -- %s", spec.name, problem)
+        return None
+    result.number_from = start
+    result.number_rows = len(read.rows)
+    return read
+
+
 # --- The fetch ---------------------------------------------------------------
 
 
@@ -804,6 +920,7 @@ def fetch_set(
     window_reads: WindowReads | None = None,
     extra_keys: tuple[str, list[str]] | None = None,
     keys_only: bool = False,
+    number_window: int = 0,
 ) -> FetchResult:
     """Pull one entity set and land it. Never raises -- failures are returned.
 
@@ -829,6 +946,12 @@ def fetch_set(
     (``app.ingest.open_docs``) and the sync audit (``app.ingest.sync_audit``)
     read rows by key, whatever their date. Off by default: every other caller
     reads exactly as before.
+
+    ``number_window`` is a span of document numbers: for a set that declares
+    a ``Delta.number_key``, a delta read also takes every row numbered at or
+    above the highest number in our table less this span, dated or not (see
+    "The number window" above). Zero, the default, reads nothing more; only
+    the hourly sweep passes it.
     """
     client = client or SapClient()
     storage = storage or get_storage()
@@ -920,6 +1043,12 @@ def fetch_set(
                         "to re-read through them.",
                         spec.name, ", ".join(delta.via), delta.via_key,
                     )
+            if number_window > 0 and delta.direct and delta.number_key:
+                # After the own window, which stays reads[0]: the mark is
+                # measured on that read alone.
+                numbered = _read_number_window(client, spec, number_window, result)
+                if numbered is not None:
+                    reads.append(numbered)
             if extra_keys is not None and extra_keys[1]:
                 key_property, values = extra_keys
                 logger.info(

@@ -185,6 +185,15 @@ class Delta:
     # alone. An explicit --since is taken as given, look-back or not.
     lookback_days: int = 0
 
+    # The set's document number, for rows that carry no date at all. SAP
+    # numbers a set's documents from one range, upwards, so a document
+    # created since the last cycle has a number near the top of the ones we
+    # already hold, whatever its date says. With a number key, the hourly
+    # delta also reads every row numbered at or above the highest we hold
+    # less DELTA_NUMBER_WINDOW (config; 0 is off) -- see fetch.number_window.
+    # Only where ``key ge '<number>'`` was measured honoured on the set.
+    number_key: str | None = None
+
     def __post_init__(self) -> None:
         if isinstance(self.via, str):
             # One parent, written the short way.
@@ -199,6 +208,10 @@ class Delta:
             raise ValueError(f"lookback_days must be a whole number of days, 0 or more; got {self.lookback_days!r}.")
         if self.lookback_days and self.field is None:
             raise ValueError("lookback_days widens a set's own window, so it needs a field= to window on.")
+        if self.number_key is not None and (not isinstance(self.number_key, str) or not self.number_key.strip()):
+            raise ValueError(f"number_key names the property a set is numbered on; got {self.number_key!r}.")
+        if self.number_key is not None and self.field is None:
+            raise ValueError("number_key adds to a set's own window, so it needs a field= of its own as well.")
 
     @property
     def direct(self) -> bool:
@@ -348,9 +361,22 @@ DELTAS: dict[str, Delta] = {
     # never named them either. Their neighbours with a goods issue arrived;
     # they did not. Fourteen days of look-back re-reads every reservation
     # dated in the last two weeks each cycle (about 1,400 rows on PRD).
+    #
+    # A reservation with NO date is outside every window. Measured on PRD
+    # 2026-12-15, every key compared: SAP 993,308 rows, ours 993,284, the 24
+    # missing all plant 1300, Crdat and Rsdat '00000000', open, nothing
+    # issued, no MSEG line, created 19 Nov - 11 Dec (motors, shot exploders,
+    # a total station, and production reservations for ore and concentrate).
+    # The hourly window, the nightly twelve months, the MSEG route and the
+    # open-documents re-read (numbers we already hold) all miss them. Their
+    # numbers do not: 'Crdat eq '00000000'' answers 0 on PRD, but
+    # 'Rsnum ge '0002071394'' answered 2,380 of 993,308 rows -- ours plus
+    # exactly the 24. Numbers run about 300 a day; our highest was 2,079,234,
+    # and the 10,000 numbers below it held 3,062 rows.
     "ReservationItemSet": Delta(
         field="Crdat", literal=LITERAL_DATS, via=("GoodsMovementItemSet",), via_key="Rsnum",
         lookback_days=14,
+        number_key="Rsnum",
     ),
     # Gate pass (ZMM_KPI02_GP_SRV, back in scope 2026-10-16). ZzdeltaDate is
     # SAP's "delta date" on all three: the header's last-changed date when it

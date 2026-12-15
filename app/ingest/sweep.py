@@ -400,6 +400,7 @@ def run_delta_sweep(
     window_reads = WindowReads()
     key_cache: dict[tuple[str, str], list[str]] = {}
     workers = max(1, int(get_settings().cpi_fetch_concurrency or 1))
+    number_window = max(0, int(get_settings().delta_number_window or 0))
     pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="delta-fetch") if workers > 1 else None
     futures: dict[str, Future] = {}
 
@@ -468,6 +469,7 @@ def run_delta_sweep(
                     parent_keys=parent_keys,
                     advance_watermark=False,
                     window_reads=window_reads,
+                    number_window=number_window,
                 )
 
             if pool is None:
