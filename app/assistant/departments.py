@@ -176,7 +176,8 @@ def load_all(db: Session) -> tuple[dict[str, frozenset[str]], dict[str, str], bo
     """Every department code on the list at an in-scope plant, and its name.
 
     Returns ``(codes, names, complete)``; ``complete`` is False when the list
-    could not be read at all.
+    could not be read at all. A department SAP no longer returns (flagged by
+    the DepartmentCodeSet whole read, ``app.ingest.sap_removed``) is left off.
     """
     try:
         rows = db.execute(
@@ -190,9 +191,15 @@ def load_all(db: Session) -> tuple[dict[str, frozenset[str]], dict[str, str], bo
         db.rollback()
         return {}, {}, False
 
+    from app.ingest.sap_removed import flagged_row_keys
+    from app.ingest.sync_rows import norm_key
+
+    gone = flagged_row_keys(db, "raw_dept_codes")
     found: dict[str, set[str]] = {}
     names: dict[str, str] = {}
     for plant, value, name in rows:
+        if gone and f"{norm_key(plant)}/{norm_key(value)}" in gone:
+            continue
         code = (value or "").strip()
         plant = normalise_plant(plant)
         if not (plant and CODE.fullmatch(code)):

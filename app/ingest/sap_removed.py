@@ -845,9 +845,9 @@ def flagged_row_keys(db, raw_table: str) -> frozenset[str]:
 
     ``db`` is a Session or a Connection. Read in a savepoint, so a database
     without the tracking table yet answers "none flagged" without spoiling the
-    caller's transaction."""
+    caller's transaction. Never raises: whatever stops the read, the reader
+    goes on exactly as it did before rows were flagged."""
     from sqlalchemy import text
-    from sqlalchemy.exc import DBAPIError
 
     from app.models.sap_removed_row import STATUS_FLAGGED
 
@@ -857,11 +857,11 @@ def flagged_row_keys(db, raw_table: str) -> frozenset[str]:
                 text("SELECT row_key FROM sap_removed_row WHERE raw_table = :t AND status = :s"),
                 {"t": raw_table, "s": STATUS_FLAGGED},
             ).all()
-    except DBAPIError as error:
+        return frozenset(str(r[0]) for r in rows)
+    except Exception as error:  # noqa: BLE001 -- an add-on lookup must never break its reader
         logger.info("sap_removed_row not readable for %s (%s): nothing treated as flagged",
                     raw_table, error.__class__.__name__)
         return frozenset()
-    return frozenset(r[0] for r in rows)
 
 
 # --- By hand: list and restore ----------------------------------------------------------

@@ -263,3 +263,54 @@ class TestRoutes:
         )
 
         assert response.status_code == 422, response.text
+
+
+class TestFlaggedInSap:
+    """A department SAP no longer returns -- flagged by the DepartmentCodeSet
+    whole read (app.ingest.sap_removed) -- is left off the list. Real (SQLite)
+    tables; the code is matched with or without its leading zeros."""
+
+    @staticmethod
+    def _db(*, flagged: tuple[str, ...] = (), tracking: bool = True):
+        from sqlalchemy import create_engine, text
+        from sqlalchemy.orm import Session
+        from sqlalchemy.pool import StaticPool
+
+        from app.models.base import Base
+        from app.models.sap_removed_row import SapRemovedRow
+
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        if tracking:
+            Base.metadata.create_all(engine, tables=[SapRemovedRow.__table__])
+        with engine.begin() as c:
+            c.execute(text("CREATE TABLE raw_dept_codes (WERKS TEXT, DEPT_CODE TEXT, DEPT_NAME TEXT)"))
+            c.execute(text("CREATE VIEW n_dept_codes AS SELECT WERKS AS plant, DEPT_CODE AS code, "
+                           "DEPT_NAME AS name FROM raw_dept_codes"))
+            for row in (("1300", "10100", "FINANCE"), ("1300", "10708", "EXPLORATION"),
+                        ("1500", "10708", "EXPLORATION")):
+                c.execute(text("INSERT INTO raw_dept_codes VALUES (:p, :c, :n)"), dict(zip("pcn", row)))
+            for key in flagged:
+                c.execute(SapRemovedRow.__table__.insert().values(
+                    entity_set="DepartmentCodeSet", raw_table="raw_dept_codes", row_key=key,
+                    document_key=key.split("/")[0], key_values="{}", status="flagged", miss_count=2))
+        return Session(engine)
+
+    def test_nothing_flagged_is_the_list_as_before(self) -> None:
+        with self._db() as db:
+            loaded, names, complete = load_all(db)
+        assert complete and loaded == {"10100": {"1300"}, "10708": {"1300", "1500"}}
+
+    def test_a_flagged_department_is_left_off(self) -> None:
+        with self._db(flagged=("1300/10100",)) as db:
+            loaded, names, _ = load_all(db)
+        assert loaded == {"10708": {"1300", "1500"}} and "10100" not in names
+
+    def test_flagged_at_one_plant_stays_listed_at_the_other(self) -> None:
+        with self._db(flagged=("1500/10708",)) as db:
+            loaded, _, _ = load_all(db)
+        assert loaded == {"10100": {"1300"}, "10708": {"1300"}}
+
+    def test_no_tracking_table_is_the_list_as_before(self) -> None:
+        with self._db(tracking=False) as db:
+            loaded, _, complete = load_all(db)
+        assert complete and set(loaded) == {"10100", "10708"}
