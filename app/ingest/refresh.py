@@ -214,6 +214,11 @@ class OpenRows:
     key: str
     predicate: str
     date_column: str
+    undated: bool = False
+    """Whether rows with no date at all are re-read too, open or closed, when
+    ODATA_REFRESH_UNDATED_ROWS is on (``undated_row_keys``). For a set whose
+    rows can lack the date for good, and that SAP cannot be asked for by a
+    missing date."""
 
 
 OPEN_ROWS: dict[str, OpenRows] = {
@@ -226,11 +231,15 @@ OPEN_ROWS: dict[str, OpenRows] = {
         ),
         date_column="BADAT",
     ),
-    # Not deleted, not final-issued.
+    # Not deleted, not final-issued. A reservation can carry no Crdat at all
+    # (7,734 rows on PRD, 14 Dec 2026), and `Crdat eq '00000000'` answers 0
+    # rows: once closed, such a row is reached by no window and no open-rows
+    # read, so it is re-read by key as well (undated, ODATA_REFRESH_UNDATED_ROWS).
     "ReservationItemSet": OpenRows(
         key="Rsnum",
         predicate="ISNULL(LTRIM(XLOEK), '') = '' AND ISNULL(LTRIM(KZEAR), '') = ''",
         date_column="CRDAT",
+        undated=True,
     ),
 }
 
@@ -274,6 +283,48 @@ def pad_key(value: str, spec: IngestSpec, key_property: str) -> str:
     return text
 
 
+def undated_rows_sql(spec: IngestSpec, rule: OpenRows, table: str) -> str:
+    """The distinct keys of rows with no date at all -- open or closed."""
+    from app.ingest.raw_merge import sap_field
+    from app.seed.sqlserver import quote
+
+    key = sap_field(rule.key)
+    return (
+        f"SELECT DISTINCT [{key}] FROM {quote(table)} "
+        f"WHERE {_as_date(rule.date_column)} IS NULL "
+        f"AND ISNULL(LTRIM([{key}]), '') <> ''"
+    )
+
+
+def _clean_keys(rows, spec: IngestSpec, rule: OpenRows) -> list[str]:
+    """Keys as OData spells them, distinct and sorted. An all-zero key is
+    SAP's "none" ('0000000000': no reservation), not a row to ask for; PRD's
+    raw_resb holds such rows from the CSV extract."""
+    return sorted({
+        key for key in (pad_key(r[0], spec, rule.key) for r in rows if r[0] is not None)
+        if key.strip("0")
+    })
+
+
+def undated_row_keys(spec: IngestSpec, *, engine=None) -> list[str]:
+    """The keys of this set's rows with no date at all, open or closed, or []
+    for a set whose rule does not re-read them (``OpenRows.undated``). Raises
+    on a database error."""
+    from sqlalchemy import text
+
+    from app.core.db import get_engine
+    from app.ingest.raw_merge import raw_table_for
+
+    rule = OPEN_ROWS.get(spec.name)
+    target = raw_table_for(spec)
+    if rule is None or not rule.undated or target is None:
+        return []
+    engine = engine or get_engine()
+    with engine.connect() as connection:
+        rows = connection.execute(text(undated_rows_sql(spec, rule, target.raw_table))).fetchall()
+    return _clean_keys(rows, spec, rule)
+
+
 def open_row_keys(spec: IngestSpec, start: date, *, engine=None) -> list[str]:
     """The keys of this set's rows that are open in our table and older than
     ``start``, or [] for a set with no rule. Raises on a database error."""
@@ -289,12 +340,7 @@ def open_row_keys(spec: IngestSpec, start: date, *, engine=None) -> list[str]:
     engine = engine or get_engine()
     with engine.connect() as connection:
         rows = connection.execute(text(open_rows_sql(spec, rule, target.raw_table)), {"start": start}).fetchall()
-    # An all-zero key is SAP's "none" ('0000000000': no reservation), not a
-    # row to ask for; PRD's raw_resb holds such rows from the CSV extract.
-    keys = sorted({
-        key for key in (pad_key(r[0], spec, rule.key) for r in rows if r[0] is not None)
-        if key.strip("0")
-    })
+    keys = _clean_keys(rows, spec, rule)
     if len(keys) > OPEN_ROWS_KEY_LIMIT:
         raise RuntimeError(
             f"{len(keys):,} open {rule.key} value(s) older than {start.isoformat()} in "
