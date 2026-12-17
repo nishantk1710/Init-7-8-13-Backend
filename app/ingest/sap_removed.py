@@ -47,6 +47,21 @@ after which it is ``kept`` and never deleted again.
 Sets without a rule in ``REMOVAL_RULES`` are never touched: requisitions only,
 for now. Reservations and purchase orders carry state in the initiatives
 (I13 exceptions, I8 lines) that has to be closed first.
+
+FLAG ONLY: SMALL SETS READ WHOLE (``FLAG_ONLY_SETS``)
+
+The DOA and request approval matrices, SAP users, departments and release-code
+names are read whole (the weekly OData full pull, or the nightly refresh when
+listed there whole) and merged -- and the merge never deletes, so an approver
+SAP replaced stays beside the new one. After each COMPLETE whole read
+(``whole_read_problem``), our rows SAP did not return are tracked here the same
+way and, once missed by ``SAP_REMOVED_MIN_MISSES`` reads at least
+``SAP_REMOVED_MIN_HOURS`` apart, ``flagged``: kept in raw_<table> and NEVER
+deleted -- there is no delete path for these sets at all. The readers that pick
+an owner, an approver or a department leave flagged rows out
+(``flagged_row_keys``; ``n_<table>.in_sap``). A brake
+(``SAP_REMOVED_FLAG_MAX_SHARE``) flags nothing new when too much goes missing
+at once. On with ``SAP_REMOVED_FLAG_ENABLED``.
 """
 
 from __future__ import annotations
@@ -345,10 +360,12 @@ def _track(engine, spec, shape, document_prop, doc_column, tracked, returned, mi
     t = SapRemovedRow.__table__
     with engine.begin() as connection:
         for identity, row in tracked.items():
-            if identity in returned and row["status"] in ("missing", "held", "deleted"):
+            if identity in returned and row["status"] in ("missing", "held", "deleted", "flagged"):
                 note = (
                     "SAP returned it after it was deleted here; the merge put it back"
-                    if row["status"] == "deleted" else "SAP returned it again"
+                    if row["status"] == "deleted"
+                    else "SAP returned it again; no longer flagged" if row["status"] == "flagged"
+                    else "SAP returned it again"
                 )
                 connection.execute(update(t).where(t.c.id == row["id"]).values(
                     status="returned", returned_at=now, note=note))
@@ -596,6 +613,255 @@ def _delete(engine, spec, shape, doc_column, document_prop, rule, eligible, cuto
     outcome.deleted_sample = deleted[:LOG_LIMIT]
     for tracked, reason in held:
         _hold(engine, [tracked], reason, outcome)
+
+
+# --- Flag only: small sets read whole ------------------------------------------------
+#
+# A complete whole read is a stronger witness than a re-read by key -- every row
+# SAP has is in it -- but these rows carry no state of ours to close first, and
+# a wrong delete would quietly reroute an approval. So: flagged, never deleted.
+
+FLAG_ONLY_SETS: frozenset[str] = frozenset({
+    "DOAApprovalSet",             # raw_doa_approval: the DOA approver matrix
+    "RequestApprovalSet",         # raw_zmm_resappr: the reservation request approval matrix
+    "UserDetailsSet",             # raw_user_details: SAP user ID -> name, e-mail
+    "DepartmentCodeSet",          # raw_dept_codes: VZI's department list (in-scope plants)
+    "ReleaseCodeDescriptionSet",  # raw_t16fd: release-code names
+})
+
+
+@dataclass
+class FlagOutcome:
+    """One whole read's flag pass, for the pull's summary and the log."""
+
+    read: int = 0               # rows in SAP's whole read
+    ours: int = 0               # our rows compared (in-scope plants only, for a plant set)
+    missing: int = 0            # our rows SAP did not return
+    new: int = 0                # of those, first missed in this read
+    returned: int = 0           # tracked rows SAP returned again (a flagged row is unflagged)
+    flagged: int = 0            # newly flagged in this read
+    flagged_total: int = 0      # flagged in this table after this read
+    brake: str | None = None
+    skipped: str | None = None  # why the read was not compared at all
+    error: str | None = None
+
+    def describe(self) -> str:
+        """One line for the pull's account of the set."""
+        if self.error or self.skipped:
+            return f"rows SAP no longer returns not checked -- {self.error or self.skipped}"
+        text = (
+            f"{self.missing} row(s) SAP no longer returns: {self.flagged} newly flagged, "
+            f"{self.flagged_total} flagged, {self.returned} back; nothing deleted"
+        )
+        return text + (f" (brake: {self.brake})" if self.brake else "")
+
+
+def flag_applies_to(name: str) -> bool:
+    """Whether the flag-only pass runs for set ``name``."""
+    settings = get_settings()
+    return bool(
+        settings.sap_removed_flag_enabled
+        and name in FLAG_ONLY_SETS
+        and name in settings.sap_removed_flag_set_list
+    )
+
+
+def whole_read_problem(fetched, loaded) -> str | None:
+    """Why this fetch and load cannot stand as a complete whole read, or None.
+
+    Complete means: the whole set (no window, no filter), the fetch stable and
+    without error, no duplicate keys, SAP's $count answered and met, at least
+    one row, and the load (with its merge) succeeded. Anything less and a row
+    missing from the read may only be missing from the read."""
+    from app.ingest.fetch import MODE_FULL
+    from app.ingest.load import STATUS_SUCCEEDED
+
+    if fetched.mode != MODE_FULL:
+        return f"not a whole read ({fetched.mode})"
+    if not fetched.ok:
+        return f"the read was not clean ({fetched.error or 'unstable'})"
+    if fetched.duplicate_keys:
+        return f"{fetched.duplicate_keys} duplicate key(s) in the read"
+    if fetched.counted is None:
+        return "SAP's $count did not answer, so the read cannot be shown complete"
+    if fetched.rows < fetched.counted:
+        return f"read {fetched.rows:,} row(s) against a $count of {fetched.counted:,}"
+    if fetched.rows <= 0:
+        return "SAP returned no rows"
+    if loaded.status != STATUS_SUCCEEDED:
+        return f"the merge did not succeed ({loaded.error or loaded.status})"
+    return None
+
+
+def flag_after_whole_read(spec: IngestSpec, fetched, loaded, *, engine=None, storage=None,
+                          now: datetime | None = None) -> FlagOutcome | None:
+    """The flag-only pass over a whole read just fetched and loaded. None when
+    the pass is off for this set. Never raises; never deletes."""
+    if not flag_applies_to(spec.name):
+        return None
+    problem = whole_read_problem(fetched, loaded)
+    if problem:
+        logger.warning("%s: rows SAP no longer returns not checked -- %s", spec.name, problem)
+        return FlagOutcome(skipped=problem)
+    try:
+        from app.core.storage import get_storage
+        from app.ingest import sync_rows
+
+        sap_rows = sync_rows.landed_rows(storage or get_storage(), fetched.prefix)
+    except Exception as exc:
+        error = f"could not read the landed rows back: {exc}"
+        logger.warning("%s: rows SAP no longer returns not checked -- %s", spec.name, error)
+        return FlagOutcome(error=error)
+    return flag_missing(spec, sap_rows, engine=engine, now=now)
+
+
+def flag_missing(spec: IngestSpec, sap_rows: list[dict[str, Any]], *, engine=None,
+                 now: datetime | None = None) -> FlagOutcome | None:
+    """Track and flag our rows of ``spec``'s table that ``sap_rows`` -- SAP's
+    COMPLETE whole read of the set -- lacks. None when the pass is off for this
+    set. Never raises: a failure is the outcome's ``error``. Writes only to
+    sap_removed_row; raw_<table> is never touched."""
+    if not flag_applies_to(spec.name):
+        return None
+    from app.core.db import get_engine
+
+    outcome = FlagOutcome(read=len(sap_rows))
+    try:
+        _flag(spec, sap_rows, outcome, engine=engine or get_engine(), now=now or datetime.now(timezone.utc))
+    except Exception as exc:
+        outcome.error = str(exc) or type(exc).__name__
+        logger.warning("%s: rows SAP no longer returns not checked -- %s", spec.name, outcome.error)
+    return outcome
+
+
+def _plant_column(spec: IngestSpec, shape) -> str | None:
+    """The raw column of the set's plant, when only in-scope plants belong in
+    the table (``odata_tables.OdataTable.plant_property``)."""
+    from app.ingest.odata_tables import BY_ENTITY_SET
+
+    table = BY_ENTITY_SET.get(spec.name)
+    return shape.column_for(table.plant_property) if table and table.plant_property else None
+
+
+def _all_rows(engine, table: str, columns: list[str]) -> list[dict[str, Any]]:
+    from sqlalchemy import text
+
+    from app.seed.sqlserver import quote
+
+    with engine.connect() as connection:
+        result = connection.execute(text(f"SELECT {', '.join(quote(c) for c in columns)} FROM {quote(table)}"))
+        return [dict(zip(columns, row)) for row in result]
+
+
+def _flag(spec, sap_rows, outcome: FlagOutcome, *, engine, now: datetime) -> None:
+    from sqlalchemy import inspect, update
+
+    from app.ingest import sync_rows
+    from app.models.sap_removed_row import STATUS_FLAGGED, STATUS_MISSING, SapRemovedRow
+
+    if not inspect(engine).has_table(SapRemovedRow.__tablename__):
+        raise RuntimeError("table sap_removed_row does not exist yet (alembic upgrade head)")
+    if not sap_rows:
+        # A whole read of nothing: a failure far likelier than an empty matrix.
+        outcome.skipped = "SAP returned no rows; not counted as a read"
+        return
+    shape = sync_rows.raw_shape(spec, engine)
+    if shape is None:
+        outcome.skipped = "no raw table yet, or its key columns cannot be found"
+        return
+
+    # Our rows, whole table (these sets are small). For a plant set only the
+    # in-scope plants: the merge keeps no other, and a row of a plant since
+    # taken out of scope is not ours to judge.
+    plant_column = _plant_column(spec, shape)
+    columns = list(dict.fromkeys([*shape.identity_columns, *([plant_column] if plant_column else [])]))
+    db_rows = _all_rows(engine, shape.table, columns)
+    if plant_column:
+        from app.shared.plant_scope import is_in_scope
+
+        db_rows = [r for r in db_rows if is_in_scope(None if r.get(plant_column) is None else str(r.get(plant_column)))]
+
+    returned = {_identity(sync_rows.identity_of_sap_row(r, shape)) for r in sap_rows}
+    ours: dict[str, dict[str, Any]] = {}
+    for row in db_rows:
+        ours.setdefault(_identity(sync_rows.identity_of_db_row(row, shape)), row)
+    missing = {identity: row for identity, row in ours.items() if identity not in returned}
+    outcome.ours = len(ours)
+    outcome.missing = len(missing)
+
+    # Tracked exactly as the open-documents pass tracks (``_track``); the
+    # "document" of a whole-set row is its first key field.
+    tracked = _load_tracked(engine, shape.table)
+    _track(engine, spec, shape, shape.identity_props[0], shape.identity_columns[0],
+           tracked, returned, missing, outcome, now)
+    tracked = _load_tracked(engine, shape.table)
+
+    settings = get_settings()
+    min_hours = max(settings.sap_removed_min_hours, 0)
+    pending = [t for identity, t in tracked.items() if identity in missing and t["status"] == STATUS_MISSING]
+    due = [
+        t for t in pending
+        if t["miss_count"] >= max(settings.sap_removed_min_misses, 1)
+        and (_aware(t["last_missing_at"]) - _aware(t["first_missing_at"])).total_seconds() >= min_hours * 3600
+    ]
+
+    # The brake, over every row missing and not yet flagged -- not only the
+    # due ones, or rows an outage hid would pass it on the second read; and not
+    # the rows already flagged, or a matrix's slow turnover would trip it for good.
+    limit = max(settings.sap_removed_flag_max_share * len(ours), BRAKE_SHARE_FLOOR)
+    if len(pending) > limit:
+        outcome.brake = (
+            f"{len(pending):,} of {len(ours):,} row(s) missing at once, above "
+            f"SAP_REMOVED_FLAG_MAX_SHARE ({settings.sap_removed_flag_max_share:.0%})"
+        )
+        if due:
+            _note(engine, due, f"not flagged -- brake: {outcome.brake}")
+        logger.error("%s: nothing flagged -- %s. Check SAP before raising the brake.", spec.name, outcome.brake)
+    elif due:
+        t = SapRemovedRow.__table__
+        with engine.begin() as connection:
+            for row in due:
+                connection.execute(update(t).where(t.c.id == row["id"]).values(
+                    status=STATUS_FLAGGED,
+                    note=(f"flagged: missing from {row['miss_count']} complete whole reads since "
+                          f"{_aware(row['first_missing_at']).isoformat(timespec='minutes')}; "
+                          f"kept in {shape.table}, never deleted")[:500]))
+        outcome.flagged = len(due)
+        logger.warning(
+            "%s: %d row(s) SAP no longer returns are now flagged in %s (kept, never deleted) -- %s",
+            spec.name, len(due), shape.table, ", ".join(r["row_key"] for r in due[:LOG_LIMIT]),
+        )
+
+    outcome.flagged_total = sum(1 for r in _load_tracked(engine, shape.table).values() if r["status"] == STATUS_FLAGGED)
+    if outcome.missing or outcome.returned:
+        logger.info("%s: %s", spec.name, outcome.describe())
+
+
+def flagged_row_keys(db, raw_table: str) -> frozenset[str]:
+    """The ``row_key`` of every flagged row of ``raw_table`` -- each the row's
+    identity fields, leading zeros dropped from an all-digit value
+    (``sync_rows.norm_key``), joined by '/', in the set's key order. For a
+    reader that picks an owner, an approver or a department: leave these out.
+
+    ``db`` is a Session or a Connection. Read in a savepoint, so a database
+    without the tracking table yet answers "none flagged" without spoiling the
+    caller's transaction."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
+    from app.models.sap_removed_row import STATUS_FLAGGED
+
+    try:
+        with db.begin_nested():
+            rows = db.execute(
+                text("SELECT row_key FROM sap_removed_row WHERE raw_table = :t AND status = :s"),
+                {"t": raw_table, "s": STATUS_FLAGGED},
+            ).all()
+    except DBAPIError as error:
+        logger.info("sap_removed_row not readable for %s (%s): nothing treated as flagged",
+                    raw_table, error.__class__.__name__)
+        return frozenset()
+    return frozenset(r[0] for r in rows)
 
 
 # --- By hand: list and restore ----------------------------------------------------------
