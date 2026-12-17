@@ -229,7 +229,7 @@ class _Fake:
             lambda: type("S", (), {
                 "ingest_prefix": "odata",
                 "odata_refresh_sets": "PurchaseRequisitionSet:12m,MaterialSet",
-                "odata_refresh_open_rows": True,
+                "odata_refresh_open_rows": True, "odata_refresh_undated_rows": False,
             })(),
         )
 

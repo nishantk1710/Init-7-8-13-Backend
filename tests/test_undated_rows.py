@@ -159,7 +159,7 @@ def test_the_cycle_reads_the_undated_rows_and_merges_them(monkeypatch) -> None:
     monkeypatch.setattr(refresh, "open_row_keys", no_open_rows)
     monkeypatch.setattr(refresh, "_record_completion", lambda outcome: None)
     monkeypatch.setattr(refresh, "get_settings", lambda: type("S", (), {
-        "ingest_prefix": "odata", "odata_refresh_sets": "", "odata_refresh_open_rows": True,
+        "ingest_prefix": "odata", "odata_refresh_sets": "", "odata_refresh_open_rows": True, "odata_refresh_undated_rows": False,
     })())
 
     summary = refresh.run_odata_refresh_cycle([parse_entry(f"{S032}:undated")])

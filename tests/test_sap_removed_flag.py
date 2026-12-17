@@ -391,7 +391,8 @@ class TestWiring:
         pull = _Pull(monkeypatch, FlagOutcome(missing=0))
         monkeypatch.setattr(
             refresh, "get_settings",
-            lambda: type("S", (), {"ingest_prefix": "odata", "odata_refresh_sets": "", "odata_refresh_open_rows": False})(),
+            lambda: type("S", (), {"ingest_prefix": "odata", "odata_refresh_sets": "", "odata_refresh_open_rows": False,
+                                     "odata_refresh_undated_rows": False})(),
         )
 
         summary = refresh.run_odata_refresh_cycle(

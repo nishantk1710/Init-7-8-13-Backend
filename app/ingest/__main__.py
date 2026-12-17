@@ -485,11 +485,12 @@ def _odata_refresh(args) -> int:
     print("OData refresh: " + "; ".join(e.describe() for e in entries) + "\n")
 
     summary = refresh.run_odata_refresh_cycle(entries, open_rows=False if args.no_open_rows else None)
-    print(f"{'SET':<30} {'STATUS':<7} {'WINDOW':<34} {'ROWS':>8} {'OPEN KEYS':>9} {'SECONDS':>8}  MERGE")
+    print(f"{'SET':<30} {'STATUS':<7} {'WINDOW':<34} {'ROWS':>8} {'OPEN KEYS':>9} {'UNDATED':>8} "
+          f"{'SECONDS':>8}  MERGE")
     for s in summary["sets"]:
         status = "ok" if s["error"] is None else "FAILED"
         print(f"{s['name']:<30} {status:<7} {s['window']:<34} {s['rows']:>8,} {s['open_keys']:>9,} "
-              f"{s['seconds']:>8.1f}  {s['raw'] or '-'}")
+              f"{s['undated_keys']:>8,} {s['seconds']:>8.1f}  {s['raw'] or '-'}")
     for error in summary["errors"]:
         print(f"  {error}")
     return 1 if summary["failed"] else 0

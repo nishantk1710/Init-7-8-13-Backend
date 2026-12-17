@@ -1147,10 +1147,11 @@ def start(app) -> asyncio.Task | None:
         loops.append(lambda: _odata_refresh_loop(settings.odata_refresh_hour_utc))
         logger.info(
             "daily OData refresh on: %02d:00 UTC (%s; merged by key into raw_<table>, "
-            "open rows older than a window re-read: %s)",
+            "open rows older than a window re-read: %s; rows with no date re-read: %s)",
             settings.odata_refresh_hour_utc % 24,
             settings.odata_refresh_sets or "no sets configured",
             "yes" if settings.odata_refresh_open_rows else "no",
+            "yes" if settings.odata_refresh_undated_rows else "no",
         )
     else:
         logger.info(

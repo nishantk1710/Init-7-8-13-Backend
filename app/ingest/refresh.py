@@ -361,6 +361,7 @@ class RefreshOutcome:
     window: str
     rows: int = 0
     open_keys: int = 0
+    undated_keys: int = 0       # rows with no date re-read too, beyond the open ones
     requests: int = 0
     seconds: float = 0.0
     raw: str | None = None
@@ -371,7 +372,30 @@ class RefreshOutcome:
         return self.error is None
 
 
-def _refresh_one(entry: RefreshEntry, root: str, today: date, include_open: bool, outcome: RefreshOutcome) -> None:
+def _with_undated(spec: IngestSpec, keys: list[str], outcome: RefreshOutcome) -> list[str]:
+    """``keys`` plus the set's rows with no date at all (``undated_row_keys``).
+    Never fails the entry: when they cannot be read, or would take the keys
+    past OPEN_ROWS_KEY_LIMIT, they are left out tonight with a warning and the
+    refresh runs as it would have without them."""
+    try:
+        undated = undated_row_keys(spec)
+    except Exception as exc:
+        logger.warning("%s: rows with no date not re-read tonight -- %s", spec.name, exc)
+        return keys
+    known = set(keys)
+    extra = [key for key in undated if key not in known]
+    if len(keys) + len(extra) > OPEN_ROWS_KEY_LIMIT:
+        logger.warning(
+            "%s: %d key(s) with no date not re-read tonight -- with the %d open one(s) that is above "
+            "the %d this re-read is sized for", spec.name, len(extra), len(keys), OPEN_ROWS_KEY_LIMIT,
+        )
+        return keys
+    outcome.undated_keys = len(extra)
+    return sorted(known | set(extra))
+
+
+def _refresh_one(entry: RefreshEntry, root: str, today: date, include_open: bool, outcome: RefreshOutcome,
+                 include_undated: bool = False) -> None:
     """Fetch and merge one entry. Raises with the reason on any failure."""
     from app.ingest.fetch import MODE_DELTA, MODE_FULL, fetch_set
     from app.ingest.load import STATUS_SUCCEEDED, load_set
@@ -405,6 +429,8 @@ def _refresh_one(entry: RefreshEntry, root: str, today: date, include_open: bool
         keys = open_row_keys(spec, start) if include_open else []
         outcome.open_keys = len(keys)
         rule = OPEN_ROWS.get(spec.name)
+        if include_undated and rule is not None and rule.undated:
+            keys = _with_undated(spec, keys, outcome)
         fetched = fetch_set(
             spec, root=root, mode=MODE_DELTA, since=start.isoformat(), parent_keys=[],
             extra_keys=(rule.key, keys) if rule and keys else None, advance_watermark=False,
@@ -462,6 +488,7 @@ def run_odata_refresh_cycle(
     *,
     today: date | None = None,
     open_rows: bool | None = None,
+    undated_rows: bool | None = None,
 ) -> dict:
     """Every entry in ``ODATA_REFRESH_SETS`` (or ``entries``), read and merged.
     Never raises.
@@ -475,6 +502,7 @@ def run_odata_refresh_cycle(
     settings = get_settings()
     chosen = list(entries) if entries is not None else parse_sets(settings.odata_refresh_sets)
     include_open = settings.odata_refresh_open_rows if open_rows is None else open_rows
+    include_undated = settings.odata_refresh_undated_rows if undated_rows is None else undated_rows
     today = today or datetime.now(timezone.utc).date()
     # Landed apart from the delta's files: the two would otherwise share a
     # dated prefix and overwrite each other's evidence for the day.
@@ -498,7 +526,7 @@ def run_odata_refresh_cycle(
             outcome.error = entry.error
         else:
             try:
-                _refresh_one(entry, root, today, include_open, outcome)
+                _refresh_one(entry, root, today, include_open, outcome, include_undated)
             except Exception as exc:
                 outcome.error = str(exc) or type(exc).__name__
         outcome.seconds = time.monotonic() - started
@@ -507,9 +535,10 @@ def run_odata_refresh_cycle(
             summary["pulled"] += 1
             _record_completion(outcome)
             logger.info(
-                "%s: refresh merged (%s, %d row(s)%s, %.0fs) -- %s",
+                "%s: refresh merged (%s, %d row(s)%s%s, %.0fs) -- %s",
                 outcome.name, outcome.window, outcome.rows,
                 f", {outcome.open_keys} open key(s) re-read" if outcome.open_keys else "",
+                f", {outcome.undated_keys} key(s) with no date re-read" if outcome.undated_keys else "",
                 outcome.seconds, outcome.raw,
             )
         else:

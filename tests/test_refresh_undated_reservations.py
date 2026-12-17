@@ -77,3 +77,106 @@ class TestWhichRows:
         sql = open_docs._open_reservations_sql()
         assert "XLOEK" in sql and "KZEAR" in sql and "CRDAT" not in sql
 
+
+# --- In the nightly cycle -------------------------------------------------------------------------
+
+
+class _Fake:
+    def __init__(self, monkeypatch, *, open_keys=(), undated=None, undated_rows=False, undated_error=None):
+        from app.ingest import fetch, load, sap_system
+        from app.ingest.fetch import FetchResult
+        from app.ingest.load import STATUS_SUCCEEDED, LoadResult
+
+        self.fetch_kwargs: list[dict] = []
+        self.undated_asked: list[str] = []
+
+        def fetch_set(spec, **kw):
+            self.fetch_kwargs.append(kw)
+            return FetchResult(entity_set=spec.name, prefix="p", mode=kw.get("mode"), rows=12, requests=2)
+
+        def load_set(spec, **kw):
+            return LoadResult(spec.name, spec.raw_table, STATUS_SUCCEEDED, rows=12, raw="raw_x: 0 changed")
+
+        def undated_row_keys(spec, **kw):
+            self.undated_asked.append(spec.name)
+            if undated_error:
+                raise RuntimeError(undated_error)
+            return list(undated or [])
+
+        monkeypatch.setattr(fetch, "fetch_set", fetch_set)
+        monkeypatch.setattr(load, "load_set", load_set)
+        monkeypatch.setattr(sap_system, "recorded", lambda: None)
+        monkeypatch.setattr(refresh, "_record_completion", lambda outcome: None)
+        monkeypatch.setattr(refresh, "verified_deltas", lambda chosen: (list(chosen), {}))
+        monkeypatch.setattr(refresh, "open_row_keys", lambda spec, start, **kw: list(open_keys))
+        monkeypatch.setattr(refresh, "undated_row_keys", undated_row_keys)
+        monkeypatch.setattr(refresh, "get_settings", lambda: type("S", (), {
+            "ingest_prefix": "odata", "odata_refresh_sets": "", "odata_refresh_open_rows": True,
+            "odata_refresh_undated_rows": undated_rows,
+        })())
+
+
+def _run(*names: str) -> dict:
+    return refresh.run_odata_refresh_cycle([parse_entry(n) for n in names], today=TODAY)
+
+
+class TestNightly:
+    def test_off_reads_open_rows_only_as_before(self, monkeypatch) -> None:
+        fake = _Fake(monkeypatch, open_keys=["0002000001"], undated=["0001000001"])
+
+        summary = _run("ReservationItemSet:12m")
+
+        assert fake.undated_asked == []
+        assert fake.fetch_kwargs[0]["extra_keys"] == ("Rsnum", ["0002000001"])
+        assert summary["sets"][0]["undated_keys"] == 0
+
+    def test_on_adds_the_undated_rows_to_the_open_ones(self, monkeypatch) -> None:
+        fake = _Fake(monkeypatch, open_keys=["0002000001", "0002000002"],
+                     undated=["0001000001", "0002000002"], undated_rows=True)
+
+        summary = _run("ReservationItemSet:12m")
+
+        assert fake.fetch_kwargs[0]["extra_keys"] == ("Rsnum", ["0001000001", "0002000001", "0002000002"])
+        outcome = summary["sets"][0]
+        # Counted apart: the undated ones the open read did not already bring.
+        assert outcome["open_keys"] == 2 and outcome["undated_keys"] == 1 and outcome["error"] is None
+
+    def test_on_with_open_rows_off_still_reads_the_undated(self, monkeypatch) -> None:
+        fake = _Fake(monkeypatch, open_keys=["0002000001"], undated=["0001000001"], undated_rows=True)
+
+        refresh.run_odata_refresh_cycle([parse_entry("ReservationItemSet:12m")], today=TODAY, open_rows=False)
+
+        assert fake.fetch_kwargs[0]["extra_keys"] == ("Rsnum", ["0001000001"])
+
+    def test_requisitions_are_never_asked(self, monkeypatch) -> None:
+        fake = _Fake(monkeypatch, open_keys=["1000000001"], undated_rows=True)
+        _run("PurchaseRequisitionSet:12m")
+        assert fake.undated_asked == []
+
+    def test_a_whole_or_undated_entry_is_never_asked(self, monkeypatch) -> None:
+        fake = _Fake(monkeypatch, undated_rows=True)
+        _run("MaterialSet")
+        assert fake.undated_asked == []
+
+    def test_too_many_keys_leaves_the_undated_out_and_the_refresh_runs(self, monkeypatch) -> None:
+        monkeypatch.setattr(refresh, "OPEN_ROWS_KEY_LIMIT", 3)
+        fake = _Fake(monkeypatch, open_keys=["0002000001", "0002000002"],
+                     undated=["0001000001", "0001000002"], undated_rows=True)
+
+        summary = _run("ReservationItemSet:12m")
+
+        assert fake.fetch_kwargs[0]["extra_keys"] == ("Rsnum", ["0002000001", "0002000002"])
+        assert summary["sets"][0]["undated_keys"] == 0 and summary["pulled"] == 1
+
+    def test_a_failed_undated_read_leaves_them_out_and_the_refresh_runs(self, monkeypatch) -> None:
+        fake = _Fake(monkeypatch, open_keys=["0002000001"], undated_rows=True, undated_error="timeout")
+
+        summary = _run("ReservationItemSet:12m")
+
+        assert fake.fetch_kwargs[0]["extra_keys"] == ("Rsnum", ["0002000001"])
+        assert summary["pulled"] == 1 and summary["failed"] == 0
+
+    def test_can_be_switched_for_one_run(self, monkeypatch) -> None:
+        fake = _Fake(monkeypatch, undated=["0001000001"], undated_rows=False)
+        refresh.run_odata_refresh_cycle([parse_entry("ReservationItemSet:12m")], today=TODAY, undated_rows=True)
+        assert fake.fetch_kwargs[0]["extra_keys"] == ("Rsnum", ["0001000001"])
