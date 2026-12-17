@@ -401,6 +401,34 @@ class Settings(BaseSettings):
     # our history keeps them.
     sap_removed_max_age_months: int = 12
 
+    # --- Rows SAP no longer returns, small sets read whole: flag only -------
+    #
+    # The weekly OData full pull (and the nightly refresh, for a set listed
+    # there whole) reads these sets complete and merges them; the merge never
+    # deletes, so a DOA approver SAP replaced, a user SAP removed or a
+    # department SAP dropped stays in raw_<table> beside its replacement.
+    # With this on, after each COMPLETE whole read (fetch stable, $count met,
+    # no duplicate keys, merge succeeded, rows returned) our rows SAP did not
+    # return are tracked in sap_removed_row and, once missed by
+    # SAP_REMOVED_MIN_MISSES reads at least SAP_REMOVED_MIN_HOURS apart,
+    # FLAGGED: kept in raw_<table>, never deleted, and left out by the readers
+    # that pick an owner, an approver or a department (n_<table>.in_sap = 0).
+    # A row SAP returns again is unflagged. Off by default.
+    sap_removed_flag_enabled: bool = False
+
+    # Comma-separated. Only sets in sap_removed.FLAG_ONLY_SETS are ever
+    # flagged; any other is left alone.
+    sap_removed_flag_sets: str = (
+        "DOAApprovalSet,RequestApprovalSet,UserDetailsSet,DepartmentCodeSet,ReleaseCodeDescriptionSet"
+    )
+
+    # The brake. When more of a set's rows than this share go missing at once
+    # (counting only rows not already flagged; never fewer than five), nothing
+    # new is flagged for that set -- SAP answering too little, or a matrix
+    # rebuilt under new keys, is likelier than that many real removals.
+    # Tracking goes on; the log says why.
+    sap_removed_flag_max_share: float = 0.10
+
     # --- Sync audit: how far raw_<table> has drifted from SAP ---------------
     #
     # Once a day, a random sample of documents per set is read from SAP by
@@ -1749,6 +1777,10 @@ class Settings(BaseSettings):
     @property
     def sap_removed_set_list(self) -> list[str]:
         return [name.strip() for name in self.sap_removed_sets.split(",") if name.strip()]
+
+    @property
+    def sap_removed_flag_set_list(self) -> list[str]:
+        return [name.strip() for name in self.sap_removed_flag_sets.split(",") if name.strip()]
 
     @property
     def sync_audit_set_list(self) -> list[str]:
