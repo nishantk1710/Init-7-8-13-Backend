@@ -317,6 +317,17 @@ class Settings(BaseSettings):
     # or release on an old open row still arrives.
     odata_refresh_open_rows: bool = True
 
+    # With a windowed set whose rows can carry no date at all (refresh.OPEN_ROWS
+    # undated=True: reservations), also re-read by key EVERY row with no date
+    # -- open or closed. No window reaches them and SAP cannot be asked for
+    # them by date (Crdat eq '00000000' answers 0 rows), so a closed one kept
+    # whatever it held when it closed: on PRD (14 Dec 2026) 7,734 reservation
+    # rows had no Crdat, 5,798 of them closed, and the 13 Dec drift audit found
+    # 8 closed undated rows with a stale PO item. A few thousand keys at most
+    # (about 120 requests of 50). Left out, with a warning, when the open and
+    # undated keys together exceed refresh.OPEN_ROWS_KEY_LIMIT. Off by default.
+    odata_refresh_undated_rows: bool = False
+
     # Minutes to wait before re-running the sets that failed in the night's
     # refresh, once. 0 (the default) never retries. A short CPI outage (HTTP
     # 404 for 20 seconds at 23:03 UTC on 23 Nov 2026) otherwise cost those
