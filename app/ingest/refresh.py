@@ -373,6 +373,16 @@ def _refresh_one(entry: RefreshEntry, root: str, today: date, include_open: bool
         raise RuntimeError(loaded.error or loaded.status)
     outcome.raw = loaded.raw or "loaded"
 
+    if entry.whole:
+        # A small set read whole (sap_removed.FLAG_ONLY_SETS): rows SAP no
+        # longer returns are flagged, never deleted. Off unless
+        # SAP_REMOVED_FLAG_ENABLED; a window or the undated read never counts.
+        from app.ingest import sap_removed
+
+        flagged = sap_removed.flag_after_whole_read(spec, fetched, loaded)
+        if flagged is not None:
+            outcome.raw = f"{outcome.raw}; {flagged.describe()}"
+
 
 def _record_completion(outcome: RefreshOutcome) -> None:
     """Record that one set was read and merged successfully -- whether or not it changed any row. Best effort: a

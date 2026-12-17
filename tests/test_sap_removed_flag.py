@@ -16,6 +16,7 @@ from app.core.config import Settings
 from app.ingest import sap_removed, sync_rows
 from app.ingest.fetch import MODE_DELTA, FetchResult
 from app.ingest.load import STATUS_FAILED, STATUS_SUCCEEDED, LoadResult
+from app.ingest.sap_removed import FlagOutcome
 from app.ingest.manifest import spec_for
 from app.models.base import Base
 from app.models.sap_removed_row import SapRemovedRow
@@ -322,3 +323,81 @@ class TestFlaggedRowKeys:
         with Session(bare) as db:
             assert sap_removed.flagged_row_keys(db, "raw_user_details") == frozenset()
             assert db.execute(text("SELECT 1")).scalar() == 1
+
+
+# --- Wired into the whole reads ------------------------------------------------------------------
+
+
+class _Pull:
+    """fetch_set and load_set stubbed; the flag pass recorded, answering ``answer``."""
+
+    def __init__(self, monkeypatch, answer=None):
+        from app.ingest import fetch, load, refresh, sap_system
+
+        self.asked: list[str] = []
+        self.answer = answer
+
+        def fetch_set(spec, **kw):
+            return FetchResult(entity_set=spec.name, prefix="p", mode=kw.get("mode"), rows=3, counted=3)
+
+        def load_set(spec, **kw):
+            return LoadResult(spec.name, spec.raw_table, STATUS_SUCCEEDED, rows=3, raw="raw_x: 0 changed of 3 matched")
+
+        def flag(spec, fetched, loaded, **kw):
+            self.asked.append(f"{spec.name} {fetched.mode}")
+            return self.answer
+
+        monkeypatch.setattr(fetch, "fetch_set", fetch_set)
+        monkeypatch.setattr(load, "load_set", load_set)
+        monkeypatch.setattr(sap_removed, "flag_after_whole_read", flag)
+        monkeypatch.setattr(sap_system, "recorded", lambda: None)
+        monkeypatch.setattr(refresh, "_record_completion", lambda outcome: None)
+        monkeypatch.setattr(refresh, "verified_deltas", lambda chosen: (list(chosen), {}))
+        monkeypatch.setattr(refresh, "open_row_keys", lambda spec, start, **kw: [])
+
+
+class TestWiring:
+    def test_the_full_pull_flags_after_the_merge_and_says_so(self, monkeypatch) -> None:
+        from app.ingest import scheduler
+
+        pull = _Pull(monkeypatch, FlagOutcome(missing=2, flagged=1, flagged_total=2))
+        flags: list = []
+
+        detail = scheduler._pull_whole_and_merge("UserDetailsSet", "odata", flags)
+
+        assert pull.asked == ["UserDetailsSet full"]
+        assert detail.startswith("raw_x: 0 changed") and "1 newly flagged, 2 flagged" in detail
+        assert "nothing deleted" in detail and len(flags) == 1
+
+    def test_the_full_pull_summary_counts_flags_only_when_the_pass_ran(self, monkeypatch) -> None:
+        from app.ingest import scheduler
+
+        def settings(names):
+            return lambda: type("S", (), {"ingest_prefix": "odata", "odata_full_pull_set_list": names})()
+
+        pull = _Pull(monkeypatch, FlagOutcome(missing=1, flagged=1, flagged_total=3))
+        monkeypatch.setattr(scheduler, "get_settings", settings(["DOAApprovalSet", "UserDetailsSet"]))
+        summary = scheduler.run_odata_full_pull_cycle()
+        assert summary["pulled"] == 2 and summary["flagged"] == 2 and summary["flagged_total"] == 6
+
+        pull.answer = None   # off: the summary is what it always was
+        assert scheduler.run_odata_full_pull_cycle() == {"pulled": 2, "failed": 0, "errors": []}
+
+    def test_the_nightly_refresh_flags_a_whole_entry_only(self, monkeypatch) -> None:
+        from app.ingest import refresh
+
+        pull = _Pull(monkeypatch, FlagOutcome(missing=0))
+        monkeypatch.setattr(
+            refresh, "get_settings",
+            lambda: type("S", (), {"ingest_prefix": "odata", "odata_refresh_sets": "", "odata_refresh_open_rows": False})(),
+        )
+
+        summary = refresh.run_odata_refresh_cycle(
+            [refresh.parse_entry("UserDetailsSet"), refresh.parse_entry("PurchaseRequisitionSet:12m")],
+            today=T0.date(),
+        )
+
+        assert summary["pulled"] == 2
+        assert pull.asked == ["UserDetailsSet full"]
+        assert "0 row(s) SAP no longer returns" in summary["sets"][0]["raw"]
+        assert "no longer returns" not in summary["sets"][1]["raw"]

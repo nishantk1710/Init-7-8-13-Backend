@@ -616,13 +616,17 @@ def run_full_refresh_cycle() -> dict:
     return summary
 
 
-def _pull_whole_and_merge(name: str, root: str) -> str:
+def _pull_whole_and_merge(name: str, root: str, flags: list | None = None) -> str:
     """One set read whole over OData and merged into ``raw_<table>`` by key.
 
     Returns the merge's one-line account; raises when the fetch or the load
     did not succeed. Never advances a watermark: a full read is not a
     measured delta position, and for a set with a date the CSV load owns
     the mark.
+
+    For a small set read whole (``sap_removed.FLAG_ONLY_SETS``, with
+    SAP_REMOVED_FLAG_ENABLED) the rows SAP no longer returns are then
+    flagged -- never deleted -- and the outcome appended to ``flags``.
     """
     from app.ingest.fetch import MODE_FULL, fetch_set
     from app.ingest.load import STATUS_SUCCEEDED, load_set
@@ -635,7 +639,16 @@ def _pull_whole_and_merge(name: str, root: str) -> str:
     loaded = load_set(spec, root=root, prefix=fetched.prefix)
     if loaded.status != STATUS_SUCCEEDED:
         raise RuntimeError(loaded.error or loaded.status)
-    return loaded.raw or "loaded"
+    detail = loaded.raw or "loaded"
+
+    from app.ingest import sap_removed
+
+    flagged = sap_removed.flag_after_whole_read(spec, fetched, loaded)
+    if flagged is not None:
+        detail = f"{detail}; {flagged.describe()}"
+        if flags is not None:
+            flags.append(flagged)
+    return detail
 
 
 # --- The weekly OData full pull ---------------------------------------------
@@ -680,15 +693,20 @@ def run_odata_full_pull_cycle(names: list[str] | None = None) -> dict:
         logger.error("OData full pull refused: %s", mismatch)
         return summary
 
+    flags: list = []
     for name in chosen:
         try:
-            detail = _pull_whole_and_merge(name, settings.ingest_prefix)
+            detail = _pull_whole_and_merge(name, settings.ingest_prefix, flags)
             summary["pulled"] += 1
             logger.info("%s: full pull merged -- %s", name, detail)
         except Exception as exc:
             summary["failed"] += 1
             summary["errors"].append(f"{name}: {exc}")
             logger.error("%s: full pull failed -- %s", name, exc)
+    if flags:
+        # Only when the flag-only pass ran (SAP_REMOVED_FLAG_ENABLED).
+        summary["flagged"] = sum(f.flagged for f in flags)
+        summary["flagged_total"] = sum(f.flagged_total for f in flags)
     return summary
 
 
@@ -738,6 +756,11 @@ async def _odata_full_pull_tick() -> None:
             "OData full pull finished in %.0fs: %d pulled, %d failed",
             elapsed, summary["pulled"], summary["failed"],
         )
+        if "flagged" in summary:
+            logger.info(
+                "OData full pull: %d row(s) newly flagged as no longer in SAP, %d flagged in all; nothing deleted",
+                summary["flagged"], summary["flagged_total"],
+            )
         for error in summary["errors"][:10]:
             logger.error("  %s", error)
     except Exception:
