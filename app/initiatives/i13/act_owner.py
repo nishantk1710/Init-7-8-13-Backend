@@ -169,10 +169,16 @@ def match_sap_users(
 def load_creator_aliases(db) -> dict[str, str]:
     """SAP user ID (lower-cased) -> Entra object ID, from UserDetailsSet and
     ``app_user``. Empty when UserDetailsSet is not there to read (a system
-    before the December transport) -- nobody is then reachable this way."""
+    before the December transport) -- nobody is then reachable this way.
+
+    A SAP user SAP itself no longer returns (flagged by the whole read,
+    ``app.ingest.sap_removed``) is left out: the exception goes to the next
+    owner rather than to someone SAP has removed."""
     from sqlalchemy import select, text
     from sqlalchemy.exc import DBAPIError
 
+    from app.ingest.sap_removed import flagged_row_keys
+    from app.ingest.sync_rows import norm_key
     from app.models.app_user import AppUser
 
     # In a savepoint: a detection run calls this mid-transaction, and a view
@@ -184,6 +190,11 @@ def load_creator_aliases(db) -> dict[str, str]:
     except DBAPIError as error:
         logger.info("I13 owners: n_user_details or app_user not readable (%s)", error.__class__.__name__)
         return {}
+    gone = flagged_row_keys(db, "raw_user_details")
+    if gone:
+        kept = [r for r in sap if norm_key(r[0]) not in gone]
+        logger.info("I13 owners: %d SAP user(s) SAP no longer returns left out", len(sap) - len(kept))
+        sap = kept
     matched = match_sap_users(((r[0], r[1]) for r in sap), ((r[0], r[1]) for r in users))
     logger.info("I13 owners: %d of %d SAP users matched to a signed-in user", len(matched), len(sap))
     return matched
