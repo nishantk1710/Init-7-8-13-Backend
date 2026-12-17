@@ -21,6 +21,8 @@ from app.ingest.manifest import spec_for
 from app.models.base import Base
 from app.models.sap_removed_row import SapRemovedRow
 from app.shared.plant_scope import IN_SCOPE_PLANTS
+from app.shared.sap_normalise import _Dialect, view_sql
+from tests.test_sap_normalise import MSSQL, needs_db
 
 USERS = spec_for("UserDetailsSet")
 DEPTS = spec_for("DepartmentCodeSet")
@@ -401,3 +403,103 @@ class TestWiring:
         assert pull.asked == ["UserDetailsSet full"]
         assert "0 row(s) SAP no longer returns" in summary["sets"][0]["raw"]
         assert "no longer returns" not in summary["sets"][1]["raw"]
+
+
+# --- The views: in_sap ------------------------------------------------------------------------------
+
+
+def _sqlite_dialect():
+    return _Dialect("sqlite", lambda name: f'"{name}"')
+
+
+def _shim_left(engine) -> None:
+    """SQLite has no LEFT(); the Postgres branch of the view uses it."""
+    with engine.connect() as c:
+        c.connection.driver_connection.create_function("LEFT", 2, lambda s, n: None if s is None else s[:n])
+
+
+class TestViews:
+    def test_every_flag_only_set_has_its_key_in_the_sets_order(self) -> None:
+        """The view rebuilds row_key from these labels; the pass writes it from
+        the set's identity keys. Same fields, same order, or nothing matches."""
+        from app.ingest.odata_tables import BY_ENTITY_SET
+        from app.ingest.raw_merge import sap_field
+        from app.shared.sap_normalise import IN_SAP_KEYS, TABLES
+
+        for name in sap_removed.FLAG_ONLY_SETS:
+            spec = spec_for(name)
+            table = BY_ENTITY_SET[name].table
+            cols = {c.label: c for c in TABLES[table]}
+            labels = IN_SAP_KEYS[table]
+            assert len(labels) == len(spec.identity_keys), name
+            for prop, label in zip(spec.identity_keys, labels):
+                assert sap_field(prop).upper() in {s.upper() for s in cols[label].sap}, (name, prop, label)
+        assert set(IN_SAP_KEYS) == {BY_ENTITY_SET[n].table for n in sap_removed.FLAG_ONLY_SETS}
+
+    def test_only_the_flag_only_tables_get_the_column(self) -> None:
+        assert "in_sap" in view_sql("user_details", ["BNAME", "SMPT_ADDR"], MSSQL, tracking=True)
+        assert "in_sap" not in view_sql("marc", ["MATNR", "WERKS"], MSSQL, tracking=True)
+
+    def test_without_the_tracking_table_every_row_is_in_sap(self) -> None:
+        sql = view_sql("doa_approval", ["LOC_CODE", "UNIT_CODE", "DEPARTMENT", "SECTION_NAME", "EMP_GRADE",
+                                        "APPR_ID"], MSSQL)
+        assert "1 AS in_sap" in sql and "sap_removed_row" not in sql
+        assert "1 AS in_sap" in view_sql("doa_approval", None, MSSQL)
+
+    def test_a_missing_key_column_means_nothing_can_be_flagged(self) -> None:
+        sql = view_sql("dept_codes", ["WERKS", "DEPT_NAME"], MSSQL, tracking=True)
+        assert "1 AS in_sap" in sql and "sap_removed_row" not in sql
+
+    def test_with_it_the_view_asks_for_flagged_rows_of_its_own_table(self) -> None:
+        sql = view_sql("user_details", ["BNAME"], MSSQL, tracking=True)
+        assert "FROM sap_removed_row f WHERE f.raw_table = 'raw_user_details' AND f.status = 'flagged'" in sql
+        assert sql.endswith("AS in_sap FROM raw_user_details")
+
+    def test_flagged_rows_read_0_end_to_end(self, settings, engine) -> None:
+        from app.shared.sap_normalise import ensure_views
+
+        _shim_left(engine)
+        _users(engine, "JSMITH", "PNAIDOO")
+        with engine.begin() as c:
+            c.execute(text(f"INSERT INTO raw_dept_codes VALUES ('{PLANT}', '01234', 'Gone')"))
+            c.execute(text(f"INSERT INTO raw_dept_codes VALUES ('{PLANT}', '05678', 'Kept')"))
+        for week in range(2):
+            _flag(engine, USERS, _sap_users("JSMITH"), T0 + week * WEEK)
+            _flag(engine, DEPTS, [{"Werks": PLANT, "DeptCode": "5678"}], T0 + week * WEEK)
+
+        ensure_views(engine, tables=["user_details", "dept_codes"])
+
+        with engine.connect() as c:
+            users = dict(c.execute(text("SELECT user_id, in_sap FROM n_user_details")).all())
+            depts = dict(c.execute(text("SELECT code, in_sap FROM n_dept_codes")).all())
+        assert users == {"JSMITH": 1, "PNAIDOO": 0}
+        assert depts == {"01234": 0, "05678": 1}
+
+
+_NORM_CASES = ["0000219937", "  00012 ", "SPARE-12", "000", "", "0ABC", "1300", "BM"]
+
+
+@pytest.mark.parametrize("raw", _NORM_CASES)
+def test_the_views_key_is_the_passs_key_on_sqlite(raw: str) -> None:
+    engine = create_engine("sqlite://")
+    expression = _sqlite_dialect().norm_key(f"'{raw}'")
+    with engine.connect() as c:
+        assert c.execute(text(f"SELECT {expression}")).scalar() == sync_rows.norm_key(raw)
+
+
+def test_a_null_key_field_is_blank_as_in_the_pass() -> None:
+    engine = create_engine("sqlite://")
+    with engine.connect() as c:
+        assert c.execute(text(f"SELECT {_sqlite_dialect().norm_key('NULL')}")).scalar() == sync_rows.norm_key(None)
+
+
+@needs_db
+@pytest.mark.parametrize("raw", _NORM_CASES)
+def test_the_views_key_is_the_passs_key_on_this_engine(raw: str) -> None:
+    from app.core.db import get_engine
+    from app.shared import sap_normalise
+
+    engine = get_engine()
+    expression = sap_normalise._dialect(engine).norm_key(f"'{raw}'")
+    with engine.connect() as c:
+        assert c.execute(text(f"SELECT {expression}")).scalar() == sync_rows.norm_key(raw)

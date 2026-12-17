@@ -604,6 +604,23 @@ TABLES: dict[str, tuple[Col, ...]] = {
 
 VIEWS: tuple[str, ...] = tuple(f"n_{table}" for table in TABLES)
 
+# The small sets read whole whose rows SAP stops returning are flagged, never
+# deleted (app.ingest.sap_removed.FLAG_ONLY_SETS). Their view carries one more
+# column, ``in_sap``: 0 for a flagged row, 1 otherwise. A reader choosing an
+# owner, an approver or a department reads ``WHERE in_sap = 1``; a name looked
+# up for an old document does not. The labels below are the row's identity
+# key, in the set's key order (tests/test_sap_removed_flag.py pins it): the
+# view rebuilds the tracking table's ``row_key`` from them.
+IN_SAP_KEYS: dict[str, tuple[str, ...]] = {
+    "doa_approval": ("location_code", "unit_code", "department", "section_name", "employee_grade", "approver"),
+    "zmm_resappr": ("approver", "approval_level", "department_code", "company_code"),
+    "user_details": ("user_id",),
+    "dept_codes": ("plant", "code"),
+    "t16fd": ("client", "language_key", "release_group", "release_code"),
+}
+IN_SAP = "in_sap"
+TRACKING_TABLE = "sap_removed_row"
+
 
 # --- SQL generation ---------------------------------------------------------
 
@@ -678,6 +695,20 @@ class _Dialect:
             f"ELSE {t} END"
         )
 
+    def norm_key(self, c: str) -> str:
+        """``sync_rows.norm_key`` in SQL: trimmed, NULL as '', and an all-digit
+        value without its leading zeros ('000' is '0'). Unlike ``key``, a value
+        with any non-digit is left as it is -- the tracking table's row_key is
+        written that way."""
+        if self.mssql:
+            t = f"TRIM(COALESCE(CAST({c} AS nvarchar(4000)), ''))"
+            digits = f"SUBSTRING({t}, PATINDEX('%[^0]%', {t} + '.'), 4000)"
+            return (f"CASE WHEN {t} = '' OR {t} LIKE '%[^0-9]%' THEN {t} "
+                    f"ELSE COALESCE(NULLIF({digits}, ''), '0') END")
+        t = f"TRIM(COALESCE(CAST({c} AS text), ''))"
+        return (f"CASE WHEN {t} = '' OR RTRIM({t}, '0123456789') <> '' THEN {t} "
+                f"ELSE COALESCE(NULLIF(LTRIM({t}, '0'), ''), '0') END")
+
     def num(self, c: str, *, fmt: str = FORMAT_PLAIN) -> str:
         t = f"TRIM({c})"
         if fmt == FORMAT_GERMAN:
@@ -700,8 +731,33 @@ def _dialect(engine: Engine) -> _Dialect:
     return _Dialect(engine.dialect.name, engine.dialect.identifier_preparer.quote)
 
 
+def _in_sap(table: str, sources: dict[str, str | None], dialect: _Dialect, tracking: bool) -> str:
+    """The ``in_sap`` column of a flag-only table: 0 when the tracking table
+    holds the row as flagged. 1 for every row while there is no tracking table
+    or a key column cannot be found -- nothing can be flagged then."""
+    alias = dialect.quote(IN_SAP)
+    columns = [sources.get(label) for label in IN_SAP_KEYS[table]]
+    if not tracking or any(c is None for c in columns):
+        return f"1 AS {alias}"
+    parts: list[str] = []
+    for column in columns:
+        if parts:
+            parts.append("'/'")
+        parts.append(dialect.norm_key(dialect.quote(column)))
+    key = f"LEFT({dialect.concat(*parts)}, 200)"
+    return (
+        f"CASE WHEN EXISTS (SELECT 1 FROM {TRACKING_TABLE} f WHERE f.raw_table = 'raw_{table}' "
+        f"AND f.status = 'flagged' AND f.row_key = {key}) THEN 0 ELSE 1 END AS {alias}"
+    )
+
+
 def view_sql(
-    table: str, present: list[str] | None, dialect: _Dialect, *, csv_number_format: str | None = None
+    table: str,
+    present: list[str] | None,
+    dialect: _Dialect,
+    *,
+    csv_number_format: str | None = None,
+    tracking: bool = False,
 ) -> str:
     """The CREATE VIEW statement for ``n_<table>``.
 
@@ -709,7 +765,9 @@ def view_sql(
     exist -- then the view has every label, as NULL, and no rows, so a query
     over an extract SAP never delivered (EKKO, EKET) returns nothing instead of
     failing. ``csv_number_format`` is the extract's notation for a CSV-shaped
-    number column (``CSV_NUMBER_FORMAT`` when not given).
+    number column (``CSV_NUMBER_FORMAT`` when not given). ``tracking`` says
+    the tracking table (sap_removed_row) exists, for the ``in_sap`` column of
+    a flag-only table (``IN_SAP_KEYS``).
     """
     if csv_number_format is None:
         csv_number_format = get_settings().csv_number_format
@@ -721,6 +779,8 @@ def view_sql(
     cols = TABLES[table]
     if present is None:
         body = ", ".join(f"CAST(NULL AS {dialect.text_type}) AS {dialect.quote(c.label)}" for c in cols)
+        if table in IN_SAP_KEYS:
+            body += f", 1 AS {dialect.quote(IN_SAP)}"
         return f"{dialect.create_view(name)} SELECT {body} WHERE 1 = 0"
 
     kinds = {c.label: c.kind for c in cols}
@@ -745,6 +805,8 @@ def view_sql(
             "text": lambda c: c,
         }[kind](column)
         select.append(f"{expression} AS {alias}")
+    if table in IN_SAP_KEYS:
+        select.append(_in_sap(table, {r.label: r.source for r in resolve(table, present)}, dialect, tracking))
     return f"{dialect.create_view(name)} SELECT {', '.join(select)} FROM raw_{table}"
 
 
@@ -773,11 +835,12 @@ def ensure_views(engine: Engine | None = None, tables: list[str] | None = None) 
     dialect = _dialect(engine)
     present = _present(engine)
     targets = tables or list(TABLES)
+    tracking = any(t in IN_SAP_KEYS for t in targets) and inspect(engine).has_table(TRACKING_TABLE)
     with engine.begin() as connection:
         for table in targets:
             if not dialect.mssql:
                 connection.execute(text(f"DROP VIEW IF EXISTS n_{table}"))
-            connection.execute(text(view_sql(table, present[table], dialect)))
+            connection.execute(text(view_sql(table, present[table], dialect, tracking=tracking)))
     missing = [t for t in targets if present[t] is None]
     logger.info(
         "normalise: %d views ready%s",
