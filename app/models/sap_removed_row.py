@@ -24,8 +24,16 @@ back. ``app.ingest.sap_removed`` keeps one row here per such raw row:
 ``kept``
     Put back by hand (``python -m app.ingest --sap-removed-restore ID``). Never
     deleted again by the job, whatever SAP says.
+``flagged``
+    A row of a small set read whole (the DOA and request approval matrices,
+    SAP users, departments, release-code names): missing from
+    ``SAP_REMOVED_MIN_MISSES`` complete whole reads in a row. It stays in
+    raw_<table> -- these sets are never deleted from. A reader that picks an
+    owner, an approver or a department leaves it out (the ``in_sap`` column of
+    its ``n_<table>`` view is 0); a name looked up for an old document still
+    finds it. Back to ``returned`` as soon as SAP returns it.
 
-Backend only: no page reads this table.
+Backend only: no page reads this table directly.
 """
 
 from datetime import datetime
@@ -40,6 +48,7 @@ STATUS_HELD = "held"
 STATUS_DELETED = "deleted"
 STATUS_RETURNED = "returned"
 STATUS_KEPT = "kept"
+STATUS_FLAGGED = "flagged"
 
 
 class SapRemovedRow(Base):
