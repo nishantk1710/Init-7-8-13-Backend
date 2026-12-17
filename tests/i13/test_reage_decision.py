@@ -52,6 +52,35 @@ def test_a_held_back_data_change_still_re_ages_a_new_day(held):
     assert decide(served=True, data_changed=True, day_turned=False, **held) is None
 
 
+# --- re-age off (I13_REAGE_ENABLED=false, the default since 9 Dec 2026) -----------
+
+
+def test_re_age_is_off_by_default():
+    assert get_settings().i13_reage_enabled is False
+
+
+def test_with_re_age_off_a_new_day_alone_is_nothing():
+    assert decide(served=True, data_changed=False, day_turned=True, reage_enabled=False, **QUIET) is None
+
+
+def test_with_re_age_off_a_data_change_in_the_window_is_still_a_build():
+    assert decide(served=True, data_changed=True, day_turned=True, reage_enabled=False, **QUIET) == BUILD
+
+
+@pytest.mark.parametrize("held", [
+    {"pull_running": True, "gap_holding": False, "in_window": True},
+    {"pull_running": False, "gap_holding": True, "in_window": True},
+    {"pull_running": False, "gap_holding": False, "in_window": False},
+])
+def test_with_re_age_off_a_held_back_data_change_waits_without_re_ageing(held):
+    assert decide(served=True, data_changed=True, day_turned=True, reage_enabled=False, **held) is None
+
+
+def test_with_re_age_off_nothing_served_is_still_built():
+    assert decide(served=False, data_changed=False, day_turned=True, pull_running=True,
+                  gap_holding=True, in_window=False, reage_enabled=False) == BUILD
+
+
 # --- in_window -------------------------------------------------------------------
 
 

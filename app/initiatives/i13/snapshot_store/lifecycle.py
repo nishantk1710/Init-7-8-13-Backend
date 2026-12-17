@@ -26,10 +26,14 @@ the clean-up then deleted the new build's tables, and with the frontend
 retrying it happened again and again (48 failed builds overnight on 10-11 Oct).
 
 A full build runs only when the SAP data or the config changed, and an
-automatic one only inside ``I13_AUTO_BUILD_WINDOW_UTC`` when that is set. A new
-day alone is a **re-age** (``builder.reage``): the served version's dated kinds
-recomputed from its own work tables, the rest copied -- minutes, no SAP read,
-never held back by the window. See ``decide``.
+automatic one only inside ``I13_AUTO_BUILD_WINDOW_UTC`` when that is set, and
+no sooner than ``I13_REBUILD_MIN_GAP_MINUTES`` after the last FULL build.
+
+A new day alone does nothing unless ``I13_REAGE_ENABLED`` (off since 9 Dec
+2026). When on, it is a **re-age** (``builder.reage``): the served version's
+dated kinds recomputed from its own work tables, the rest copied -- minutes,
+no SAP read, never held back by the window. Off, the screens always show one
+SAP load measured as of its own build date. See ``decide``.
 
 Automatic attempts at the same data stop after ``I13_BUILD_MAX_ATTEMPTS`` in an
 hour, so a build that fails the same way every time does not re-copy the large
@@ -43,6 +47,7 @@ a data pull is waited out (no open CSV request, no load in the last
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -344,11 +349,12 @@ def start_up(after: threading.Thread | None = None) -> None:
 # --- what to do: nothing, re-age, or a full build --------------------------------
 #
 # Two questions, kept apart. Has the SAP data (or the config) changed? Only a
-# full build answers that, and it loads Azure SQL for over an hour, so it waits
+# full build answers that, and it loads Azure SQL for a long time, so it waits
 # for the pull to settle, the rebuild gap, and the build window. Has the day
-# turned? A re-age answers that in minutes without reading SAP, so it is never
-# held back -- the screens are measured as of today even while a data change
-# waits for the night.
+# turned? With I13_REAGE_ENABLED a re-age answers that in minutes without
+# reading SAP, never held back. Off (the default since 9 Dec 2026), the day
+# turning changes nothing: the screens stay on one SAP load and its own date
+# until the next full build.
 
 BUILD = "build"
 REAGE = "re-age"
@@ -362,13 +368,18 @@ def decide(
     pull_running: bool,
     gap_holding: bool,
     in_window: bool,
+    reage_enabled: bool = True,
 ) -> str | None:
-    """``BUILD``, ``REAGE`` or ``None``. Pure, for the tests."""
+    """``BUILD``, ``REAGE`` or ``None``. Pure, for the tests.
+
+    With ``reage_enabled`` off (``I13_REAGE_ENABLED``, the default since 9 Dec
+    2026) a new day alone is nothing: only a full build moves the screens on.
+    """
     if not served:
         return BUILD  # nothing to serve and nothing to re-age: build regardless of the hour
     if data_changed and not (pull_running or gap_holding or not in_window):
         return BUILD
-    return REAGE if day_turned else None
+    return REAGE if day_turned and reage_enabled else None
 
 
 def in_window(spec: str, now: datetime) -> bool:
@@ -399,7 +410,7 @@ def _decide(db: Session, settings, trigger: str) -> str | None:
     data_changed = run is None or run.fingerprint != compute_fingerprint(db)
     pull = _pull_in_progress(db) if run is not None and data_changed else None
     gap = (
-        too_soon(run.built_at, now, settings.i13_rebuild_min_gap_minutes)
+        too_soon(last_full_build_at(db, run), now, settings.i13_rebuild_min_gap_minutes)
         if run is not None and data_changed
         else None
     )
@@ -412,6 +423,7 @@ def _decide(db: Session, settings, trigger: str) -> str | None:
         pull_running=pull is not None,
         gap_holding=gap is not None,
         in_window=window_open,
+        reage_enabled=settings.i13_reage_enabled,
     )
     if run is not None and data_changed and action != BUILD:
         held = (
@@ -420,11 +432,41 @@ def _decide(db: Session, settings, trigger: str) -> str | None:
             else f"outside the build window {settings.i13_auto_build_window_utc} UTC"
         )
         logger.info("I13 store (%s): data changed; full build waits -- %s; serving v%s", trigger, held, run.version)
+    elif action is None and run is not None and day_turned:
+        logger.info(
+            "I13 store (%s): new day, re-age off; serving v%s as of %s until the next full build",
+            trigger, run.version, run.reference_date,
+        )
     elif action is None and run is not None:
         logger.info("I13 store (%s): serving v%s as of %s; nothing to do", trigger, run.version, run.reference_date)
     if action == REAGE:
         logger.info("I13 store (%s): v%s is as of %s; re-ageing to today", trigger, run.version, run.reference_date)  # type: ignore[union-attr]
     return action
+
+
+def last_full_build_at(db: Session, run: I13SnapshotRun) -> datetime | None:
+    """When the served data was last read from SAP: ``run``'s ``built_at``,
+    or -- for a re-aged version -- that of the full build it was re-aged from.
+
+    A re-age writes a new ``built_at``. Measured from it, a daily re-age kept
+    restarting the rebuild gap, and a gap near 24 h then held every full build
+    back (30 Nov 2026). Falls back to ``run.built_at`` when the chain is gone.
+    """
+    current, seen = run, 0
+    while current is not None and seen < 50:
+        source = _reaged_from(current)
+        if source is None:
+            return current.built_at
+        current, seen = db.get(I13SnapshotRun, source), seen + 1
+    return run.built_at
+
+
+def _reaged_from(run: I13SnapshotRun) -> int | None:
+    try:
+        source = json.loads(run.meta or "{}").get("reaged_from")
+    except (ValueError, AttributeError):
+        return None
+    return source if isinstance(source, int) else None
 
 
 def too_soon(built_at: datetime | None, now: datetime, gap_minutes: int) -> timedelta | None:

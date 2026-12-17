@@ -407,8 +407,8 @@ def compute_fingerprint(db: Session, *, settings: Settings | None = None, config
 
     On the "sql" store the fingerprint says only whether the SAP rows or the
     config changed -- what a full build is for. A new day is a re-age
-    (``snapshot_store.builder.reage``, minutes, no SAP read), decided from the
-    served version's reference date instead; and a UAT reservation refreshes
+    (``snapshot_store.builder.reage``, minutes, no SAP read) only with
+    I13_REAGE_ENABLED, decided from the served version's reference date; and a UAT reservation refreshes
     its own material in place (``uat._apply``), so neither belongs here: each
     would otherwise start a full rebuild of over an hour. A pinned reference
     date still counts, since moving the pin is asking for different numbers.
