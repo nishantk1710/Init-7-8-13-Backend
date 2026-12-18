@@ -104,19 +104,43 @@ def unit_price(db: DbSession, material: str, plant: str) -> UnitPrice:
     )
 
 
+def balance_to_buy(quantity: Decimal, held: Decimal | None) -> Decimal:
+    """What SAP would have to buy for a reservation of ``quantity``: the part
+    stock on hand and open PO (``held``) do not cover, never below 0.
+
+    A reservation is netted against stock and open PO before any PR is raised,
+    so only this balance has a purchasing impact (user review, Dec 2026).
+    ``None`` held is unknown, not zero: the whole quantity is the balance.
+    """
+    if held is None:
+        return max(quantity, Decimal("0"))
+    return max(quantity - held, Decimal("0"))
+
+
 def units_saved(
-    required: Decimal, suggested: Decimal | None, final: Decimal, *, not_needed: bool = False
+    required: Decimal,
+    suggested: Decimal | None,
+    final: Decimal,
+    *,
+    not_needed: bool = False,
+    held: Decimal | None = None,
 ) -> Decimal | None:
     """Required less final, never below 0. ``None`` when no suggestion was made.
 
-    A line marked not needed counts its whole quantity only when the suggestion
-    was 0 -- stock already covered it. Against a positive suggestion, dropping
-    the line was the requester's own call, not something the suggestion saved.
+    A line marked not needed against a suggestion of 0 -- stock already covered
+    it -- saves only the balance the requested quantity would have bought:
+    required less stock on hand and open PO (``held``). A request stock and PO
+    fully cover raises no PR, so it saves nothing (user review, Dec 2026: 30,000
+    asked against 73,150 held is issue only, not a R 2m saving). Against a
+    positive suggestion, dropping the line was the requester's own call, not
+    something the suggestion saved.
     """
     if suggested is None:
         return None
     if not_needed and suggested > 0:
         return Decimal("0")
+    if not_needed:
+        return balance_to_buy(required, held)
     return max(required - final, Decimal("0"))
 
 
@@ -135,6 +159,7 @@ __all__ = [
     "PRICE_NOT_ZAR",
     "QUANTITY_CHOICES",
     "UnitPrice",
+    "balance_to_buy",
     "unit_price",
     "units_saved",
     "value_saved",

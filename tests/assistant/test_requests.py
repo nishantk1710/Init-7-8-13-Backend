@@ -37,6 +37,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.assistant import departments
 from app.assistant import requests as request_service
+from app.assistant import savings
 from app.assistant import script
 from app.assistant import session as session_module
 from app.assistant import turns as turn_module
@@ -1017,14 +1018,25 @@ class TestSavings:
             saving = saving_of(db, request_id, OAR_NO_HISTORY).saving
             assert (saving.suggested_quantity, saving.units_saved, saving.value_saved) == (None, None, None)
 
-    def test_not_needed_when_stock_covers_it_saves_the_whole_quantity(self, factory, settings) -> None:
+    def test_not_needed_when_stock_covers_it_saves_nothing(self, factory, settings) -> None:
+        # User review, Dec 2026: 6 asked against 20 in stock raises no PR, so nothing is saved.
         with factory() as db:
             price(db, OAR_COVERED, "10")
             line = locked(OAR_COVERED, "6", "suggested", quantity="", seen="0", decision="not_needed")
             request_id = create(db, [line], settings).request.id
         with factory() as db:
             saving = saving_of(db, request_id, OAR_COVERED).saving
-            assert (saving.final_quantity, saving.units_saved, saving.value_saved) == (0, 6, Decimal("60.00"))
+            assert (saving.final_quantity, saving.units_saved, saving.value_saved) == (0, 0, Decimal("0.00"))
+
+    def test_not_needed_when_stock_covers_part_saves_only_the_balance(self, factory, settings) -> None:
+        # 30 asked, 20 in stock and 0 on order: only the 10 SAP would have bought is saved.
+        with factory() as db:
+            price(db, OAR_COVERED, "10")
+            line = locked(OAR_COVERED, "30", "suggested", quantity="", seen="0", decision="not_needed")
+            request_id = create(db, [line], settings).request.id
+        with factory() as db:
+            saving = saving_of(db, request_id, OAR_COVERED).saving
+            assert (saving.final_quantity, saving.units_saved, saving.value_saved) == (0, 10, Decimal("100.00"))
 
     def test_not_needed_against_a_positive_suggestion_is_not_the_suggestions_saving(self, factory, settings) -> None:
         with factory() as db:
@@ -1240,3 +1252,23 @@ class TestPatternSuggestion:
             record = saving_of(db, request_id, FIRST_AID)
             assert record.justification is None and record.plan.planned_quantity == 20
             assert record.saving.units_saved is None
+
+
+class TestBalanceToBuy:
+    """User review, Dec 2026: only what stock and open PO do not cover is bought."""
+
+    def test_covered_request_buys_nothing(self) -> None:
+        assert savings.balance_to_buy(Decimal("30000"), Decimal("73150")) == 0
+
+    def test_partly_covered_request_buys_the_balance(self) -> None:
+        assert savings.balance_to_buy(Decimal("100000"), Decimal("73150")) == Decimal("26850")
+
+    def test_unknown_holding_is_not_read_as_zero_cover(self) -> None:
+        assert savings.balance_to_buy(Decimal("8"), None) == 8
+
+    def test_not_needed_against_zero_suggestion_saves_the_balance_only(self) -> None:
+        held = Decimal("73150")
+        assert savings.units_saved(Decimal("30000"), Decimal("0"), Decimal("0"), not_needed=True, held=held) == 0
+        assert savings.units_saved(Decimal("100000"), Decimal("0"), Decimal("0"), not_needed=True, held=held) == Decimal(
+            "26850"
+        )
