@@ -482,6 +482,9 @@ ROUTES = [
     "/api/i13/consumption-attribution",
     "/api/i13/consumption-attribution?include_out_of_scope=true",
     "/api/i13/grni?include_out_of_scope=true",
+    "/api/i13/grni?include_out_of_scope=true&age_band=OVER_12M",
+    "/api/i13/grni?include_out_of_scope=true&age_band=UP_TO_3M",
+    "/api/i13/grni?include_out_of_scope=true&outstanding=true",
     "/api/i13/session-compliance",
 ]
 

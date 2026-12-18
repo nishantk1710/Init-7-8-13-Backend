@@ -150,7 +150,8 @@ def export(db, out: Path, *, source: str = "prod", limit: int | None = None, pag
             rows = live_reservation_ledger(
                 response=response, material=None, plant=None, reservation_number=None, pr_number=None,
                 lifecycle_status=None, include_out_of_scope=False, session_id=None, ai=None,
-                limit=size, offset=offset, created=CreatedRange(), db=db, snapshot=snapshot,
+                limit=size, offset=offset, created=CreatedRange(), required=CreatedRange(), db=db,
+                snapshot=snapshot,
             )
             expected = int(response.headers.get("X-Total-Count", "0"))
             for r in rows:

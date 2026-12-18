@@ -19,7 +19,8 @@ chain       PartialLedgerEntry           rec_key ledger id, f1 lifecycle, f2 PR,
 attrib      ConsumptionAttribution       rec_key ledger id, f2 reservation, f3 PR
 reclass     ReclassificationCandidate    f1 candidate Y/N
 usage       monthly series + stock       f1 WATCH aging band, f2 material scope, n1 issued
-grni        GrniEntry (a PO line)        rec_key ledger id, n1 days since GR
+grni        GrniEntry (a PO line)        rec_key ledger id, n1 days since GR, d2 due
+                                         for issue (plan date, else GR + 3 months)
 exception   ExceptionQueueItem           rec_key id, f1 type, f2 status, n1 type rank
 planvs      PlanVsIssuedRow (JSON)       rec_key row id, f1 source, f2 status,
                                          f3 first reservation, d1 due date, text1 session
@@ -39,6 +40,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from app.initiatives.i13 import grni_ageing
 from app.initiatives.i13.ledger_compat import LegacyLedgerEntry, delivery_state, procurement_view
 from app.initiatives.i13.models import (
     ConsumptionAttribution,
@@ -78,7 +80,9 @@ from app.initiatives.i13.snapshot_store import codec
 #: Reservations tab's Requester; created_by becomes its Created by.
 #: 13 (10 Dec 2026): rledger and lledger keep their SAP created date in d2,
 #: for the Ledger tabs' created-date range.
-RECORD_LAYOUT = 13
+#: 14 (18 Dec 2026): grni keeps its due-for-issue date in d2 (plan date, else
+#: GR + 3 months), for the GR-not-issued ageing filter (user review).
+RECORD_LAYOUT = 14
 
 WATCH = "watch"
 MOVEMENT = "movement"
@@ -244,9 +248,11 @@ def usage(
 def grni(entry: LegacyLedgerEntry, scope: str, outstanding: Decimal, days: int) -> Record:
     """One PO line of ``ledger_compat.grni_lines``; ``scope`` its MaterialScope value."""
     payload = codec.dumps([codec.encode(entry), str(outstanding), days, scope])
+    # d2: when the stock is due for issue, so "outstanding" filters in SQL (user review, Dec 2026).
+    due = grni_ageing.due_date(entry.latest_gr_date, entry.next_planned_issue_date) if entry.latest_gr_date else None
     return Record(
         GRNI, entry.material, entry.plant, scope == "OAR", payload,
-        rec_key=entry.ledger_id, n1=Decimal(days),
+        rec_key=entry.ledger_id, n1=Decimal(days), d2=due,
     )
 
 

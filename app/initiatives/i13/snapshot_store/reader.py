@@ -407,6 +407,7 @@ class SqlSnapshot:
         lifecycle_status=None, oar_only=True, reservation_keys: set[Key] | None = None,
         excluded_keys: set[Key] | None = None,
         created_from: date | None = None, created_to: date | None = None,
+        required_from: date | None = None, required_to: date | None = None,
         limit=None, offset=0,
     ) -> tuple[list[tuple[ReservationLedgerEntry, str | None]], int]:
         """Ledger entries with their SGTXT. ``reservation_keys`` keeps only
@@ -414,11 +415,16 @@ class SqlSnapshot:
         filter. ``excluded_keys`` drops those pairs -- the Non-AI filter
         (8 Dec 2026), still paged in SQL in the same order.
         ``lifecycle_status`` is one status or a set of them (any matches).
-        ``created_from`` / ``created_to`` bound RESB-CRDAT (``d2``), inclusive.
+        ``created_from`` / ``created_to`` bound RESB-CRDAT (``d2``), inclusive;
+        ``required_from`` / ``required_to`` bound the requirement date (``d1``).
 
         Newest created first (10 Dec 2026), then newest reservation number;
         a reservation with no created date goes last."""
         extra = self._created_between(created_from, created_to)
+        if required_from is not None:
+            extra.append(R.d1 >= required_from)
+        if required_to is not None:
+            extra.append(R.d1 <= required_to)
         if excluded_keys:
             extra.append(self._without_reservation_keys(excluded_keys, oar_only=oar_only))
         if lifecycle_status is not None and not isinstance(lifecycle_status, str):
@@ -596,8 +602,18 @@ class SqlSnapshot:
 
     # --- GRNI and usage -----------------------------------------------------------
 
-    def grni(self, *, plant=None, material=None, min_days=None, oar_only=True, limit=None, offset=0):
+    def grni(
+        self, *, plant=None, material=None, min_days=None, max_days=None, outstanding=None, oar_only=True,
+        limit=None, offset=0,
+    ):
+        """``max_days`` bounds the age from above (an age band); ``outstanding``
+        keeps the lines past their due date (d2). A row written before d2
+        existed has none and is not counted outstanding until the next re-age."""
         extra = [R.n1 >= min_days] if min_days is not None else []
+        if max_days is not None:
+            extra.append(R.n1 <= max_days)
+        if outstanding:
+            extra.append(R.d2 < self.reference_date)
         rows, total = self._page(
             self._where(kinds.GRNI, plant=plant, material=material, oar_only=oar_only, extra=extra),
             [R.n1.desc(), R.material, R.plant, R.rec_key], limit, offset,

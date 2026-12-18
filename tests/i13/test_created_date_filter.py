@@ -181,3 +181,33 @@ def test_the_header_says_whether_the_version_holds_created_dates(stored):
     response = SimpleNamespace(headers={})
     mark_created_dates(response, stored, kinds.RLEDGER, CreatedRange())
     assert response.headers == {}
+
+
+# --- Reservations: requirement-date range (user review, Dec 2026) ------------------
+
+
+def test_the_required_range_follows_future_lines(stored):
+    # 829155 is required in 2027 -- a future line, even with no CRDAT.
+    rows, total = stored.reservation_ledger(required_from=date(2027, 1, 1))
+    assert total == 1 and _keys(rows) == [("829155", "1")]
+    rows, total = stored.reservation_ledger(required_from=date(2026, 12, 1), required_to=date(2026, 12, 31))
+    assert total == 2 and {k[0] for k in _keys(rows)} == {"2044900"}
+    # 999999 has no requirement date, so no range holds it.
+    rows, total = stored.reservation_ledger(required_to=date(2030, 1, 1))
+    assert total == 4
+
+
+def test_the_required_range_combines_with_the_created_one(stored):
+    rows, total = stored.reservation_ledger(
+        created_from=date(2026, 12, 1), required_from=date(2026, 12, 1), required_to=date(2026, 12, 31)
+    )
+    assert total == 2 and {k[0] for k in _keys(rows)} == {"2044900"}
+
+
+def test_required_range_rejects_the_wrong_way_round():
+    from app.api.i13.deps import required_range
+
+    with pytest.raises(HTTPException) as raised:
+        required_range(date(2027, 2, 1), date(2027, 1, 1))
+    assert raised.value.status_code == 422
+    assert required_range(None, date(2027, 1, 31)) == CreatedRange(None, date(2027, 1, 31))
