@@ -1272,3 +1272,53 @@ class TestBalanceToBuy:
         assert savings.units_saved(Decimal("100000"), Decimal("0"), Decimal("0"), not_needed=True, held=held) == Decimal(
             "26850"
         )
+
+
+class TestReserveGross:
+    """I13_QTY_RESERVE_GROSS (user review, Dec 2026, observation 10): "Use suggested"
+    locks the reservation -- stock + open PO + what to buy -- not the quantity to buy.
+    OAR_NORMAL: 4 in stock, buys 8, so reserves 12. OAR_COVERED: 20 in stock, buys 0."""
+
+    @pytest.fixture
+    def gross(self, settings, monkeypatch):
+        on = settings.model_copy(update={"i13_qty_reserve_gross": True})
+        monkeypatch.setattr(session_module, "get_settings", lambda: on)
+        return on
+
+    def test_the_suggestion_locks_stock_plus_what_to_buy(self, factory, gross) -> None:
+        with factory() as db:
+            price(db, OAR_NORMAL, "10")
+            request_id = create(db, [locked(OAR_NORMAL, "20", "suggested", quantity="12")], gross).request.id
+        with factory() as db:
+            record = saving_of(db, request_id, OAR_NORMAL)
+            saving = record.saving
+            assert (saving.required_quantity, saving.suggested_quantity, saving.final_quantity) == (20, 12, 12)
+            # Your 20 would buy 16; the 12 reserved buys 8: 8 saved.
+            assert (saving.units_saved, saving.value_saved) == (8, Decimal("80.00"))
+            assert record.plan.planned_quantity == 12 and record.justification is None
+
+    def test_the_bare_quantity_to_buy_is_not_the_suggestion(self, factory, gross) -> None:
+        with factory() as db, pytest.raises(request_service.RequestError) as error:
+            create(db, [locked(OAR_NORMAL, "20", "suggested", quantity="8")], gross)
+        assert "not the suggested 12" in str(error.value)
+
+    def test_covered_by_stock_reserves_the_need_from_stock(self, factory, gross) -> None:
+        with factory() as db:
+            line = locked(OAR_COVERED, "6", "suggested", quantity="6", seen="0")
+            request_id = create(db, [line], gross).request.id
+        with factory() as db:
+            record = saving_of(db, request_id, OAR_COVERED)
+            assert (record.saving.suggested_quantity, record.saving.final_quantity) == (6, 6)
+            assert record.saving.units_saved == 0
+            assert record.plan.planned_quantity == 6 and record.justification is None
+
+    def test_keeping_more_than_the_reservation_is_an_override(self, factory, gross) -> None:
+        with factory() as db:
+            request_id = create(db, [locked(OAR_NORMAL, "20", "own", **reason())], gross).request.id
+        with factory() as db:
+            record = saving_of(db, request_id, OAR_NORMAL)
+            assert (record.saving.suggested_quantity, record.saving.units_saved) == (12, 0)
+            assert record.justification.kind == "QUANTITY_OVERRIDE"
+
+    def test_off_by_default(self, settings) -> None:
+        assert settings.i13_qty_reserve_gross is False

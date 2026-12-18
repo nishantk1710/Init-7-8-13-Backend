@@ -57,6 +57,9 @@ class PreviewLineModel(AssistantModel):
     also_matched: str | None = None
     unit_price: UnitPriceModel | None = None
     """OAR lines only: what a saving on this line is valued at."""
+    reserve_gross: bool | None = None
+    """OAR lines: I13_QTY_RESERVE_GROSS -- "Use suggested" locks the reservation
+    (stock + open PO + what to buy), not the quantity to buy (user review, Dec 2026)."""
     pattern: dict[str, Any] | None = None
     """OAR lines with I13_QTY_PATTERN_ENABLED: the demand pattern and the
     monthly issues it was told from (``pattern``, ``lastMonth``,

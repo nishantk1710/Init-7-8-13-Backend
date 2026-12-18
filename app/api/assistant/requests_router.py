@@ -140,6 +140,7 @@ def preview(body: PreviewRequest, db: DbDep, settings: SettingsDep) -> PreviewRe
                     else None
                 ),
                 pattern=line.pattern,
+                reserve_gross=line.reserve_gross,
             )
             for line in lines
         ],
