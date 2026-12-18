@@ -141,6 +141,7 @@ def preview(body: PreviewRequest, db: DbDep, settings: SettingsDep) -> PreviewRe
                 ),
                 pattern=line.pattern,
                 reserve_gross=line.reserve_gross,
+                high_value=line.high_value,
             )
             for line in lines
         ],

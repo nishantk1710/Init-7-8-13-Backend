@@ -1322,3 +1322,14 @@ class TestReserveGross:
 
     def test_off_by_default(self, settings) -> None:
         assert settings.i13_qty_reserve_gross is False
+
+
+class TestHighValueRule:
+    """User review, Dec 2026: the high-value warning is off until VZI gives the figures."""
+
+    def test_off_without_a_value(self, settings) -> None:
+        assert request_service.high_value_rule(settings) is None
+
+    def test_sends_the_thresholds(self, settings) -> None:
+        on = settings.model_copy(update={"i13_high_value_zar": Decimal("500000"), "i13_high_value_min_qty": 5})
+        assert request_service.high_value_rule(on) == {"minValue": "500000", "minQuantity": 5}
