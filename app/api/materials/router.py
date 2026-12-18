@@ -6,8 +6,8 @@ rule is in :mod:`app.shared.materials_list`.
 
 - ``GET /materials``: one page, ordered by material then plant; the filtered
   total travels in ``X-Total-Count``;
-- ``GET /materials/counts``: the totals behind the All / OAR / Non-OAR choice,
-  and when the list was read;
+- ``GET /materials/counts``: the totals behind the All / OAR / Non-OAR and
+  MRP type choices, and when the list was read;
 - ``GET /materials/export.xlsx``: the whole filtered list, not one page.
 
 All three answer 503 with ``Retry-After`` until the list's first read from SAP
@@ -36,6 +36,9 @@ XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _SEARCH = Query(None, max_length=100, description="Material number prefix, or words in the description")
 _PLANT = Query(None, max_length=10)
 _CLASSIFICATION = Query(None, description="OAR or NON_OAR; omitted for both")
+_MRP_TYPE = Query(None, max_length=4, description="MARC-DISMM, e.g. PD or ND; omitted for every type")
+_MOVEMENT = Query(None, description="FAST, SLOW or NON_MOVING (Initiative 13's aging band); omitted for all")
+_CRITICALITY = Query(None, max_length=20, description="One criticality tier, e.g. CRITICAL; omitted for every tier")
 
 
 class MaterialStockResponse(BaseModel):
@@ -48,18 +51,49 @@ class MaterialStockResponse(BaseModel):
     #: rounding reaches the screen.
     stock_on_hand: Decimal
     unit: str | None
+    #: MARC-DISMM.
+    mrp_type: str | None
+    #: MARC-MINBE and MARC-MABST, as strings like stock on hand.
+    reorder_point: Decimal | None
+    maximum_stock: Decimal | None
+    #: The criticality tier from MARC (MAABC / TMABC), e.g. ``CRITICAL``.
+    criticality: str | None
+    #: Initiative 13's aging band; null when the movement history could not be read.
+    movement: Literal["FAST", "SLOW", "NON_MOVING"] | None
 
 
 class MaterialCountsResponse(BaseModel):
     total: int
     oar: int
     non_oar: int
+    #: Rows per movement band.
+    fast: int
+    slow: int
+    non_moving: int
+    #: ``{MRP type: rows}``, in MRP type order.
+    mrp_types: dict[str, int]
+    #: ``{criticality tier: rows}``.
+    criticalities: dict[str, int]
     #: When MARC/MARD/MARA were read for the list being served.
     loaded_at: datetime
 
 
-def _filters(search: str | None, plant: str | None, classification: Classification | None) -> Filters:
-    return Filters(search=search, plant=plant, classification=classification)
+def _filters(
+    search: str | None,
+    plant: str | None,
+    classification: Classification | None,
+    mrp_type: str | None,
+    criticality: str | None,
+    movement: str | None,
+) -> Filters:
+    return Filters(
+        search=search,
+        plant=plant,
+        classification=classification,
+        mrp_type=mrp_type,
+        criticality=criticality,
+        movement=movement,
+    )
 
 
 @router.get("", response_model=list[MaterialStockResponse])
@@ -68,10 +102,15 @@ def list_materials(
     search: str | None = _SEARCH,
     plant: str | None = _PLANT,
     classification: Classification | None = _CLASSIFICATION,
+    mrp_type: str | None = _MRP_TYPE,
+    criticality: str | None = _CRITICALITY,
+    movement: str | None = _MOVEMENT,
     limit: int = Query(25, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ) -> list[MaterialStockResponse]:
-    rows = materials_list.matching(_loaded().rows, _filters(search, plant, classification))
+    rows = materials_list.matching(
+        _loaded().rows, _filters(search, plant, classification, mrp_type, criticality, movement)
+    )
     shown = page(rows, response, limit=limit, offset=offset)
     names = materials_list.descriptions(shown)
     return [_response(row, names) for row in shown]
@@ -81,13 +120,27 @@ def list_materials(
 def count_materials(
     search: str | None = _SEARCH,
     plant: str | None = _PLANT,
+    classification: Classification | None = _CLASSIFICATION,
+    mrp_type: str | None = _MRP_TYPE,
+    criticality: str | None = _CRITICALITY,
+    movement: str | None = _MOVEMENT,
 ) -> MaterialCountsResponse:
-    """Classification is not a parameter: these are the totals the
-    All / OAR / Non-OAR choice offers, under the other filters."""
+    """The totals the All / OAR / Non-OAR / NM / SM / FM, MRP type and
+    criticality choices offer: each follows every filter but its own."""
     loaded = _loaded()
-    totals = materials_list.counts(loaded.rows, _filters(search, plant, None))
+    totals = materials_list.counts(
+        loaded.rows, _filters(search, plant, classification, mrp_type, criticality, movement)
+    )
     return MaterialCountsResponse(
-        total=totals.total, oar=totals.oar, non_oar=totals.non_oar, loaded_at=loaded.loaded_at
+        total=totals.total,
+        oar=totals.oar,
+        non_oar=totals.non_oar,
+        fast=totals.fast,
+        slow=totals.slow,
+        non_moving=totals.non_moving,
+        mrp_types=totals.mrp_types,
+        criticalities=totals.criticalities,
+        loaded_at=loaded.loaded_at,
     )
 
 
@@ -96,16 +149,35 @@ def export_materials(
     search: str | None = _SEARCH,
     plant: str | None = _PLANT,
     classification: Classification | None = _CLASSIFICATION,
+    mrp_type: str | None = _MRP_TYPE,
+    criticality: str | None = _CRITICALITY,
+    movement: str | None = _MOVEMENT,
 ) -> Response:
     loaded = _loaded()
-    rows = materials_list.matching(loaded.rows, _filters(search, plant, classification))
+    rows = materials_list.matching(
+        loaded.rows, _filters(search, plant, classification, mrp_type, criticality, movement)
+    )
     names = materials_list.descriptions(rows)
 
     # Write-only: rows stream to the file instead of building every cell
     # object first, which matters at tens of thousands of rows.
     book = Workbook(write_only=True)
     sheet = book.create_sheet("Materials")
-    sheet.append(["Material", "Description", "Plant", "Plant name", "Classification", "Stock on hand", "Unit"])
+    sheet.append(
+        [
+            "Material",
+            "Description",
+            "Plant",
+            "Plant name",
+            "MRP type",
+            "Criticality",
+            "Current ROP",
+            "Max stock",
+            "Classification",
+            "Stock on hand",
+            "Unit",
+        ]
+    )
     for row in rows:
         sheet.append(
             [
@@ -113,7 +185,11 @@ def export_materials(
                 materials_list.description_of(row, names),
                 row.plant,
                 row.plant_name,
-                _label(row.classification),
+                row.mrp_type,
+                row.criticality.title() if row.criticality else None,
+                row.reorder_point,
+                row.maximum_stock,
+                _classification_label(row),
                 row.stock_on_hand,
                 row.unit,
             ]
@@ -144,6 +220,16 @@ def _loaded() -> MaterialList:
         raise HTTPException(status_code=503, detail=detail, headers={"Retry-After": str(RETRY_AFTER_SECONDS)}) from None
 
 
+MOVEMENT_LABEL = {"FAST": "Fast moving", "SLOW": "Slow moving", "NON_MOVING": "Non-moving"}
+
+
+def _classification_label(row: materials_list.MaterialStock) -> str:
+    """``OAR → Non moving`` -- what the page's Classification column reads."""
+    label = _label(row.classification)
+    moving = MOVEMENT_LABEL.get(row.movement or "")
+    return f"{label} → {moving}" if moving else label
+
+
 def _label(classification: Classification) -> str:
     return "OAR" if classification is Classification.OAR else "Non-OAR"
 
@@ -157,4 +243,9 @@ def _response(row: materials_list.MaterialStock, names: dict[str, str]) -> Mater
         classification=row.classification.value,
         stock_on_hand=row.stock_on_hand,
         unit=row.unit,
+        mrp_type=row.mrp_type,
+        reorder_point=row.reorder_point,
+        maximum_stock=row.maximum_stock,
+        criticality=row.criticality,
+        movement=row.movement,
     )
