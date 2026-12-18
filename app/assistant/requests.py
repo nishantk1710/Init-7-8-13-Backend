@@ -852,12 +852,12 @@ def line_records(db: DbSession, sessions: list[AssistantSession]) -> list[LineRe
     return records
 
 
-def recent(db: DbSession, *, limit: int = 50) -> list[AssistantRequest]:
-    return list(
-        db.execute(
-            select(AssistantRequest).order_by(AssistantRequest.issued_at.desc()).limit(limit)
-        ).scalars()
-    )
+def recent(db: DbSession, *, limit: int = 50, where=None) -> list[AssistantRequest]:  # noqa: ANN001
+    """Newest first. ``where``: an extra clause on the request (the list's approval filter)."""
+    stmt = select(AssistantRequest)
+    if where is not None:
+        stmt = stmt.where(where)
+    return list(db.execute(stmt.order_by(AssistantRequest.issued_at.desc()).limit(limit)).scalars())
 
 
 def departments_by_request(db: DbSession, request_ids: list[str]) -> dict[str, list[str]]:

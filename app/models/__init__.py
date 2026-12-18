@@ -78,6 +78,7 @@ from app.models.notification import (
     NotificationSla,
 )
 from app.models.reservation_link_job import ReservationLinkJob
+from app.models.reservation_request_link import ReservationRequestLink
 from app.models.sap_removed_row import SapRemovedRow
 from app.models.serving import MaterialPlant
 
@@ -141,6 +142,7 @@ __all__ = [
     "QuantityJustificationRecord",
     "QuantitySuggestionRecord",
     "ReservationLinkJob",
+    "ReservationRequestLink",
     "SapRemovedRow",
     "PlanningGroupObservation",
     "ReverseApprovalLedger",

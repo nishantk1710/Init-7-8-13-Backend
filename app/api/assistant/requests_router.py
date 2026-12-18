@@ -22,6 +22,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session as DbSession
 
 from app.api.assistant.request_schemas import (
@@ -43,12 +44,14 @@ from app.api.assistant.request_schemas import (
     UnitPriceModel,
     UploadResponse,
 )
-from app.api.assistant.schemas import LinkedReservationModel, SessionDeclarationModel
+from app.api.assistant import approval_view
+from app.api.assistant.schemas import ApprovalStatus, LinkedReservationModel, SessionDeclarationModel
 from app.api.deps import Actor, get_current_actor
 from app.assistant import departments as department_names
 from app.assistant import link_job
 from app.assistant import request_upload
 from app.assistant import requests as request_service
+from app.assistant import rr_approval
 from app.assistant import script
 from app.assistant.models import AssistantRequest, AssistantSession
 from app.assistant.savings import UnitPrice
@@ -211,16 +214,36 @@ def create_request(
     # After the response: the per-material WATCH/ACT refresh the conversation
     # does inline. Twenty of them must not hold up the submit.
     background.add_task(request_service.apply_downstream, created.downstream_keys)
-    return _request_response(db, created.request, replayed=created.replayed)
+    return _request_response(db, created.request, replayed=created.replayed, settings=settings)
 
 
 @router.get("", response_model=RequestListResponse, summary="Recent requests, newest first")
 def list_requests(
     db: DbDep,
+    settings: SettingsDep,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    approval_status: Annotated[
+        ApprovalStatus | None,
+        Query(
+            alias="approvalStatus",
+            description="Only requests with a line in this SAP approval status; not_raised: none raised in SAP yet. "
+            "Ignored while approval tracking is off.",
+        ),
+    ] = None,
 ) -> RequestListResponse:
-    rows = request_service.recent(db, limit=limit)
+    where = None
+    if approval_status and settings.assistant_rr_approval_enabled:
+        where = rr_approval.request_filter(approval_status.upper())
+    try:
+        rows = request_service.recent(db, limit=limit, where=where)
+    except DBAPIError:
+        if where is None:
+            raise
+        # reservation_request_link not there yet (migration not run): the list, unfiltered.
+        db.rollback()
+        rows = request_service.recent(db, limit=limit)
     departments = request_service.departments_by_request(db, [r.id for r in rows])
+    approvals = approval_view.request_statuses(db, [r.id for r in rows], settings=settings)
     return RequestListResponse(
         items=[
             RequestSummaryModel(
@@ -233,6 +256,7 @@ def list_requests(
                 department=_single(departments.get(r.id, [])),
                 department_name=department_names.name_for(_single(departments.get(r.id, []))),
                 departments=departments.get(r.id, []),
+                approval_status=None if approvals is None else approvals.get(r.id, "not_raised"),
             )
             for r in rows
         ]
@@ -288,7 +312,7 @@ def get_request(request_id: str, db: DbDep, settings: SettingsDep) -> RequestRes
         request = request_service.load(db, request_id, settings)
     except request_service.RequestError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error)) from error
-    return _request_response(db, request)
+    return _request_response(db, request, settings=settings)
 
 
 #: Any signed-in user with a role may press it: it changes no business record, only
@@ -387,10 +411,17 @@ def _declarations(db: DbSession, session_ids: list[str]) -> dict[str, SessionDec
     return {session_id: SessionDeclarationModel.of(row) for session_id, row in newest.items()}
 
 
-def _request_response(db: DbSession, request: AssistantRequest, *, replayed: bool = False) -> RequestResponse:
+def _request_response(
+    db: DbSession, request: AssistantRequest, *, replayed: bool = False, settings: Settings | None = None
+) -> RequestResponse:
     from app.models.i13_session_link import SessionReservationLink
 
-    sessions = request_service.lines_of(db, request.id)
+    request_id = request.id
+    session_ids = [s.id for s in request_service.lines_of(db, request_id)]
+    # First: an unreadable link table rolls the session back, which would expire what is loaded after.
+    approvals = approval_view.line_approvals(db, session_ids, settings=settings)
+    request = db.get(AssistantRequest, request_id) or request
+    sessions = request_service.lines_of(db, request_id)
     records = request_service.line_records(db, sessions)
     names = _names([s.material_id for s in sessions])
     # Repairable lines show their declaration where an OAR line shows its
@@ -472,6 +503,7 @@ def _request_response(db: DbSession, request: AssistantRequest, *, replayed: boo
                     )
                     for l in links.get(session.id, [])
                 ],
+                approval=approvals.by_session.get(session.id) if approvals else None,
             )
         )
 
@@ -495,4 +527,6 @@ def _request_response(db: DbSession, request: AssistantRequest, *, replayed: boo
             "material_id": s["materialId"], "plant": s["plant"], "kind": s["kind"], "reason": s["reason"],
         }) for s in json.loads(request.skipped or "[]")],
         replayed=replayed,
+        approval_status=approvals.request_status() if approvals else None,
+        sap_requests=approvals.rr_numbers if approvals else [],
     )

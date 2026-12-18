@@ -320,6 +320,69 @@ class LinkedReservationModel(AssistantModel):
     note: str | None = None
 
 
+#: A line's (or a request's) place in SAP's HOD approval -- app.assistant.rr_approval.
+ApprovalStatus = Literal["not_raised", "pending", "rejected", "approved", "reserved", "cancelled"]
+LevelState = Literal["approved", "rejected", "pending", "waiting", "skipped", "not_required"]
+
+
+class ApprovalLevelModel(AssistantModel):
+    """One HOD level of a line, as SAP records it on the reservation request item."""
+
+    level: int
+    state: LevelState
+    """``waiting``: needed, after the pending level. ``skipped``: blank in SAP below a
+    level that has a status. ``not_required``: the line's value does not need it."""
+    by: str | None = None
+    """The SAP user who approved or rejected."""
+    by_name: str | None = None
+    on: date | None = None
+
+
+class ApproverModel(AssistantModel):
+    user_id: str
+    name: str | None = None
+
+
+class EarlierSapRequestModel(AssistantModel):
+    """An earlier SAP reservation request item for the same line (raised again since)."""
+
+    rr_number: str
+    rr_item: str
+    status: ApprovalStatus
+
+
+class LineApprovalModel(AssistantModel):
+    """Where a line stands in SAP's HOD approval. Read only: approvals happen in SAP, and
+    this lags it by up to an hour (the SAP pull). Null on a line no SAP reservation
+    request has named yet."""
+
+    status: ApprovalStatus
+    rr_number: str
+    """The SAP reservation request, RR10..."""
+    rr_item: str
+    item_value: str | None = None
+    """ITEMVAL, the line's value in SAP (ZAR): what decides the levels needed."""
+    department_code: str | None = None
+    rr_created_on: date | None = None
+    current_level: int | None = None
+    """The level waiting (pending) or that rejected (rejected)."""
+    levels_needed: int
+    pending_since: date | None = None
+    pending_days: int | None = None
+    overdue: bool = False
+    """Pending ``ASSISTANT_RR_STUCK_DAYS`` or more."""
+    approvers: list[ApproverModel] = []
+    """Who ZMM_RESAPPR lists for the pending level. Listed, not certain: SAP does not
+    always route to them, so a screen says "listed in SAP"."""
+    levels: list[ApprovalLevelModel]
+    """Levels 1-4, always all four; a screen hides the ``not_required`` ones."""
+    reservation_number: str | None = None
+    """The reservation SAP made once every level approved."""
+    checked_at: datetime
+    """When the sync last read this from SAP."""
+    earlier: list[EarlierSapRequestModel] = []
+
+
 class SuggestionModel(AssistantModel):
     """``suggestedQuantity`` is null when no suggestion could be made.
 
@@ -475,6 +538,9 @@ class SessionTraceResponse(AssistantModel):
     nothing."""
     linked_reservations: list[LinkedReservationModel] = []
     linkage_note: str
+    approval: LineApprovalModel | None = None
+    """A request line's place in SAP's HOD approval; null for a stand-alone session or
+    a line no SAP reservation request names yet."""
 
 
 class SessionSummary(AssistantModel):

@@ -80,6 +80,7 @@ from app.api.assistant.schemas import (
     SuggestionModel,
     TurnModel,
 )
+from app.api.assistant import approval_view
 from app.api.deps import Actor, get_current_actor
 from app.assistant import departments
 from app.assistant import intents
@@ -595,6 +596,9 @@ def get_session(session_id: str, db: DbDep) -> SessionTraceResponse:
             status_code=status.HTTP_404_NOT_FOUND, detail=str(error)
         ) from error
 
+    # First: an unreadable link table rolls the session back, which would expire what is loaded after.
+    approvals = approval_view.line_approvals(db, [session.id]) if session.request_id else None
+
     turn_rows = session_service.turns(db, session.id)
 
     plans = list(
@@ -663,6 +667,7 @@ def get_session(session_id: str, db: DbDep) -> SessionTraceResponse:
         declarations=[_declaration_model(d) for d in _session_declarations(db, session.id)],
         linked_reservations=[_linked_model(l) for l in links],
         linkage_note=_linkage_note(session, bool(links)),
+        approval=approvals.by_session.get(session.id) if approvals else None,
     )
     attach_material_names([trace], field="material_id", wait_seconds=NAME_WAIT_SECONDS)
     return trace
