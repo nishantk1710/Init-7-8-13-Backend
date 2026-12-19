@@ -300,8 +300,8 @@ def test_excel_holds_the_whole_filtered_list(client):
     sheet = load_workbook(BytesIO(response.content)).active
     values = [list(r) for r in sheet.iter_rows(values_only=True)]
     assert values[0] == [
-        "Material",
-        "Description",
+        "Material Number",
+        "Material Description",
         "Plant",
         "Plant name",
         "MRP type",

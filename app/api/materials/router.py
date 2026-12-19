@@ -165,8 +165,8 @@ def export_materials(
     sheet = book.create_sheet("Materials")
     sheet.append(
         [
-            "Material",
-            "Description",
+            "Material Number",
+            "Material Description",
             "Plant",
             "Plant name",
             "MRP type",
