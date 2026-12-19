@@ -260,7 +260,12 @@ class TestManualRunAndRetries:
         def sleep_while_the_quarterly_run_succeeds(seconds):
             clock.sleep(seconds)
             with factory() as session:
-                session.add(PipelineRun(status=STATUS_SUCCEEDED, trigger_reason="quarterly", started_at=clock.now))
+                # The real clock, not the fake one: the pipeline stamps the manual run with the real time,
+                # and "rebuilt since" compares the two. A fixed date here stops being "after" it once the
+                # real date passes it.
+                session.add(
+                    PipelineRun(status=STATUS_SUCCEEDED, trigger_reason="quarterly", started_at=datetime.now(timezone.utc))
+                )
                 session.commit()
 
         result = manual_run.execute(run_id, session_factory=factory, runner=inner, config=CONFIG,
