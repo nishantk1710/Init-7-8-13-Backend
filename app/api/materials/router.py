@@ -23,6 +23,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Response
 from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
 from pydantic import BaseModel
 
 from app.api.i13.deps import page
@@ -175,7 +176,6 @@ def export_materials(
             "Max stock",
             "Classification",
             "Stock on hand",
-            "Unit",
         ]
     )
     for row in rows:
@@ -190,8 +190,7 @@ def export_materials(
                 row.reorder_point,
                 row.maximum_stock,
                 _classification_label(row),
-                row.stock_on_hand,
-                row.unit,
+                _stock_cell(sheet, row),
             ]
         )
     out = BytesIO()
@@ -218,6 +217,17 @@ def _loaded() -> MaterialList:
             else "The materials list is still loading from SAP. Try again in a minute."
         )
         raise HTTPException(status_code=503, detail=detail, headers={"Retry-After": str(RETRY_AFTER_SECONDS)}) from None
+
+
+def _stock_cell(sheet, row: materials_list.MaterialStock) -> WriteOnlyCell:
+    """Stock on hand as a number that reads ``573,623 KG``: the unit is in the
+    cell's number format, so the value stays numeric (sums, sorts, filters)."""
+    cell = WriteOnlyCell(sheet, value=row.stock_on_hand)
+    unit = (row.unit or "").replace('"', "").strip()
+    if unit:
+        whole = row.stock_on_hand == row.stock_on_hand.to_integral_value()
+        cell.number_format = f'#,##0" {unit}"' if whole else f'#,##0.0##" {unit}"'
+    return cell
 
 
 MOVEMENT_LABEL = {"FAST": "Fast moving", "SLOW": "Slow moving", "NON_MOVING": "Non-moving"}

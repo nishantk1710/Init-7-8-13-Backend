@@ -310,12 +310,20 @@ def test_excel_holds_the_whole_filtered_list(client):
         "Max stock",
         "Classification",
         "Stock on hand",
-        "Unit",
     ]
     assert values[1:] == [
-        ["1000000002", "GREASE, LITHIUM EP2", "1300", "Black Mountain Mining", "VB", "Impact", 4, 12.5, "Non-OAR → Slow moving", 3, "KG"],
-        ["1000000003", "BOLT, HEX M12", "1300", "Black Mountain Mining", None, None, None, None, "Non-OAR → Non-moving", 0, None],
+        ["1000000002", "GREASE, LITHIUM EP2", "1300", "Black Mountain Mining", "VB", "Impact", 4, 12.5, "Non-OAR → Slow moving", 3],
+        ["1000000003", "BOLT, HEX M12", "1300", "Black Mountain Mining", None, None, None, None, "Non-OAR → Non-moving", 0],
     ]
+    # The unit lives in the stock cell's number format, so the value stays a number; no unit, no suffix.
+    assert [sheet.cell(row=i, column=10).number_format for i in (2, 3)] == ['#,##0" KG"', "General"]
+    assert sheet.max_column == 10
+
+
+def test_excel_stock_with_decimals_keeps_them_and_the_unit(client):
+    sheet = load_workbook(BytesIO(client.get("/api/materials/export.xlsx", params={"classification": "OAR"}).content)).active
+    stock = sheet.cell(row=2, column=10)  # 1000000001 / 1300: 10 + 5.5 EA
+    assert (stock.value, stock.number_format) == (15.5, '#,##0.0##" EA"')
 
 
 def test_list_is_read_once_and_then_served_from_memory(client, started):
