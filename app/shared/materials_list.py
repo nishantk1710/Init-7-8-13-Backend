@@ -23,6 +23,21 @@ The rule
 - **Description**: :mod:`app.shared.material_names` (MAKT English first, then
   ZMM065), looked up per request because that list loads in the background.
 - **Unit**: MARA-MEINS.
+- **MRP type, current ROP, max stock**: MARC-DISMM, MARC-MINBE and MARC-MABST
+  as SAP holds them for the material at that plant; ROP and max are ``None``
+  when MARC has no value.
+- **Criticality**: the tier MARC holds for the material at that plant (MAABC /
+  TMABC), by :func:`app.integrations.criticality.marc.all_entries` -- the
+  Criticality page's rule, so blank in SAP is NORMAL and an unknown code has no
+  tier. When MARC carries no criticality at all, or it cannot be read, every
+  row's criticality is ``None`` and the list is still served.
+- **Movement (NM / SM / FM)**: Initiative 13's aging band
+  (:func:`app.initiatives.i13.movement_metrics.compute_all_movement_metrics`) --
+  days since the last goods issue: fast up to ``i13_aging_fast_max_days``, slow
+  up to ``i13_aging_slow_max_days``, non-moving beyond that or when the material
+  was never issued at the plant. Applied to every row, OAR or not. When the
+  movement history cannot be read, ``movement`` is ``None`` on every row and the
+  list is still served.
 
 Held in memory
 --------------
@@ -55,9 +70,14 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.assistant.material_search import parse_query
+from app.core.criticality import CriticalityNotLoadedError
 from app.core.db import statement_timeout
+from app.initiatives.i13.config import build_i13_config
+from app.initiatives.i13.models import AgingBand
+from app.initiatives.i13.movement_metrics import compute_all_movement_metrics
 from app.initiatives.i8.material_number import normalise
-from app.integrations.sap.postgres_movements import fetch_current_stock
+from app.integrations.criticality import marc as marc_criticality
+from app.integrations.sap.postgres_movements import PostgresMovementRepository, fetch_current_stock
 from app.shared.material_names import material_names
 from app.shared.material_scope import MaterialScope, classify_material_scope
 from app.shared.material_scope.deletion import DELETION_FLAG, exclude_deleted
@@ -78,7 +98,7 @@ QUERY_TIMEOUT_SECONDS = 10 * 60
 ZERO = Decimal(0)
 
 _MARC_QUERY = f"""
-    SELECT material, plant, mrp_type, df_at_plant_level
+    SELECT material, plant, mrp_type, reorder_point, maximum_stock_level, df_at_plant_level
     FROM n_marc
     WHERE material <> '' AND plant <> '' AND {sql_predicate("plant")}
 """
@@ -102,6 +122,16 @@ class MaterialStock:
     classification: Classification
     stock_on_hand: Decimal
     unit: str | None
+    #: MARC-DISMM; ``None`` when blank.
+    mrp_type: str | None = None
+    #: MARC-MINBE, the reorder point.
+    reorder_point: Decimal | None = None
+    #: MARC-MABST, the maximum stock level.
+    maximum_stock: Decimal | None = None
+    #: The criticality tier's value (e.g. ``CRITICAL``); ``None`` when there is none.
+    criticality: str | None = None
+    #: Initiative 13's aging band: ``FAST``, ``SLOW`` or ``NON_MOVING``; ``None`` when unreadable.
+    movement: str | None = None
 
     @property
     def plant_name(self) -> str | None:
@@ -119,6 +149,9 @@ class Filters:
     search: str | None = None
     plant: str | None = None
     classification: Classification | None = None
+    mrp_type: str | None = None
+    criticality: str | None = None
+    movement: str | None = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +159,14 @@ class Counts:
     total: int
     oar: int
     non_oar: int
+    #: Rows per movement band (the FM / SM / NM choices).
+    fast: int
+    slow: int
+    non_moving: int
+    #: ``{MRP type: rows}`` for the MRP type choice, blank types left out.
+    mrp_types: dict[str, int]
+    #: ``{criticality tier: rows}`` for the criticality choice, no-tier rows left out.
+    criticalities: dict[str, int]
 
 
 class NotLoaded(Exception):
@@ -161,7 +202,11 @@ def build(db: Session) -> MaterialList:
         mara = _mara(db)
         read_mara = time.monotonic()
         stock = fetch_current_stock(db)
-    read_mard = time.monotonic()
+        read_mard = time.monotonic()
+        tiers = _criticalities(db)
+        read_tiers = time.monotonic()
+        bands = _movement_bands(db)
+    read_bands = time.monotonic()
 
     skip_deleted = exclude_deleted()
     rows: dict[tuple[str, str], MaterialStock] = {}
@@ -172,21 +217,29 @@ def build(db: Session) -> MaterialList:
         held = mara.get(material)
         if skip_deleted and (_flagged(r.df_at_plant_level) or (held is not None and held.deleted)):
             continue
+        mrp_type = (r.mrp_type or "").strip()
         rows[material, plant] = MaterialStock(
             material=material,
             plant=plant,
             classification=(
                 Classification.OAR
-                if classify_material_scope((r.mrp_type or "").strip()) is MaterialScope.OAR
+                if classify_material_scope(mrp_type) is MaterialScope.OAR
                 else Classification.NON_OAR
             ),
             stock_on_hand=stock.get((material, plant), ZERO),
             unit=held.unit if held is not None else None,
+            mrp_type=mrp_type.upper() or None,
+            reorder_point=_quantity(r.reorder_point),
+            maximum_stock=_quantity(r.maximum_stock_level),
+            criticality=tiers.get((material, plant)),
+            # Read fine but no issue ever posted at this plant: non-moving, as in I13.
+            movement=None if bands is None else bands.get((material, plant), AgingBand.NON_MOVING.value),
         )
     ordered = sorted(rows.values(), key=lambda r: (r.material, r.plant))
     logger.info(
-        "materials list: %d rows; MARC %.1fs (%d rows), MARA %.1fs (%d), MARD %.1fs",
+        "materials list: %d rows; MARC %.1fs (%d rows), MARA %.1fs (%d), MARD %.1fs, criticality %.1fs, movement %.1fs",
         len(ordered), read_marc - started, len(marc), read_mara - read_marc, len(mara), read_mard - read_mara,
+        read_tiers - read_mard, read_bands - read_tiers,
     )
     return MaterialList(rows=tuple(ordered), loaded_at=datetime.now(UTC))
 
@@ -288,14 +341,95 @@ def matching(rows: Iterable[MaterialStock], filters: Filters) -> list[MaterialSt
         rows = [r for r in rows if r.plant == wanted]
     if filters.classification is not None:
         rows = [r for r in rows if r.classification is filters.classification]
+    if filters.movement:
+        wanted_band = filters.movement.strip().upper()
+        rows = [r for r in rows if r.movement == wanted_band]
+    rows = [r for r in rows if _mrp_type_ok(r, filters) and _criticality_ok(r, filters)]
     return _searched(rows, filters.search)
 
 
 def counts(rows: Iterable[MaterialStock], filters: Filters) -> Counts:
-    """Totals for the OAR / Non-OAR choice: every filter but classification."""
-    found = matching(rows, Filters(search=filters.search, plant=filters.plant))
-    oar = sum(1 for r in found if r.classification is Classification.OAR)
-    return Counts(total=len(found), oar=oar, non_oar=len(found) - oar)
+    """Totals for the choices. Each follows every filter but its own: the
+    OAR / Non-OAR / NM / SM / FM choice (one dropdown) ignores classification
+    and movement, the MRP types ignore the MRP type, the criticalities ignore
+    the criticality."""
+    # Search once (the slow part), then narrow in memory for each choice.
+    searched = matching(rows, Filters(search=filters.search, plant=filters.plant))
+
+    def class_ok(r: MaterialStock) -> bool:
+        if filters.classification is not None and r.classification is not filters.classification:
+            return False
+        return not filters.movement or r.movement == filters.movement.strip().upper()
+
+    by_class = [r for r in searched if _mrp_type_ok(r, filters) and _criticality_ok(r, filters)]
+    oar = sum(1 for r in by_class if r.classification is Classification.OAR)
+    bands = _tally(r.movement for r in by_class)
+    mrp_types = _tally(r.mrp_type for r in searched if class_ok(r) and _criticality_ok(r, filters))
+    criticalities = _tally(r.criticality for r in searched if class_ok(r) and _mrp_type_ok(r, filters))
+    return Counts(
+        total=len(by_class),
+        oar=oar,
+        non_oar=len(by_class) - oar,
+        fast=bands.get(AgingBand.FAST.value, 0),
+        slow=bands.get(AgingBand.SLOW.value, 0),
+        non_moving=bands.get(AgingBand.NON_MOVING.value, 0),
+        mrp_types=dict(sorted(mrp_types.items())),
+        criticalities=criticalities,
+    )
+
+
+def _mrp_type_ok(row: MaterialStock, filters: Filters) -> bool:
+    return not filters.mrp_type or row.mrp_type == filters.mrp_type.strip().upper()
+
+
+def _criticality_ok(row: MaterialStock, filters: Filters) -> bool:
+    return not filters.criticality or row.criticality == filters.criticality.strip().upper()
+
+
+def _tally(values: Iterable[str | None]) -> dict[str, int]:
+    found: dict[str, int] = {}
+    for value in values:
+        if value:
+            found[value] = found.get(value, 0) + 1
+    return found
+
+
+def _movement_bands(db: Session) -> dict[tuple[str, str], str] | None:
+    """``{(material, plant): FAST | SLOW | NON_MOVING}`` for every pair with
+    goods-movement history, by Initiative 13's rule. ``None`` when the history
+    cannot be read: the list never fails for it."""
+    try:
+        from app.core.config import get_settings
+
+        config = build_i13_config(get_settings())
+        metrics = compute_all_movement_metrics(
+            PostgresMovementRepository(db),
+            thresholds=config.aging,
+            window_months=config.watch.consumption_window_months,
+        )
+    except Exception:  # movement is one column; the list must still load
+        logger.exception("materials list: goods-movement history could not be read")
+        db.rollback()
+        return None
+    return {(m.material.strip(), m.plant.strip()): m.aging_band.value for m in metrics}
+
+
+def _criticalities(db: Session) -> dict[tuple[str, str], str]:
+    """``{(material, plant): tier}`` from MARC's ABC indicator. Empty when
+    MARC carries no criticality or the read fails: the list never fails for it."""
+    try:
+        entries = marc_criticality.all_entries(db)
+    except CriticalityNotLoadedError:
+        logger.info("materials list: MARC criticality not loaded; the criticality column stays empty")
+        return {}
+    except Exception:  # criticality is one column; the list must still load
+        logger.exception("materials list: MARC criticality could not be read")
+        return {}
+    return {
+        (material.strip(), plant.strip()): entry.tier.value
+        for (material, plant), entry in entries.items()
+        if entry.tier is not None
+    }
 
 
 def _searched(rows: list[MaterialStock], search: str | None) -> list[MaterialStock]:
@@ -312,6 +446,17 @@ def _searched(rows: list[MaterialStock], search: str | None) -> list[MaterialSto
         if all(word in haystack for word in query.words):
             found.append(row)
     return found
+
+
+def _quantity(raw: object) -> Decimal | None:
+    """A MARC quantity (MINBE, MABST) as a Decimal; ``None`` when blank or unreadable."""
+    if raw is None:
+        return None
+    try:
+        text_value = str(raw).strip()
+        return Decimal(text_value) if text_value else None
+    except ArithmeticError:
+        return None
 
 
 def _flagged(raw: str | None) -> bool:

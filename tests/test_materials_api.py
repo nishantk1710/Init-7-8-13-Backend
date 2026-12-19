@@ -8,6 +8,7 @@ inline here unless a test says otherwise.
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from io import BytesIO
 
 import pytest
@@ -17,19 +18,20 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from app.integrations.criticality import marc
 from app.main import app
 from app.shared import materials_list
 
 MARC = [
-    # material, plant, DISMM, MARC-LVORM
-    ("1000000001", "1300", "ND", ""),  # OAR, stock in two storage locations
-    ("1000000001", "1500", "PD", ""),  # OAR, no MARD row at all
-    ("1000000002", "1300", "VB", ""),  # Non-OAR (reorder point)
-    ("1000000003", "1300", "", None),  # Non-OAR (blank DISMM), stock 0 in MARD
-    ("1000000004", "1300", "ND", "X"),  # deleted at this plant
-    ("1000000005", "1300", "PD", ""),  # deleted at client level (MARA)
-    ("1000000005", "1500", "VB", ""),  # ... so at every plant
-    ("1000000006", "9999", "ND", ""),  # out-of-scope plant
+    # material, plant, DISMM, MARC-LVORM, MINBE, MABST, MAABC, TMABC
+    ("1000000001", "1300", "ND", "", "0", "0", "A", "Critical"),  # OAR, stock in two storage locations
+    ("1000000001", "1500", "PD", "", None, None, None, None),  # OAR, no MARD row; blank ABC is Normal
+    ("1000000002", "1300", "VB", "", "4.000", "12.500", "B", "Impact"),  # Non-OAR (reorder point)
+    ("1000000003", "1300", "", None, "", None, "Z", None),  # Non-OAR (blank DISMM), unknown ABC code
+    ("1000000004", "1300", "ND", "X", None, None, "A", "Critical"),  # deleted at this plant
+    ("1000000005", "1300", "PD", "", None, None, None, None),  # deleted at client level (MARA)
+    ("1000000005", "1500", "VB", "", None, None, None, None),  # ... so at every plant
+    ("1000000006", "9999", "ND", "", None, None, None, None),  # out-of-scope plant
 ]
 MARA = [
     # material, MARA-LVORM, MEINS
@@ -48,6 +50,14 @@ MARD = [
     ("1000000003", "1300", "1001", "0"),
     ("1000000004", "1300", "1001", "99"),
 ]
+TODAY = date.today()
+MOVEMENTS = [
+    # material, plant, movement type, posting date (days ago)
+    ("1000000001", "1300", "261", 30),  # issued last month: fast
+    ("1000000002", "1300", "201", 500),  # last issue 500 days ago: slow (365 < d <= 730)
+    ("1000000003", "1300", "101", 10),  # only a receipt, never issued: non-moving
+    # 1000000001 / 1500 has no history at all: non-moving
+]
 NAMES = {
     "1000000001": "BEARING, BALL 6205",
     "1000000002": "GREASE, LITHIUM EP2",
@@ -62,13 +72,32 @@ def engine():
         c.execute(
             text(
                 "CREATE TABLE n_marc (material TEXT, plant TEXT, mrp_type TEXT, mrp_controller TEXT, "
-                "df_at_plant_level TEXT)"
+                "df_at_plant_level TEXT, reorder_point TEXT, maximum_stock_level TEXT, abc_indicator TEXT, "
+                "abc_indicator_text TEXT)"
             )
         )
+        c.execute(
+            text(
+                "CREATE TABLE n_mseg (material TEXT, plant TEXT, movement_type TEXT, quantity TEXT, "
+                "purchase_order TEXT, item TEXT, material_document TEXT, material_doc_year TEXT)"
+            )
+        )
+        c.execute(text("CREATE TABLE n_mkpf (material_document TEXT, material_doc_year TEXT, posting_date TEXT)"))
+        for i, (material, plant, movement_type, days_ago) in enumerate(MOVEMENTS):
+            doc = f"490000{i:04d}"
+            c.execute(
+                text("INSERT INTO n_mseg VALUES (:m, :p, :t, '1', NULL, NULL, :d, '2026')"),
+                dict(m=material, p=plant, t=movement_type, d=doc),
+            )
+            c.execute(
+                text("INSERT INTO n_mkpf VALUES (:d, '2026', :b)"),
+                dict(d=doc, b=(TODAY - timedelta(days=days_ago)).isoformat()),
+            )
         c.execute(text("CREATE TABLE n_mara (material TEXT, df_at_client_level TEXT, base_unit_of_measure TEXT)"))
         c.execute(text("CREATE TABLE n_mard (material TEXT, plant TEXT, storage_location TEXT, unrestricted TEXT)"))
         c.execute(
-            text("INSERT INTO n_marc VALUES (:m, :p, :t, 'X01', :d)"), [dict(zip("mptd", r)) for r in MARC]
+            text("INSERT INTO n_marc VALUES (:m, :p, :t, 'X01', :d, :r, :x, :a, :b)"),
+            [dict(zip("mptdrxab", r)) for r in MARC],
         )
         c.execute(text("INSERT INTO n_mara VALUES (:m, :d, :u)"), [dict(zip("mdu", r)) for r in MARA])
         c.execute(text("INSERT INTO n_mard VALUES (:m, :p, :l, :q)"), [dict(zip("mplq", r)) for r in MARD])
@@ -90,8 +119,10 @@ def started(monkeypatch, engine):
         materials_list, "material_names", lambda materials: {m: NAMES[m] for m in materials if m in NAMES}
     )
     materials_list.clear_cache()
+    marc.clear_cache()
     yield threads
     materials_list.clear_cache()
+    marc.clear_cache()
 
 
 @pytest.fixture
@@ -132,7 +163,85 @@ def test_row_carries_description_plant_name_classification_and_unit(client):
         "classification": "OAR",
         "stock_on_hand": "15.500",
         "unit": "EA",
+        "mrp_type": "ND",
+        "reorder_point": "0",
+        "maximum_stock": "0",
+        "criticality": "CRITICAL",
+        "movement": "FAST",
     }
+
+
+def test_movement_band_follows_i13_days_since_last_issue(client):
+    rows = {(r["material"], r["plant"]): r["movement"] for r in client.get("/api/materials").json()}
+    assert rows == {
+        ("1000000001", "1300"): "FAST",
+        ("1000000001", "1500"): "NON_MOVING",
+        ("1000000002", "1300"): "SLOW",
+        ("1000000003", "1300"): "NON_MOVING",
+    }
+
+
+def test_movement_filter_and_counts(client):
+    assert keys(client.get("/api/materials", params={"movement": "slow"}).json()) == [("1000000002", "1300")]
+    body = client.get("/api/materials/counts").json()
+    assert (body["fast"], body["slow"], body["non_moving"]) == (1, 1, 2)
+    # The one All / OAR / Non-OAR / NM / SM / FM dropdown does not zero its own options.
+    oar = client.get("/api/materials/counts", params={"classification": "OAR"}).json()
+    assert (oar["total"], oar["oar"], oar["non_oar"]) == (4, 2, 2)
+    assert (oar["fast"], oar["slow"], oar["non_moving"]) == (1, 1, 2)
+    assert oar["mrp_types"] == {"ND": 1, "PD": 1}  # ... while the other dropdowns follow it
+    fast = client.get("/api/materials/counts", params={"movement": "FAST"}).json()
+    assert (fast["fast"], fast["slow"], fast["non_moving"]) == (1, 1, 2)
+    assert fast["mrp_types"] == {"ND": 1}
+
+
+def test_list_still_loads_when_movement_history_is_unreadable(client, engine):
+    with engine.begin() as c:
+        c.execute(text("DROP TABLE n_mkpf"))
+    rows = client.get("/api/materials").json()
+    assert len(rows) == 4
+    assert {r["movement"] for r in rows} == {None}
+
+
+def test_criticality_comes_from_marc_blank_is_normal_and_unknown_is_none(client):
+    rows = {(r["material"], r["plant"]): r["criticality"] for r in client.get("/api/materials").json()}
+    assert rows == {
+        ("1000000001", "1300"): "CRITICAL",
+        ("1000000001", "1500"): "NORMAL",
+        ("1000000002", "1300"): "IMPACT",
+        ("1000000003", "1300"): None,
+    }
+
+
+def test_criticality_filter_and_counts(client):
+    assert keys(client.get("/api/materials", params={"criticality": "impact"}).json()) == [("1000000002", "1300")]
+    body = client.get("/api/materials/counts").json()
+    assert body["criticalities"] == {"CRITICAL": 1, "NORMAL": 1, "IMPACT": 1}
+    oar = client.get("/api/materials/counts", params={"classification": "OAR", "criticality": "CRITICAL"}).json()
+    assert oar["criticalities"] == {"CRITICAL": 1, "NORMAL": 1}
+    assert (oar["total"], oar["oar"], oar["non_oar"]) == (1, 1, 0)
+    assert oar["mrp_types"] == {"ND": 1}
+
+
+def test_list_still_loads_when_marc_has_no_criticality(client, engine):
+    with engine.begin() as c:
+        c.execute(text("UPDATE n_marc SET abc_indicator = NULL, abc_indicator_text = NULL"))
+    rows = client.get("/api/materials").json()
+    assert len(rows) == 4
+    assert {r["criticality"] for r in rows} == {None}
+
+
+def test_mrp_type_rop_and_max_come_from_marc_and_blank_is_none(client):
+    rows = {(r["material"], r["plant"]): r for r in client.get("/api/materials").json()}
+    vb = rows[("1000000002", "1300")]
+    assert (vb["mrp_type"], vb["reorder_point"], vb["maximum_stock"]) == ("VB", "4.000", "12.500")
+    blank = rows[("1000000003", "1300")]
+    assert (blank["mrp_type"], blank["reorder_point"], blank["maximum_stock"]) == (None, None, None)
+
+
+def test_mrp_type_filter(client):
+    assert keys(client.get("/api/materials", params={"mrp_type": "pd"}).json()) == [("1000000001", "1500")]
+    assert keys(client.get("/api/materials", params={"mrp_type": "VB"}).json()) == [("1000000002", "1300")]
 
 
 def test_blank_unit_and_unknown_name_are_none(client):
@@ -173,16 +282,39 @@ def test_counts_ignore_classification_but_follow_the_other_filters(client):
     assert (in_1300["total"], in_1300["oar"], in_1300["non_oar"]) == (3, 1, 2)
 
 
+def test_mrp_type_counts_follow_classification_and_classification_counts_follow_mrp_type(client):
+    body = client.get("/api/materials/counts").json()
+    assert body["mrp_types"] == {"ND": 1, "PD": 1, "VB": 1}
+    oar = client.get("/api/materials/counts", params={"classification": "OAR"}).json()
+    assert oar["mrp_types"] == {"ND": 1, "PD": 1}
+    assert (oar["total"], oar["oar"], oar["non_oar"]) == (4, 2, 2)
+    vb = client.get("/api/materials/counts", params={"mrp_type": "VB"}).json()
+    assert (vb["total"], vb["oar"], vb["non_oar"]) == (1, 0, 1)
+    assert vb["mrp_types"] == {"ND": 1, "PD": 1, "VB": 1}
+
+
 def test_excel_holds_the_whole_filtered_list(client):
     response = client.get("/api/materials/export.xlsx", params={"classification": "NON_OAR"})
     assert response.status_code == 200
     assert response.headers["content-disposition"].startswith('attachment; filename="materials-stock-')
     sheet = load_workbook(BytesIO(response.content)).active
     values = [list(r) for r in sheet.iter_rows(values_only=True)]
-    assert values[0] == ["Material", "Description", "Plant", "Plant name", "Classification", "Stock on hand", "Unit"]
+    assert values[0] == [
+        "Material",
+        "Description",
+        "Plant",
+        "Plant name",
+        "MRP type",
+        "Criticality",
+        "Current ROP",
+        "Max stock",
+        "Classification",
+        "Stock on hand",
+        "Unit",
+    ]
     assert values[1:] == [
-        ["1000000002", "GREASE, LITHIUM EP2", "1300", "Black Mountain Mining", "Non-OAR", 3, "KG"],
-        ["1000000003", "BOLT, HEX M12", "1300", "Black Mountain Mining", "Non-OAR", 0, None],
+        ["1000000002", "GREASE, LITHIUM EP2", "1300", "Black Mountain Mining", "VB", "Impact", 4, 12.5, "Non-OAR → Slow moving", 3, "KG"],
+        ["1000000003", "BOLT, HEX M12", "1300", "Black Mountain Mining", None, None, None, None, "Non-OAR → Non-moving", 0, None],
     ]
 
 
