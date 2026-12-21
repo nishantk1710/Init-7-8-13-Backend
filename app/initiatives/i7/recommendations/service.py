@@ -195,6 +195,18 @@ def _to_row(
         "safety_stock_delta": impact.safety_stock.delta if impact.safety_stock else None,
         "rop_delta": impact.reorder_point.delta if impact.reorder_point else None,
         "max_stock_delta": impact.maximum_stock.delta if impact.maximum_stock else None,
+        "sizing_method_requested": built.sizing_method_requested,
+        "sizing_method_used": built.sizing_method_used,
+        "sizing_model_type": built.sizing_model_type,
+        "sizing_model_version": built.sizing_model_version,
+        "sizing_fallback_reason": (built.sizing_fallback_reason or "")[:200] or None,
+        "sizing_history_tier": built.sizing_history_tier,
+        "sizing_demand_pattern": built.sizing_demand_pattern,
+        "sizing_lead_time_source": built.sizing_lead_time_source,
+        "sizing_review_flags": ";".join(built.sizing_review_flags)[:200] or None,
+        "sizing_action": built.sizing_action,
+        "insurance_min_rop": built.insurance_min_rop,
+        "insurance_min_max": built.insurance_min_max,
         "status": built.status.value,
         "chain_index": 0,
         "adjustment_count": 0,
@@ -287,7 +299,16 @@ def generate_recommendations(
                         continue
                     built.append(builder.build_normal_recommendation(row, policy))
 
-            if oar_run_id is not None:
+            if policy.oar_sizing.method != "similarity":
+                # The material's own usage (oar_statistic / oar_model). Every OAR material-plant of the feature store is
+                # sized, whether or not a similarity run covered it; a held (in approval, awaiting SAP) one is left alone
+                # exactly as on the similarity path.
+                own_rows = [row for row in repository.load_own_usage_inputs(session, oar_run_id) if not is_held(row)]
+                series = repository.load_effective_series(session, own_rows) if policy.oar_sizing.method == "oar_model" or policy.oar_sizing.shadow else {}
+                for row in own_rows:
+                    key = (row.sap_material_number, row.sap_plant_code)
+                    built.append(builder.build_own_usage_recommendation(row, policy, series.get(key)))
+            elif oar_run_id is not None:
                 oar_rows = [
                     row
                     for row in repository.load_oar_inputs(session, oar_run_id)

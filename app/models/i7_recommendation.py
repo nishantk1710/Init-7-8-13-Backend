@@ -192,6 +192,36 @@ class Recommendation(Base):
     max_stock_delta: Mapped[Decimal | None] = mapped_column(QUANTITY, nullable=True)
 
     # --- Manual Min-Max conversion request ----------------------------------------
+    # --- How the proposed ROP and Max were sized (docs/i07_oar_sizing_methods.md) -----------------------------------
+    # OAR rows only. NULL on a stock item, and on an OAR row stored before the sizing methods existed (which was made by
+    # ``similarity``).
+    sizing_method_requested: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    """``I7_OAR_SIZING_METHOD`` when the row was made."""
+    sizing_method_used: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    """The method that actually answered: ``similarity``, ``oar_statistic`` or ``oar_model`` (the fallback chain can end below
+    the one requested)."""
+    sizing_model_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    """``ses`` / ``sba`` / ``lightgbm`` when a model answered."""
+    sizing_model_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    """The artifact a model answered from (LightGBM); NULL for SES and SBA, which have no artifact."""
+    sizing_fallback_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    """Every step down the fallback chain, in order, ``;``-separated."""
+    sizing_history_tier: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    sizing_demand_pattern: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    sizing_lead_time_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    sizing_review_flags: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    """``;``-separated review flags (``MAX_ABOVE_12M_USAGE``, ``CRITICALITY_REVIEW``, ``MODEL_DIVERGES_FROM_STATISTIC``)."""
+    sizing_action: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    """``CRITICALITY_REVIEW`` when a reviewer has to decide about the material's criticality."""
+
+    insurance_min_rop: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    insurance_min_max: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    """The insurance minimum offered to the reviewer of a CRITICALITY_REVIEW row (policy values when it was made)."""
+    criticality_review_choice: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    """``NORMAL`` or ``INSURANCE_MINIMUM``: the reviewer's choice. A CRITICALITY_REVIEW row cannot be submitted without one."""
+    criticality_review_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    criticality_review_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     manually_converted: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     """True once a user asked to convert a NOT_ELIGIBLE OAR material to Min-Max ordering. It is a separate
     fact from ``conversion_eligibility``, which stays the rule's own verdict: the two together say "the rule

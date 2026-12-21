@@ -18,6 +18,7 @@ from app.initiatives.i7.oar.sizing.registry import (
     registered_methods,
     sizer_for,
     sizer_for_policy,
+    similarity_run_needed,
 )
 from app.initiatives.i7.oar.sizing import similarity as _similarity  # noqa: F401  (registers "similarity")
 from app.initiatives.i7.oar.sizing import statistic as _statistic  # noqa: F401  (registers "oar_statistic")
@@ -41,4 +42,5 @@ __all__ = [
     "registered_methods",
     "sizer_for",
     "sizer_for_policy",
+    "similarity_run_needed",
 ]

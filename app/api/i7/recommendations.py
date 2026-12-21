@@ -221,6 +221,18 @@ HISTORY_VISIBLE_STATUSES = ("SUFFICIENT", "NO_HISTORY", "MISSING_DATA")
 window is unusable) is listed, as NOT_EVALUABLE with its reason: hiding it would hide a data problem that blocks every row."""
 
 
+def _own_usage_row():
+    """An OAR row made by ``oar_statistic`` or ``oar_model``. Its visibility follows its history TIER (below), not the
+    similarity path's ``history_status`` rule, which would hide every COLD_START material -- exactly the sparse materials
+    that method sizes. A row with no method (stored before the sizing methods existed) is a ``similarity`` row."""
+    # ``is_not(None)`` first: ``NULL IN (...)`` is NULL, and a NULL inside the ``not_`` of ``history_visible`` would drop rows
+    # that must stay (every row stored before the sizing methods existed has no method).
+    return and_(
+        Recommendation.sizing_method_used.is_not(None),
+        Recommendation.sizing_method_used.in_(("oar_statistic", "oar_model")),
+    )
+
+
 def history_visible():
     """The application's visibility rule for OAR rows by Phase 3 history -- separate from whether a recommendation was
     made and from the conversion verdict.
@@ -245,12 +257,25 @@ def history_visible():
         Recommendation.is_oar.is_not(None),
         Recommendation.is_oar,
         Recommendation.status.in_(PRE_WORKFLOW_STATUSES),
+        not_(_own_usage_row()),
         or_(
             Recommendation.history_status.is_(None),
             Recommendation.history_status.not_in(HISTORY_VISIBLE_STATUSES),
         ),
     )
-    return not_(hidden)
+    # An own-usage row is hidden only when it has nothing to show and nobody needs to act on it: a material with no usable
+    # history (NONE or TOO_NEW) that is not waiting for a criticality review. It comes back by itself once the history
+    # grows. A sized row, a MISSING_DATA one (a data problem to show) and a review row are listed.
+    hidden_own_usage = and_(
+        Recommendation.is_oar.is_not(None),
+        Recommendation.is_oar,
+        Recommendation.status.in_(PRE_WORKFLOW_STATUSES),
+        _own_usage_row(),
+        Recommendation.sizing_history_tier.is_not(None),
+        Recommendation.sizing_history_tier.in_(("NONE", "TOO_NEW")),
+        Recommendation.sizing_action.is_(None),
+    )
+    return not_(or_(hidden, hidden_own_usage))
 
 
 def _listed_in_app(*, include_cold_start: bool = False):
@@ -279,6 +304,8 @@ def _not_cold_start():
     return or_(
         Recommendation.history_status.is_(None),
         Recommendation.history_status != "COLD_START",
+        # An own-usage row has its own rule (``history_visible``): SPARSE materials are COLD_START and are sized.
+        _own_usage_row(),
     )
 
 

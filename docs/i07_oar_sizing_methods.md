@@ -258,6 +258,14 @@ functions are rewritten on top of it), with a regression test that their final r
 
 ### C3. LightGBM
 
+**Decisions approved for Phase 4** (parked until `lightgbm` imports on the build machine: macOS needs `libomp`):
+
+1. **Extend `forecasting/lightgbm_model.py`, do not alter it.** It trains next-month demand at the highest signed service level on demand-only features (`demand-only-1`) and feeds stock-item forecasting. C3 needs a different target (lead-time demand over `H = ceil(Lm)` months), a quantile per service level, a Tweedie point model and more features, so a second feature version `lead-time-demand-1` is added (it calls the existing `build_features` for its demand group and appends the rest), with a separate trainer and scorer. A regression test pins that the `demand-only-1` features and outputs do not change.
+2. **Artifacts live in a new table `i7_oar_lightgbm_model`** (nothing is saved today): version, training window, feature list, metrics, seed, gate result, model count, and the model text (`booster.model_to_string()`). Training is a separate entry point, not part of a pipeline run. An optional setting `I7_OAR_LIGHTGBM_MODEL_VERSION` pins a version; the default is the latest artifact whose gate passed.
+3. **One quantile model per distinct signed service level, plus one Tweedie model.** The count is reported with the metrics.
+4. **An approved artifact is one whose saved gate passed AND `I7_OAR_LIGHTGBM_ENABLED=true`** (the human switch). With no artifact, or a failing gate, `auto` falls back along the chain and records it (`LIGHTGBM_NOT_AVAILABLE` until Phase 4 exists).
+5. Fewer than `exact_tail_below_events` expected events in the lead time: the exact statistic ROP, recorded in `fallback_reason`, for LightGBM too.
+
 Reuse `forecasting/lightgbm_model.py` (global pooled model, one training step, quantile from the service level, training refuses
 with `NOT_EVALUABLE_SERVICE_LEVEL_UNSET` when it is unsigned). Planned extensions, all behind `I7_OAR_LIGHTGBM_ENABLED=false`:
 
@@ -470,7 +478,32 @@ Decisions taken where the spec was silent, to confirm:
 - A ROP is at least 1 whenever there is demand (sign-off item 14 in section 3).
 - **SBA is limited to materials expecting at least one demand event in the lead time** (`exact_tail_below_events`). The effect is that for many real slow movers, whose lead time is shorter than their interval between demands, `oar_model` will answer through `oar_statistic`. The Phase 7 report should show how often. Without the limit the pump liner got ROP 2 / Max 4 from SBA when its two issues fell early in the year, and ROP 1 / Max 2 from the statistic when they fell late.
 
-## 17. What each phase touches (for planning)
+## 17. Phase 5 as built (the methods in the pipeline)
+
+The default is still `similarity`, and a saved-fixture test (`tests/i7/test_oar_sizing_pipeline_similarity.py`, 48 rows captured before this phase) proves a similarity row is column-for-column what it was, formula version included.
+
+| Area | What exists |
+| --- | --- |
+| Generation | `recommendations/service.py::generate_recommendations` branches on `oar_sizing.method`. `similarity`: the donor path, untouched. Otherwise every OAR material-plant of the feature store (`repository.load_own_usage_inputs`, a LEFT JOIN to the donor result) goes through `builder.build_own_usage_recommendation`, which calls `sizer_for_policy(policy)` and maps the `SizingResult` onto a row. A material the similarity run did not cover is still sized. For `oar_model` the effective-window series is loaded in one grouped read (`load_effective_series`). Held rows (in approval, awaiting SAP) are skipped before anything is built, exactly as on the similarity path. |
+| History | `history_gate_reason` is unchanged and used only by `similarity`. The own-usage methods use Section D: no value and `CRITICALITY_REVIEW` for a critical material with NONE or TOO_NEW history, `INSUFFICIENT_HISTORY` otherwise. |
+| Row identity | **The method and a hash of all of `oar_sizing` are in the formula version**: `+oar-size:<method>:<8 hex>` (`types.sizing_identity`), so switching a method, or any of its settings, writes new rows and never reuses an old one. `similarity` has no suffix: its rows keep today's identity. **`RECOMMENDATION_FORMULA_VERSION` is deliberately not bumped** (see below). |
+| Columns | `i7_recommendation.sizing_method_requested`, `_used`, `_model_type`, `_model_version`, `_fallback_reason`, `_history_tier`, `_demand_pattern`, `_lead_time_source`, `_review_flags`, `_action`; `insurance_min_rop`, `insurance_min_max`; `criticality_review_choice`, `_by`, `_at`. All nullable; NULL means a row stored before the methods (made by `similarity`). Similarity rows now say `similarity` in the first two. Migration `d1a5c7e3b902`. |
+| Safety stock | An own-usage row stores `recommended_safety_stock = 0`; the expected-impact figures show no safety-stock change. |
+| Shadow | `I7_OAR_SIZING_SHADOW`: when an own-usage method is selected, the other methods' status, ROP and Max go into the trace (`shadow_<method>_*`), and the stored similarity result (`shadow_similarity_*`, with its OAR run id) when a donor run covered the material. A shadow that raises is recorded as `ERROR:<type>` and never fails the row. **Under `similarity` shadow adds nothing**, so a default row is untouched. |
+| OAR stage | `sizing.similarity_run_needed(policy)`: the donor search runs when the method is `similarity`, or shadow, or the donor reference is on. With none of the three the pipeline skips the `oar` stage (the slowest) and logs it. |
+| Donor reference | `I7_OAR_DONOR_FALLBACK_ENABLED`: on a CRITICALITY_REVIEW row only, `donor_reference_rop` / `_max` and a label in the trace. Never a recommended value. |
+| Criticality review | A review row is NOT_EVALUABLE with `sizing_action = CRITICALITY_REVIEW`, no ROP or Max, and the insurance minimum on offer. `ledger.submit_for_approval` refuses it with a clear message until `ledger.choose_criticality_review` has recorded a choice: `NORMAL` (not a production stopper: the row is closed as REJECTED, its criticality is to be changed to Normal by the usual process and it stays on OAR) or `INSURANCE_MINIMUM` (the offered ROP and Max become the recommended values, safety stock 0, the row is READY_FOR_REVIEW and goes into the OAR chain like any other). Nothing is pre-selected. Ledger action `CRIT_REVIEW`. A sized SPARSE critical row carries the flag but is not held back. **The API to make the choice is Phase 6.** |
+| Lists | `history_visible` and `_not_cold_start` decide an own-usage row by its tier, not by `history_status` (which would hide every SPARSE material, all COLD_START): sized, MISSING_DATA and review rows are listed; a NONE or TOO_NEW row that is not a review is not (it returns by itself as history grows). Rows with no method keep the old rule. |
+| Similar materials | Removing or restoring a similar material is refused for an own-usage row (`NOT_AN_OAR_RECOMMENDATION`), and `sync_recommendations` never rebuilds one from a donor target. |
+
+Decisions taken where the spec was silent, to confirm:
+
+- **`RECOMMENDATION_FORMULA_VERSION` is not bumped.** The spec says to bump it, but a bump re-keys every row (stock items too), so the next run would rewrite and re-explain through the AI every similarity and stock row for no change in them; the in-code design already avoids that with per-category suffixes (`+oar-no-ss`, `+stock-no-ss`). The method suffix gives own-usage rows a new identity, and similarity rows keep theirs. One line in `types.py` bumps it if you want it anyway.
+- **Shadow is off under `similarity`** even when `I7_OAR_SIZING_SHADOW` is true (its default), because the default row must stay identical to today's.
+- **Own-usage rows have `oar_run_id = NULL`** (not derived from a similarity run), so a new similarity run does not give an unchanged own-usage row a new identity.
+- A reviewer choosing `NORMAL` closes the row as REJECTED; that is the closest existing state, and the criticality change itself happens outside I07.
+
+## 18. What each phase touches (for planning)
 
 | Phase | Backend files likely touched |
 | --- | --- |

@@ -201,6 +201,14 @@ def _stage_callables() -> dict[str, Callable[[], object]]:
     }
 
 
+class _Skipped:
+    """What a stage that had nothing to do returns: it succeeded, and it ran no job of its own."""
+
+    status = STATUS_SUCCEEDED
+    error = None
+    run_id = None
+
+
 def _with_oar_model(run_oar_similarity: Callable[[], object]) -> Callable[[], object]:
     """The OAR stage, preceded by loading the text model -- on every run, quarterly or manual.
 
@@ -211,6 +219,13 @@ def _with_oar_model(run_oar_similarity: Callable[[], object]) -> Callable[[], ob
 
     def stage():
         from app.core.config import get_settings
+        from app.initiatives.i7.oar.sizing import similarity_run_needed
+        from app.initiatives.i7.policy.dev_fixtures import default_policy
+
+        if not similarity_run_needed(default_policy()):
+            # An own-usage sizing method with no shadow comparison and no donor reference: nothing would read the search.
+            logger.info("oar stage skipped: the sizing method does not use similar materials (see I7_OAR_SIZING_*)")
+            return _Skipped()
         from app.initiatives.i7.oar.text_similarity import ensure_model_loaded
 
         settings = get_settings()

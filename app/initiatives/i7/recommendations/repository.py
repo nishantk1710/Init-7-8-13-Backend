@@ -385,6 +385,67 @@ def load_feature_lead_times(session: Session, feature_run_id: int) -> dict:
     return lead_times
 
 
+_OAR_OWN_USAGE_SQL = """
+    SELECT f.sap_material_number, f.sap_plant_code, f.history_status, f.criticality,
+           f.non_zero_periods, f.consumption_count_12m, f.demand_class, f.feature_run_id, f.oar_scope,
+           f.current_safety_stock, f.current_reorder_point, f.current_maximum_stock, f.unit_price,
+           f.lead_time_days, f.planned_delivery_time_days,
+           f.oar_history_tier, f.oar_age_source, f.oar_window_start, f.oar_window_months, f.oar_demand_months,
+           f.oar_issue_events, f.oar_total_qty, f.oar_mean_monthly_qty, f.oar_std_monthly_qty,
+           f.oar_mean_nonzero_qty, f.oar_std_nonzero_qty, f.oar_adi, f.oar_cv_squared, f.oar_demand_pattern,
+           f.oar_mean_issue_size, f.oar_p75_issue_size, f.oar_max_issue_size, f.oar_issue_size_source,
+           f.oar_lead_time_days, f.oar_lead_time_source, f.oar_sigma_lead_time_days,
+           t.oar_run_id, t.status, t.confidence, t.neighbour_count, t.best_similarity,
+           t.estimate_status, t.safety_stock AS oar_safety_stock, t.rop AS oar_rop, t.max_stock AS oar_max_stock
+      FROM i7_material_feature f
+      LEFT JOIN i7_oar_target t
+        ON t.sap_material_number = f.sap_material_number
+       AND t.sap_plant_code = f.sap_plant_code
+       AND t.oar_run_id = :oar_run_id
+     WHERE f.oar_scope = 'IN_SCOPE'
+"""
+# Every OAR material-plant of the feature store, with its own-usage columns, and -- when an OAR run exists -- the similarity
+# result stored for it (LEFT JOIN: a material the similarity run did not cover is still sized from its own usage). The
+# similarity columns are only a shadow comparison and a labelled reference; the own-usage methods never size from them.
+
+
+def load_own_usage_inputs(session: Session, oar_run_id: int | None):
+    """Every OAR material-plant with its ``oar_*`` own-usage columns, for ``oar_statistic`` and ``oar_model``.
+
+    ``oar_run_id`` may be ``None`` (no similarity run): the similarity columns are then all NULL.
+    """
+    return list(session.execute(text(_OAR_OWN_USAGE_SQL), {"oar_run_id": oar_run_id}))
+
+
+def load_effective_series(session: Session, rows) -> dict:
+    """``{(material, plant): monthly series}`` over each row's effective window, for the ``oar_model`` sizer.
+
+    The window comes from the row's own ``oar_window_start`` / ``oar_window_months`` (stored by the feature build), so the
+    series is the one its statistics were computed over. One grouped read of staging, not one per material. A row with no
+    window (an unusable demand window) gets no series.
+    """
+    from app.initiatives.i7.features import oar_window
+
+    spans = {}
+    for row in rows:
+        start, months = getattr(row, "oar_window_start", None), getattr(row, "oar_window_months", None)
+        if start is None or not months:
+            continue
+        end = oar_window.first_of_month(start)
+        for _ in range(months - 1):
+            end = date(end.year + (end.month == 12), end.month % 12 + 1, 1)
+        spans[(row.sap_material_number, row.sap_plant_code)] = oar_window.EffectiveWindow(
+            oar_window.first_of_month(start), end, months, oar_window.AgeSource.ASSUMED
+        )
+    if not spans:
+        return {}
+    monthly = load_monthly_consumption(session, min(w.start for w in spans.values()), max(w.end for w in spans.values()))
+    return {
+        key: oar_window.monthly_series([(period, qty, None) for period, qty in monthly.get(key, {}).items()], window)
+        for key, window in spans.items()
+    }
+
+
 def load_uncovered_oar_targets(session: Session, oar_run_id: int):
     """OAR material-plants with no Phase 6 result at all -- the feature
     store and OAR runs can drift apart if OAR has not been re-run since the

@@ -249,7 +249,7 @@ def test_the_migration_adds_exactly_the_model_columns():
         assert type(model[name].type) is type(column_type), name
 
 
-def test_the_migration_follows_the_current_head_and_is_the_only_head():
+def test_the_migration_follows_its_parent_and_the_tree_has_one_head():
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
@@ -257,7 +257,8 @@ def test_the_migration_follows_the_current_head_and_is_the_only_head():
     config.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "alembic"))
     script = ScriptDirectory.from_config(config)
     assert script.get_revision("c9e4b27a6d51").down_revision == "a7d2f1b64c09"
-    assert script.get_heads() == ["c9e4b27a6d51"]
+    (head,) = script.get_heads()  # one head; later migrations may sit on top of this one
+    assert "c9e4b27a6d51" in [revision.revision for revision in script.iterate_revisions(head, "base")]
 
 
 def test_the_issue_line_table_has_the_indexes_the_queries_need():

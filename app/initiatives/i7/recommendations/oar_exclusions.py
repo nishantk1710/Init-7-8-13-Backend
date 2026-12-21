@@ -24,7 +24,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -96,6 +96,9 @@ def edit_block_reason(recommendation: Recommendation) -> str | None:
     """Why this recommendation's similar materials cannot be changed now, or ``None`` if they can."""
     if not recommendation.is_oar or recommendation.oar_run_id is None:
         return "This recommendation was not sized from similar materials."
+    if recommendation.sizing_method_used not in (None, "similarity"):
+        # Sized from the material's own usage: no similar material drove its numbers, so removing one changes nothing.
+        return "This recommendation was sized from the material's own usage, not from similar materials."
     if recommendation.status not in EDITABLE_STATUSES:
         return (
             "Similar materials can only be changed before a recommendation is submitted or while it is "
@@ -111,7 +114,11 @@ def _clean_actor(actor_id: str) -> str:
 def _require_editable(recommendation: Recommendation) -> None:
     reason = edit_block_reason(recommendation)
     if reason is not None:
-        not_oar = not recommendation.is_oar or recommendation.oar_run_id is None
+        not_oar = (
+            not recommendation.is_oar
+            or recommendation.oar_run_id is None
+            or recommendation.sizing_method_used not in (None, "similarity")
+        )
         raise OarExclusionError(
             409,
             "NOT_AN_OAR_RECOMMENDATION" if not_oar else "RECOMMENDATION_NOT_EDITABLE",
@@ -433,7 +440,13 @@ def sync_recommendations(session: Session, oar_run_id: int, policy: PolicyDocume
             & (OarTargetResult.sap_material_number == Recommendation.sap_material_number)
             & (OarTargetResult.sap_plant_code == Recommendation.sap_plant_code),
         )
-        .where(Recommendation.oar_run_id == oar_run_id, Recommendation.is_oar, has_exclusion)
+        .where(
+            Recommendation.oar_run_id == oar_run_id,
+            Recommendation.is_oar,
+            # Only rows the similarity method made: an own-usage row must never be rebuilt from a target's donor numbers.
+            or_(Recommendation.sizing_method_used.is_(None), Recommendation.sizing_method_used == "similarity"),
+            has_exclusion,
+        )
     ).all()
 
     rebuilt = 0

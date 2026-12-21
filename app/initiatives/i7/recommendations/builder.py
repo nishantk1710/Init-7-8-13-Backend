@@ -116,6 +116,20 @@ class BuiltRecommendation:
     when the recommendation itself is NOT_EVALUABLE, so the similarity work is
     never discarded merely because it could not be weighted into a number."""
 
+    # How the ROP and Max were sized (``oar.sizing``). OAR rows only; ``None`` on a stock item.
+    sizing_method_requested: str | None = None
+    sizing_method_used: str | None = None
+    sizing_model_type: str | None = None
+    sizing_model_version: str | None = None
+    sizing_fallback_reason: str | None = None
+    sizing_history_tier: str | None = None
+    sizing_demand_pattern: str | None = None
+    sizing_lead_time_source: str | None = None
+    sizing_review_flags: tuple[str, ...] = ()
+    sizing_action: str | None = None
+    insurance_min_rop: int | None = None
+    insurance_min_max: int | None = None
+
 
 SUFFICIENT_HISTORY = "SUFFICIENT"
 NO_HISTORY = "NO_HISTORY"
@@ -234,6 +248,7 @@ def history_blocked_recommendation(row: Any, policy: PolicyDocument, reason: str
         policy_version=policy.policy_version,
         oar_similarity_status="NOT_AVAILABLE",
         oar_estimate_status=None,
+        **_SIMILARITY_SIZING,
     )
 
 
@@ -778,6 +793,220 @@ def build_oar_recommendation(
         policy_version=policy.policy_version,
         oar_similarity_status=oar_similarity_status,
         oar_estimate_status=oar_estimate_status,
+        **_SIMILARITY_SIZING,
+    )
+
+
+_SIMILARITY_SIZING = dict(sizing_method_requested="similarity", sizing_method_used="similarity")
+"""What a row made by the donor-material path says about how it was sized. By construction: these builders are the
+``similarity`` method, whatever ``I7_OAR_SIZING_METHOD`` says now (a recalculation after a similar material was removed
+rebuilds an old similarity row with them)."""
+
+_OWN_USAGE_METHODS = ("oar_statistic", "oar_model")
+
+
+def _trace_value(value: Any) -> str:
+    """A trace value as short text: long decimals are cut to six places so the stored trace keeps its important entries."""
+    text_value = str(value)
+    if "." in text_value and len(text_value) > 10:
+        try:
+            return format(round(Decimal(text_value), 6), "f").rstrip("0").rstrip(".") or "0"
+        except Exception:  # not a number: leave it
+            return text_value
+    return text_value
+
+
+def _lead_time_method_for(source: str | None) -> str | None:
+    """The row's ``lead_time_method`` for an own-usage lead-time source (PLIFZ is what the other OAR paths call planned)."""
+    return {"PLIFZ": "PLANNED_FALLBACK"}.get(source or "", source)
+
+
+def _own_usage_factors(result: Any, row: Any, level: Any) -> tuple[RecommendationFactor, ...]:
+    """Plain-language reasons for an own-usage row: what it was sized from, and why not when it was not."""
+    factors: list[RecommendationFactor] = []
+    method = result.method_used + (f" ({result.model_type.upper()})" if result.model_type else "")
+    if result.status.value == "SIZED":
+        factors.append(RecommendationFactor(label="Sized from this material's own usage", detail=f"Method: {method}."))
+        months, events = getattr(row, "oar_window_months", None), getattr(row, "oar_issue_events", None)
+        pattern = (result.demand_pattern or "").lower()
+        if months and events is not None:
+            factors.append(
+                RecommendationFactor(
+                    label="Usage",
+                    detail=f"{events} issue(s) over {months} month(s)" + (f" ({pattern} demand)." if pattern and pattern != "unclassified" else "."),
+                )
+            )
+    else:
+        factors.append(RecommendationFactor(label="Not sized", detail=result.detail or "Nothing could be worked out."))
+    days = getattr(row, "oar_lead_time_days", None)
+    if days is not None:
+        factors.append(RecommendationFactor(label="Lead time", detail=f"{_trace_value(days)} days ({result.lead_time_source or 'unknown source'})."))
+    if level is not None and level.service_level is not None:
+        factors.append(RecommendationFactor(label="Service level", detail=f"{round(Decimal(level.service_level) * 100, 2).normalize()}% service level."))
+    if result.fallback_reason:
+        factors.append(RecommendationFactor(label="Fallback", detail=f"Another method answered: {result.fallback_reason.replace(';', ', ')}."))
+    return tuple(factors)
+
+
+def _shadow_entries(row: Any, policy: PolicyDocument, context: Any) -> list[tuple[str, str]]:
+    """What the methods that were not selected would have said, for the trace only.
+
+    Only when ``I7_OAR_SIZING_SHADOW`` is on AND an own-usage method is selected: under ``similarity`` (the default) a row
+    must stay exactly what it is today. A failure in one shadow is recorded and never fails the row.
+    """
+    from app.initiatives.i7.oar.sizing import sizer_for
+
+    sizing = policy.oar_sizing
+    if not sizing.shadow or sizing.method == "similarity":
+        return []
+    entries: list[tuple[str, str]] = []
+    for method in _OWN_USAGE_METHODS:
+        if method == sizing.method:
+            continue
+        try:
+            shadow_policy = policy.model_copy(update={"oar_sizing": sizing.model_copy(update={"method": method})})
+            shadow = sizer_for(method).size(context, shadow_policy)
+            entries.append((f"shadow_{method}_status", shadow.status.value))
+            if shadow.rop is not None:
+                entries.append((f"shadow_{method}_rop", str(shadow.rop)))
+                entries.append((f"shadow_{method}_max", str(shadow.max_stock)))
+            if shadow.blocking_reason:
+                entries.append((f"shadow_{method}_blocked", shadow.blocking_reason))
+            if shadow.fallback_reason:
+                entries.append((f"shadow_{method}_fallback", shadow.fallback_reason))
+        except Exception as exc:  # a shadow must never fail the row
+            entries.append((f"shadow_{method}", f"ERROR:{type(exc).__name__}"))
+    # similarity: what the donor run stored for this target, not recomputed
+    run_id = getattr(row, "oar_run_id", None)
+    if run_id is not None:
+        entries.append(("shadow_similarity_status", str(getattr(row, "estimate_status", None))))
+        for label, attribute in (("rop", "oar_rop"), ("max", "oar_max_stock")):
+            value = getattr(row, attribute, None)
+            if value is not None:
+                entries.append((f"shadow_similarity_{label}", _trace_value(value)))
+        entries.append(("shadow_similarity_oar_run", str(run_id)))
+    return entries
+
+
+def build_own_usage_recommendation(
+    row: Any, policy: PolicyDocument, monthly_qty: tuple[Decimal, ...] | None = None
+) -> BuiltRecommendation:
+    """An OAR recommendation sized from the material's own usage (``oar_statistic`` or ``oar_model``).
+
+    ``row`` is a feature row with its ``oar_*`` columns (``repository.load_own_usage_inputs``); ``monthly_qty`` is its effective
+    window's series, which ``oar_model`` fits. The sizer decides everything about the numbers and the history (Section D
+    replaces the similarity path's history gate); this maps its :class:`SizingResult` onto a row:
+
+    * SIZED -> READY_FOR_REVIEW with ROP and Max, and a safety stock of 0 (not recommended, nothing to approve);
+    * CRITICALITY_REVIEW -> NOT_EVALUABLE, no values, the action recorded and the insurance minimum on offer;
+    * anything else -> NOT_EVALUABLE with the sizer's blocking reason.
+
+    No donor is read: ``oar_run_id`` is ``None`` and the neighbour columns are empty. The conversion verdict is the unchanged
+    rule (:func:`conversion_for`).
+    """
+    from app.initiatives.i7.oar.sizing import MaterialContext, SizingStatus, sizer_for_policy
+
+    conversion = conversion_for(row, policy)
+    context = MaterialContext.from_feature(row, conversion=conversion, monthly_qty=monthly_qty)
+    result = sizer_for_policy(policy).size(context, policy)
+    sized = result.status is SizingStatus.SIZED
+
+    rec_rop = Decimal(result.rop) if sized else None
+    rec_max = Decimal(result.max_stock) if sized else None
+    level = service_level_module.resolve(policy.service_level, _criticality_tier(row.criticality), None)
+    impact = explanation.expected_impact(
+        current_ss=row.current_safety_stock,
+        recommended_ss=None,  # not recommended: there is no safety-stock change to show
+        current_rop=row.current_reorder_point,
+        recommended_rop=rec_rop,
+        current_max=row.current_maximum_stock,
+        recommended_max=rec_max,
+        unit_price=row.unit_price,
+        holding_cost_rate=policy.max_stock.holding_cost_rate,
+    )
+
+    trace: list[tuple[str, str]] = [
+        ("sizing_method_requested", result.method_requested),
+        ("sizing_method_used", result.method_used),
+    ]
+    if result.model_type:
+        trace.append(("model_type", result.model_type))
+    if result.fallback_reason:
+        trace.append(("fallback_reason", result.fallback_reason))
+    trace.append(("status", result.status.value))
+    if result.blocking_reason:
+        trace.append(("blocked_status", result.blocking_reason))
+    trace.extend((key, _trace_value(value)) for key, value in result.trace.items())
+    trace.extend(_shadow_entries(row, policy, context))
+    if (
+        policy.oar_sizing.donor_fallback_enabled
+        and result.action == "CRITICALITY_REVIEW"
+        and getattr(row, "oar_rop", None) is not None
+    ):
+        # A labelled reference for the reviewer. Never a recommended value.
+        trace.append(("donor_reference", "From similar materials, not this material's usage"))
+        trace.append(("donor_reference_rop", _trace_value(row.oar_rop)))
+        trace.append(("donor_reference_max", _trace_value(getattr(row, "oar_max_stock", None))))
+
+    if sized:
+        status, blocking = LifecycleStatus.READY_FOR_REVIEW, None
+    elif result.action == "CRITICALITY_REVIEW":
+        status, blocking = LifecycleStatus.NOT_EVALUABLE, "CRITICALITY_REVIEW"
+    else:
+        status, blocking = LifecycleStatus.NOT_EVALUABLE, result.blocking_reason
+
+    forecast = result.trace.get("forecast_monthly")
+    flags = tuple(result.review_flags)
+    return BuiltRecommendation(
+        sap_material_number=row.sap_material_number,
+        sap_plant_code=row.sap_plant_code,
+        status=status,
+        is_oar=True,
+        demand_class=row.demand_class,
+        history_status=row.history_status,
+        criticality=row.criticality,
+        current_safety_stock=row.current_safety_stock,
+        current_rop=row.current_reorder_point,
+        current_max_stock=row.current_maximum_stock,
+        recommended_safety_stock=Decimal(0) if sized else None,
+        recommended_rop=rec_rop,
+        recommended_max_stock=rec_max,
+        baseline_model=None,
+        forecast_rate=Decimal(forecast) if forecast is not None else None,
+        lead_time_method=_lead_time_method_for(result.lead_time_source),
+        safety_stock_method=None,
+        max_stock_strategy="order_cycle_or_issue_size" if sized else None,
+        confidence=result.confidence,
+        oar_neighbour_count=None,
+        oar_best_similarity=None,
+        circuit=None,
+        unit_price=row.unit_price,
+        lead_time_days=getattr(row, "oar_lead_time_days", None),
+        lead_time_variance_days=getattr(row, "oar_sigma_lead_time_days", None),
+        service_level=level.service_level,
+        z_factor=level.z_factor,
+        conversion=conversion,
+        blocking_reason=blocking,
+        factors=_own_usage_factors(result, row, level),
+        calculation_trace=tuple(trace),
+        impact=impact,
+        feature_run_id=row.feature_run_id,
+        forecast_run_id=None,
+        inventory_run_id=None,
+        oar_run_id=None,
+        policy_id=policy.policy_id,
+        policy_version=policy.policy_version,
+        sizing_method_requested=result.method_requested,
+        sizing_method_used=result.method_used,
+        sizing_model_type=result.model_type,
+        sizing_fallback_reason=result.fallback_reason,
+        sizing_history_tier=result.history_tier,
+        sizing_demand_pattern=result.demand_pattern,
+        sizing_lead_time_source=result.lead_time_source,
+        sizing_review_flags=flags,
+        sizing_action=result.action if result.status is not SizingStatus.NOT_EVALUABLE else None,
+        insurance_min_rop=int(result.trace["insurance_min_rop"]) if "insurance_min_rop" in result.trace else None,
+        insurance_min_max=int(result.trace["insurance_min_max"]) if "insurance_min_max" in result.trace else None,
     )
 
 
@@ -831,4 +1060,5 @@ def deferred_recommendation(row: Any, policy: PolicyDocument) -> BuiltRecommenda
         oar_run_id=None,
         policy_id=policy.policy_id,
         policy_version=policy.policy_version,
+        **_SIMILARITY_SIZING,
     )
