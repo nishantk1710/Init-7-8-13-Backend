@@ -66,6 +66,9 @@ These are listed as items to confirm, not as changes already made. "Use" is what
 | 11 | SHAP for explanations | Not installed | LightGBM `pred_contrib=True`. |
 | 12 | New LightGBM training pipeline | `forecasting/lightgbm_model.py` exists (demand-only features, `FEATURE_VERSION = "demand-only-1"`, quantile from the service level) | Reuse and extend; no second pipeline. |
 | 13 | SES needs 12 effective months | SES needs 2 observations | Keep 12 as the OAR data rule for choosing SES (a policy value). |
+| 14 | (silent) a ROP for a very rare mover | Every other path rounds a positive number up, so a material with demand never gets ROP 0 | **ROP floor of 1 whenever there is demand.** The exact tail can give 0 (5 units once a year at 85%: P(no event in the lead time) = 0.92); it is floored to 1 and the trace records `rop_floor_applied`. **Sign-off item.** |
+| 15 | F = 0 with demand in the last 12 months falls to the statistic | (spec covers only that case) | A forecast of 0 with **no** recent demand also falls to `oar_statistic` (`FORECAST_ZERO`). **Sign-off item.** |
+| 16 | (silent) SBA for few expected events | SBA's error-based cover is a normal approximation | SBA is used only when at least `exact_tail_below_events` (1.0, placeholder) demand events are expected in the lead time; otherwise `oar_statistic`. Calibrated in Phase 7. **Sign-off item.** |
 
 ## 4. Settings
 
@@ -315,7 +318,22 @@ LightGBM --> SBA or SES (by pattern) --> oar_statistic --> no-history handling (
 | `oar_model` (auto) | SPARSE, under 2 demand months | any | any | B2 | Size |
 | `oar_model` | any | any | any | Any model whose data rule fails | Fallback chain |
 
-Any row where the service level or lead time is unavailable is NOT_EVALUABLE (`SERVICE_LEVEL_UNSET`, `NOT_EVALUABLE_LEAD_TIME`) whatever the method.
+Any row where the service level or lead time is unavailable is NOT_EVALUABLE (`SERVICE_LEVEL_UNSET`, `NOT_EVALUABLE_LEAD_TIME`) whatever the method. That is a blocker, not a fallback: no reason is added to `fallback_reason`.
+
+**Fallback reasons** (each step down the chain is recorded, in order, `;`-separated):
+
+| `fallback_reason` | When | Falls to |
+| --- | --- | --- |
+| `LIGHTGBM_NOT_AVAILABLE` | LightGBM asked for (`I7_OAR_MODEL_TYPE=lightgbm` or `I7_OAR_LIGHTGBM_ENABLED`) and no usable artifact | the model `auto` would pick |
+| `PATTERN_UNCLASSIFIED` | RICH material with no demand pattern | `oar_statistic` |
+| `SES_NEEDS_12_MONTHS` | fewer effective months than `ses_min_effective_months` | `oar_statistic` |
+| `SPARSE_UNDER_2_DEMAND_MONTHS`, `SBA_NEEDS_2_DEMAND_MONTHS` | fewer demand months than `sba_min_demand_months` | `oar_statistic` |
+| `FEW_EXPECTED_EVENTS_IN_LEAD_TIME` | SBA, and fewer than `exact_tail_below_events` events expected in the lead time | `oar_statistic` (exact tail) |
+| `NO_MONTHLY_SERIES`, `SERIES_LENGTH_MISMATCH` | the series is not on the context, or is not the effective window | `oar_statistic` |
+| `TOO_FEW_ERROR_POINTS_n_OF_6` | fewer than `min_error_points` in-sample forecasts | `oar_statistic` |
+| `FORECAST_ZERO_WITH_RECENT_DEMAND` | the forecast is 0 (or negative or not finite, clamped to 0 and recorded) and the last 12 months had demand | `oar_statistic` |
+| `FORECAST_ZERO` | the forecast is 0 and the last 12 months had no demand | `oar_statistic` |
+| (Section D) | tier NONE, TOO_NEW or MISSING_DATA | decided before any model is tried, so it is not a fallback |
 
 ## 10. Row identity, shadow mode and outputs
 
@@ -448,7 +466,8 @@ Decisions taken where the spec was silent, to confirm:
 Decisions taken where the spec was silent, to confirm:
 
 - The cover is `z x sqrt(Lm x sigma_e^2 + F^2 x sigma_Lm^2)`, as C0 says; the plain `z x sigma_e x sqrt(Lm)` is kept in the trace as `demand_error_cover`.
-- A forecast of exactly 0 with no recent demand also falls to the statistic (the spec covers only the case with recent demand).
+- A forecast of exactly 0 with no recent demand also falls to the statistic (`FORECAST_ZERO`; the spec covers only the case with recent demand). Sign-off item 15 in section 3.
+- A ROP is at least 1 whenever there is demand (sign-off item 14 in section 3).
 - **SBA is limited to materials expecting at least one demand event in the lead time** (`exact_tail_below_events`). The effect is that for many real slow movers, whose lead time is shorter than their interval between demands, `oar_model` will answer through `oar_statistic`. The Phase 7 report should show how often. Without the limit the pump liner got ROP 2 / Max 4 from SBA when its two issues fell early in the year, and ROP 1 / Max 2 from the statistic when they fell late.
 
 ## 17. What each phase touches (for planning)
