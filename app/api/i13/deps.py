@@ -59,6 +59,18 @@ def created_range(
     return CreatedRange(created_from, created_to)
 
 
+def required_range(
+    required_from: date | None = Query(None, description="Required (RESB-BDTER) on or after this day (YYYY-MM-DD)."),
+    required_to: date | None = Query(None, description="Required (RESB-BDTER) on or before this day (YYYY-MM-DD)."),
+) -> CreatedRange:
+    """``?required_from=`` / ``?required_to=``: the Reservations tab's
+    requirement-date range, to follow future lines (user review, Dec 2026).
+    The same inclusive range as the created one; **422** the wrong way round."""
+    if required_from is not None and required_to is not None and required_from > required_to:
+        raise HTTPException(status_code=422, detail="required_from is after required_to")
+    return CreatedRange(required_from, required_to)
+
+
 #: Says, on a stored-snapshot answer to a created-date range, whether the
 #: served version holds created dates: ``missing`` until the first build with
 #: RECORD_LAYOUT 13, when the range matches nothing however wide it is.

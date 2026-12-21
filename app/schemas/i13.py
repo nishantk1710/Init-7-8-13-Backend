@@ -662,6 +662,13 @@ class GrniEntryResponse(BaseModel):
     next_planned_issue_date: date | None = None
     next_planned_issue_quantity: Decimal | None = None
     utilisation_status: LedgerUtilisationStatus
+    # Ageing (user review, Dec 2026) -- app.initiatives.i13.grni_ageing.
+    age_band: str | None = None
+    """Months since the last GR: UP_TO_3M, 3_TO_6M, 6_TO_12M, OVER_12M."""
+    due_date: date | None = None
+    """Due for issue: the plan's next planned issue date, else the last GR + 3 months."""
+    outstanding: bool | None = None
+    """Past ``due_date`` on the snapshot's reference date."""
 
 
 class MonthlyConsumptionResponse(BaseModel):

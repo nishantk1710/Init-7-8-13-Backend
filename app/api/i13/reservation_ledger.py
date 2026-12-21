@@ -16,6 +16,7 @@ from app.api.i13.deps import (
     CreatedRange,
     created_range,
     mark_created_dates,
+    required_range,
     page,
     snapshot_or_live,
     with_expected_delivery,
@@ -180,6 +181,7 @@ def live_reservation_ledger(
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     created: CreatedRange = Depends(created_range),
+    required: CreatedRange = Depends(required_range),
     db: Session = Depends(get_db),
     snapshot: I13Snapshot | SqlSnapshot | None = Depends(snapshot_or_live),
 ) -> list[ReservationLedgerEntryResponse]:
@@ -206,6 +208,7 @@ def live_reservation_ledger(
             lifecycle_status=wanted_statuses, oar_only=not include_out_of_scope, reservation_keys=keys,
             excluded_keys=ai_keys if ai is False and keys is None else None,
             created_from=created.start, created_to=created.end,
+            required_from=required.start, required_to=required.end,
             limit=limit, offset=offset,
         )
         response.headers["X-Total-Count"] = str(total)
@@ -260,6 +263,8 @@ def live_reservation_ledger(
         entries = [e for e in entries if ((e.reservation_number, e.reservation_item) in ai_keys) is ai]
     if created:
         entries = [e for e in entries if created.holds(e.created_on)]
+    if required:
+        entries = [e for e in entries if required.holds(e.requirement_date)]
     # Newest created first, as the stored snapshot orders it.
     entries = newest_created_first(entries)
     # The in-memory snapshot holds the same history start; the live path does not know it.
@@ -380,6 +385,7 @@ def list_reservation_ledger(
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     created: CreatedRange = Depends(created_range),
+    required: CreatedRange = Depends(required_range),
     db: Session = Depends(get_db),
     snapshot: I13Snapshot | SqlSnapshot | None = Depends(snapshot_or_live),
 ) -> list[ReservationLedgerEntryResponse]:
@@ -389,6 +395,11 @@ def list_reservation_ledger(
     if source:
         from app.initiatives.i13.reservations_import import store as import_store
 
+        if required:
+            # The imported copy keeps no requirement date to filter on (user review, Dec 2026).
+            raise HTTPException(
+                status_code=422, detail="required_from / required_to are not available on an imported ledger"
+            )
         if verdict and verdict not in import_store.FILTERS:
             raise HTTPException(status_code=422, detail=f"verdict must be one of: {', '.join(import_store.FILTERS)}")
         run = _import_run(db, source)
@@ -405,7 +416,8 @@ def list_reservation_ledger(
     return live_reservation_ledger(
         response=response, material=material, plant=plant, reservation_number=reservation_number,
         pr_number=pr_number, lifecycle_status=lifecycle_status, include_out_of_scope=include_out_of_scope,
-        session_id=session_id, ai=ai, limit=limit, offset=offset, created=created, db=db, snapshot=snapshot,
+        session_id=session_id, ai=ai, limit=limit, offset=offset, created=created, required=required, db=db,
+        snapshot=snapshot,
     )
 
 

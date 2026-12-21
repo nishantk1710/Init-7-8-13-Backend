@@ -17,11 +17,13 @@ rebuild per request without it.
   says which months it covers rather than implying twelve.
 """
 
+from datetime import date
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from app.api.i13.deps import page, require_snapshot, with_material_names
+from app.initiatives.i13 import grni_ageing
 from app.initiatives.i13.config import I13Config, get_i13_config
 from app.initiatives.i13.snapshot import GrniEntry, I13Snapshot, MonthlyConsumption
 from app.initiatives.i13.snapshot_store.reader import SqlSnapshot
@@ -37,9 +39,34 @@ def _require_snapshot(snapshot: I13Snapshot | SqlSnapshot = Depends(require_snap
     return snapshot
 
 
+def _ageing(item: GrniEntry) -> tuple[str, date, bool]:
+    """(age band, due date, outstanding) -- see ``grni_ageing``."""
+    entry = item.ledger
+    due = grni_ageing.due_date(entry.latest_gr_date, entry.next_planned_issue_date)
+    as_of = grni_ageing.reference_date(entry.latest_gr_date, item.days_since_gr)
+    return grni_ageing.band_of(item.days_since_gr), due, grni_ageing.is_outstanding(due, as_of)
+
+
+def _days_range(min_days: int | None, age_band: str | None) -> tuple[int | None, int | None]:
+    """``min_days`` narrowed by an age band, as (lowest, highest) days since GR."""
+    if age_band is None:
+        return min_days, None
+    if age_band not in grni_ageing.AGE_BANDS:
+        raise HTTPException(
+            status_code=422, detail=f"age_band must be one of {', '.join(grni_ageing.AGE_BANDS)}, got {age_band!r}."
+        )
+    low, high = grni_ageing.AGE_BANDS[age_band]
+    lows = [x for x in (min_days, low) if x is not None]
+    return (max(lows) if lows else None), high
+
+
 def _grni_response(item: GrniEntry, threshold_days: int) -> GrniEntryResponse:
     entry = item.ledger
+    band, due, outstanding = _ageing(item)
     return GrniEntryResponse(
+        age_band=band,
+        due_date=due,
+        outstanding=outstanding,
         ledger_id=entry.ledger_id,
         material=entry.material,
         plant=entry.plant,
@@ -74,6 +101,13 @@ def list_grni(
     plant: str | None = Query(None),
     material: str | None = Query(None),
     min_days: int | None = Query(None, ge=0, description="Only entries at least this many days since GR."),
+    age_band: str | None = Query(
+        None,
+        description="Months since the last GR: UP_TO_3M, 3_TO_6M, 6_TO_12M or OVER_12M (user review, Dec 2026).",
+    ),
+    outstanding: bool | None = Query(
+        None, description="True: only lines past their due date -- the plan's next issue date, else GR + 3 months."
+    ),
     include_out_of_scope: bool = Query(False, description="Include non-OAR (Min-Max/Excluded) materials."),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
@@ -81,10 +115,11 @@ def list_grni(
     config: I13Config = Depends(get_i13_config),
 ) -> list[GrniEntryResponse]:
     """Oldest goods receipt first. ``X-Total-Count`` carries the full count."""
+    lowest, highest = _days_range(min_days, age_band)
     if isinstance(snapshot, SqlSnapshot):
         rows, total = snapshot.grni(
-            plant=plant, material=material, min_days=min_days, oar_only=not include_out_of_scope,
-            limit=limit, offset=offset,
+            plant=plant, material=material, min_days=lowest, max_days=highest, outstanding=outstanding,
+            oar_only=not include_out_of_scope, limit=limit, offset=offset,
         )
         response.headers["X-Total-Count"] = str(total)
         threshold_days = config.watch.gr_not_issued_threshold_days
@@ -95,7 +130,9 @@ def list_grni(
         if (include_out_of_scope or item.material_scope is MaterialScope.OAR)
         and (not plant or item.ledger.plant == plant)
         and (not material or item.ledger.material == material)
-        and (min_days is None or item.days_since_gr >= min_days)
+        and (lowest is None or item.days_since_gr >= lowest)
+        and (highest is None or item.days_since_gr <= highest)
+        and (not outstanding or _ageing(item)[2])
     ]
     threshold = config.watch.gr_not_issued_threshold_days
     return [_grni_response(item, threshold) for item in page(items, response, limit=limit, offset=offset)]

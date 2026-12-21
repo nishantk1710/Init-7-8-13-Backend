@@ -494,6 +494,8 @@ ALL = Batch("0", "9999999999")
 # Every kind re-recorded 2026-12-10 in all three: each row carries d2, the
 # created date (kinds.RECORD_LAYOUT 13) -- RESB-CRDAT on rledger, the PR's or
 # a direct PO's date on lledger, None elsewhere. Same row counts.
+# 18-Dec-2026: grni keeps its due-for-issue date in d2 (kinds.RECORD_LAYOUT 14),
+# for the GR-not-issued ageing filter. Same rows, same payloads.
 EXPECTED: dict[str, dict[str, tuple[int, str]]] = {
     # mixed, 25-Nov-2026: usage +39, a row for each OAR position with no
     # movement in the kept months (87 OAR rows = the 87 OAR positions;
@@ -504,7 +506,7 @@ EXPECTED: dict[str, dict[str, tuple[int, str]]] = {
     # their last one (it was dropped whole).
     "mixed": {
         "attrib": (294, "bc1dfb1d235c225f"), "chain": (286, "adc7fb62d124de8e"),
-        "exception": (151, "b7ab8e428b122386"), "grni": (80, "4bd4c26935ce79fd"),
+        "exception": (151, "b7ab8e428b122386"), "grni": (80, "1e62e180bddb8027"),
         "lledger": (286, "f58a5df3cfca1ac5"), "movement": (186, "b70859d0b6975fb3"),
         "oarkey": (87, "ca12a1719326ffba"), "reclass": (87, "6d195723728bd505"),
         "rledger": (294, "5cf703e25b682aed"), "usage": (161, "88ea8c16a1c73fd4"),
@@ -520,7 +522,7 @@ EXPECTED: dict[str, dict[str, tuple[int, str]]] = {
     },
     "giant_reservations": {
         "attrib": (4481, "6194e50e67fe6890"), "chain": (12, "d7444ba504000fbc"),
-        "exception": (4435, "0f65c31012f7dcf7"), "grni": (6, "d8ca1cdf1dd1e988"),
+        "exception": (4435, "0f65c31012f7dcf7"), "grni": (6, "5401c1ac29a2b66c"),
         "lledger": (12, "cff31987b20b03cb"),
         "movement": (1, "0546797c6865fb73"), "oarkey": (1, "26cf0f5bfe49b79f"),
         "reclass": (1, "4565c5df4083fa93"), "rledger": (4481, "bd740fef92236794"),

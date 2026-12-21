@@ -701,6 +701,17 @@ def create(
     return CreatedRequest(request=request, sessions=sessions, downstream_keys=downstream_keys)
 
 
+def _held(assessment: Any) -> Decimal | None:
+    """Stock on hand plus open PO for an I13 line -- what a reservation is
+    netted against before SAP raises a PR. ``None`` when either is unknown."""
+    metric = getattr(assessment, "metric", None)
+    stock = getattr(metric, "stock_on_hand", None)
+    on_order = getattr(metric, "open_po_quantity", None)
+    if stock is None or on_order is None:
+        return None
+    return Decimal(str(stock)) + Decimal(str(on_order))
+
+
 def _record_saving(
     db: DbSession, request: AssistantRequest, session: AssistantSession, item: _Prepared, *, actor: str
 ) -> QuantitySavingRecord:
@@ -731,7 +742,7 @@ def _record_saving(
         )
 
     price = savings.unit_price(db, session.material_id, session.plant)
-    units = savings.units_saved(required, offered, final, not_needed=not_needed)
+    units = savings.units_saved(required, offered, final, not_needed=not_needed, held=_held(item.assessment))
     record = QuantitySavingRecord(
         session_id=session.id,
         request_id=request.id,
