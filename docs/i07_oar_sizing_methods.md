@@ -571,6 +571,74 @@ Deleting is never done. The only place rows change is `_resurface` in `recommend
 | 4 LightGBM | `forecasting/lightgbm_model.py`, training step |
 | 5 Integration | `recommendations/builder.py::history_gate_reason`, `recommendations/service.py`, `recommendations/types.py` (formula version), `api/i7/recommendations.py` (`history_visible`, `_actionable`), migration |
 | 6 API and UI | `schemas/i7/recommendations.py`, the review panel and export (`live-decision-panel.tsx`, `recommendation-review-panel.tsx`), stale 6-month and AND-rule comments |
-| 7 Backtest | new report script and `docs/` report |
+| 7 Backtest | new `app/initiatives/i7/oar_report/` package (section 22); no production file changed |
 
 Nothing is written to SAP at any phase.
+
+## 22. Phase 7: backtest, distribution and calibration reports
+
+Tooling, not pipeline: `app/initiatives/i7/oar_report/`. **Read-only** (a test asserts no table changes), no network, run on a
+non-production database. Nothing in the pipeline imports it.
+
+```
+python -m app.initiatives.i7.oar_report backtest     --out <folder>
+python -m app.initiatives.i7.oar_report distribution --out <folder>
+python -m app.initiatives.i7.oar_report calibrate    --out <folder>
+python -m app.initiatives.i7.oar_report all          --out <folder> [--granularity weekly|daily] [--max-cases N]
+                                                     [--tolerance 0.02] [--knee-gain 0.005] [--min-evidence 30]
+```
+
+It uses the same policy a pipeline run does (`default_policy()`): the signed service-level matrix, or on non-production only
+`I7_DEV_MOCK_SERVICE_LEVEL=true` (illustrative levels; the report says so in its first lines, and says loudly when the matrix is
+unsigned and nothing can be sized). It writes `oar_sizing_report.md` and CSV files for the business.
+
+### Backtest
+
+Every OAR material-plant with a full 24-month effective window. The `oar_*` statistics are rebuilt from **months 1-12** with the feature
+build's own functions (`features/oar_window`), each method sizes from them, and **months 13-24** are replayed as a stock simulation
+(`simulation.py`): SAP Min-Max (`VB`), reviewed at the end of every period, order `Max - position` when the position (on hand + on order) is at
+or below the ROP, demand that cannot be served is lost, the lead time is the material's (rounded up to whole periods), the replay starts with Max
+on hand. Daily or weekly. Actual issues are the staged single issue lines where there are some for that month, else the month's quantity spread
+evenly.
+
+Methods: `similarity`, `oar_statistic`, `ses`, `sba`, `auto` (`oar_model`). LightGBM is not in it (parked).
+
+Per method x demand pattern x criticality, on two bases (`sized`: whatever each method sized; `common`: only the material-plants every method sized, the fair
+comparison): stockout events, cases with a stockout, fill rate, average stock (units), working capital (ZAR, average stock x price, ZAR/NAD prices above the
+placeholder floor only), **cycle coverage** against the **target service level** (the share of replenishment cycles whose lead-time demand was covered, which
+is what a ROP sized for a service level promises), and the gap. `backtest_cases.csv` has every material-plant and method.
+
+What it cannot say (printed in the report): `similarity` is replayed from the stored donor result, whose donor values are today's SAP settings, so it is not
+an as-of-month-12 test; the lead time and price are today's; an even spread flatters every method where no issue lines are staged; one year is a small sample for
+a slow mover. The number of cases and cycles sits beside every rate.
+
+### Distribution
+
+The newest not-superseded OAR recommendation of each material-plant: rows by method requested / used / model; fallback reasons (first step and whole chain);
+history tier x criticality x eligibility (with how many were sized); the criticality-review path (waiting, flagged beside a value, DOWNGRADE_RECOMMENDED,
+insurance minimum); flag frequency among sized rows, overall and for slow movers (`MAX_ABOVE_12M_USAGE`, `MODEL_DIVERGES_FROM_STATISTIC`, `CRITICALITY_REVIEW`, and
+`ROP_FLOOR_APPLIED` read from the trace); the SBA and SES share; and how many rows change against the other approach (`shadow_similarity_*`, or under `similarity`
+the `shadow_oar_statistic_*` values). Needs `I7_OAR_SIZING_SHADOW=true` for the last. The trace is stored cut at 2,000 characters, so a row whose trace was cut has no
+comparison and is counted as such.
+
+### Calibration (suggestions, never changes)
+
+Each suggestion is a stated rule on the evidence shown beside it; a candidate needs at least `--min-evidence` (30) measured cycles, else the report says "not enough
+evidence".
+
+| Setting | Rule |
+| --- | --- |
+| `exact_tail_below_events` | Re-run `oar_statistic` with 0.5, 1, 1.5, 2, 3 on the slow movers the threshold can affect: the smallest average stock among the candidates whose cycle coverage is within `--tolerance` of the best |
+| `ersda_shared_date_threshold` | Materials per MARA creation date: Tukey far-out fence (Q3 + 3 x IQR) rounded up to 10, with the 15 busiest dates, what each candidate (25-500) would ignore, and the biggest drop among the busiest dates as a second opinion |
+| `history_gate.minimum_history_months` | Fit on only the last 3, 6, 9, 12 months: the fewest whose cycle coverage is within `--tolerance` of the full fit |
+| `history_gate.minimum_non_zero_periods` | Coverage of the materials with at least m demand months (m = 1..8): the fewest at which coverage is within `--tolerance` of the best |
+| `order_cycle_months` | Re-run with 1-6: the first after which one more month adds less than `--knee-gain` to the fill rate |
+
+### Checked here and only on non-prod
+
+Checked here with synthetic data (no database server): the simulation by hand (two cases period by period), one whole material from the stated inputs
+to the replayed stock (ROP 1, Max 31, stock 7,565 unit-days over 365 days), every aggregate and every calibration rule, both database reads against an in-memory
+database, and the command end to end including that it writes nothing. **Only on non-prod:** the SQL Server read of real volumes and its run time (the backtest is one
+simulation per material, method and candidate: use `--max-cases` first, and `weekly`); whether enough material-plants have 24 months for the minimum-evidence rule to
+let a suggestion through; the real extract's ERSDA dates; and every number in the reports.
+
