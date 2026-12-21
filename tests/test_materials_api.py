@@ -342,6 +342,57 @@ def test_503_while_the_first_read_runs(client, monkeypatch):
         assert "still loading" in response.json()["detail"]
 
 
+def test_the_list_is_served_before_criticality_and_movement_are_read(client, monkeypatch):
+    seen = {}
+
+    def extras(base):
+        seen["served"] = materials_list._cached is not None and len(materials_list._cached.rows) == 4
+        seen["movement_ready"] = materials_list._cached.movement_ready
+
+    monkeypatch.setattr(materials_list, "_read_extras", extras)
+    rows = client.get("/api/materials").json()
+    assert len(rows) == 4
+    assert seen == {"served": True, "movement_ready": False}
+    # Until they land the columns are empty, and the counts say movement is not ready.
+    assert {r["criticality"] for r in rows} == {None} and {r["movement"] for r in rows} == {None}
+    counts = client.get("/api/materials/counts").json()
+    assert counts["movement_ready"] is False and (counts["fast"], counts["slow"], counts["non_moving"]) == (0, 0, 0)
+
+
+def test_a_failing_movement_read_leaves_the_list_and_criticality_in_place(client, monkeypatch):
+    def broken(db):
+        raise RuntimeError("n_mseg join never returned")
+
+    monkeypatch.setattr(materials_list, "_movement_bands", broken)
+    rows = client.get("/api/materials").json()
+    assert len(rows) == 4
+    assert {r["movement"] for r in rows} == {None}
+    assert {r["criticality"] for r in rows} == {"CRITICAL", "NORMAL", "IMPACT", None}
+
+
+def test_a_failing_criticality_read_leaves_the_list_and_movement_in_place(client, monkeypatch):
+    monkeypatch.setattr(materials_list, "_criticalities", lambda db: None)
+    rows = client.get("/api/materials").json()
+    assert {r["criticality"] for r in rows} == {None}
+    assert {r["movement"] for r in rows} == {"FAST", "SLOW", "NON_MOVING"}
+    assert client.get("/api/materials/counts").json()["movement_ready"] is True
+
+
+def test_a_read_stuck_for_too_long_is_replaced(client, monkeypatch):
+    started = []
+    monkeypatch.setattr(materials_list, "_start", started.append)
+    client.get("/api/materials")  # first read starts (and, not being run, never ends)
+    assert len(started) == 1
+    client.get("/api/materials")
+    assert len(started) == 1  # still running: no second one
+    monkeypatch.setattr(materials_list, "_reading_since", materials_list._reading_since - materials_list.STALE_READ_SECONDS - 1)
+    client.get("/api/materials")
+    assert len(started) == 2
+    # The abandoned read ending late must not clear the newer read's marker.
+    started[0].run()
+    assert materials_list._reading is started[1]
+
+
 def test_503_says_so_when_the_read_failed_and_retries_later(client, monkeypatch):
     def broken(db):
         raise RuntimeError("SAP view unreadable")
