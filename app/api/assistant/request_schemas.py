@@ -57,9 +57,6 @@ class PreviewLineModel(AssistantModel):
     also_matched: str | None = None
     unit_price: UnitPriceModel | None = None
     """OAR lines only: what a saving on this line is valued at."""
-    high_value: dict[str, Any] | None = None
-    """OAR lines, when I13_HIGH_VALUE_ZAR is set: ``minValue`` (ZAR) and
-    ``minQuantity`` -- the screen asks to check the installed quantity on site."""
     reserve_gross: bool | None = None
     """OAR lines: I13_QTY_RESERVE_GROSS -- "Use suggested" locks the reservation
     (stock + open PO + what to buy), not the quantity to buy (user review, Dec 2026)."""

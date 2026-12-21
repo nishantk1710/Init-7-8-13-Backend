@@ -156,9 +156,6 @@ class PreviewLine:
     reserve_gross: bool | None = None
     """I13 only: I13_QTY_RESERVE_GROSS -- the screen locks the reservation
     quantity (stock + open PO + what to buy), not the quantity to buy."""
-    high_value: dict[str, Any] | None = None
-    """I13 only, when I13_HIGH_VALUE_ZAR is set: the thresholds the screen warns
-    at -- ``minValue`` (ZAR) and ``minQuantity`` -- see ``high_value_rule``."""
 
 
 def pattern_result(assessment, window_start: Any, window_end: Any, settings: Settings):
@@ -262,7 +259,6 @@ def preview(
                         history.series, history.last_month, settings.i13_qty_pattern_service_level
                     ),
                     reserve_gross=settings.i13_qty_reserve_gross,
-                    high_value=high_value_rule(settings),
                 )
             )
             continue
@@ -283,20 +279,9 @@ def preview(
                 ),
                 price=savings.unit_price(db, routed.material_id, plant),
                 reserve_gross=settings.i13_qty_reserve_gross,
-                high_value=high_value_rule(settings),
             )
         )
     return lines
-
-
-def high_value_rule(settings: Settings) -> dict[str, Any] | None:
-    """The high-value warning's thresholds for the screen (user review, Dec
-    2026), or ``None`` while I13_HIGH_VALUE_ZAR is unset. The screen warns when
-    the quantity needed x the unit price reaches ``minValue`` and the quantity
-    reaches ``minQuantity`` or a year's use."""
-    if settings.i13_high_value_zar is None:
-        return None
-    return {"minValue": str(settings.i13_high_value_zar), "minQuantity": settings.i13_high_value_min_qty}
 
 
 # --- create ----------------------------------------------------------------------

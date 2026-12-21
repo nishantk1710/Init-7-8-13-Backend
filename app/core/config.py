@@ -1624,14 +1624,6 @@ class Settings(BaseSettings):
     # app/initiatives/i13/reserve.py's callers (session.suggestion_for, requests).
     i13_qty_reserve_gross: bool = False
 
-    # User review, Dec 2026 (observation 10): a high-value OAR line asks the
-    # requester to check the quantity installed on site. Warned when the line's
-    # value (quantity needed x I07 unit price) is at least I13_HIGH_VALUE_ZAR and
-    # the quantity is at least I13_HIGH_VALUE_MIN_QTY or more than a year's use.
-    # Blank ZAR: no warning (VZI to give the figures). A prompt only, never a block.
-    i13_high_value_zar: Decimal | None = None
-    i13_high_value_min_qty: int | None = None
-
     # --- WS7: the shared reservation-time assistant ------------------------
     #
     # Read by app/assistant/* and app/api/assistant/router.py. Every value
