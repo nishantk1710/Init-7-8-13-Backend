@@ -23,7 +23,7 @@ from app.initiatives.i7.recommendations import ledger, rationale, service
 from app.initiatives.i7.recommendations.types import LifecycleStatus
 from app.models.i7_approval_chain import I7ApprovalChainStep
 from app.models.i7_features import DecliningDemandEvaluation
-from app.models.i7_recommendation import ApprovalLedgerEntry, CriticalityReviewDecision, Recommendation
+from app.models.i7_recommendation import ApprovalLedgerEntry, CriticalityReviewDecision, Recommendation, not_superseded
 from app.models.i7_staging import StagedMaterial, StagedMaterialPlant
 from tests.i7.test_oar_history_gate import oar_row
 from tests.i7.test_oar_sizing_pipeline import feature_row
@@ -82,8 +82,13 @@ def review_feature(**overrides):
 
 
 def newest(engine, material="4000000001") -> Recommendation:
+    """The row the app shows for the material-plant: the highest id that is not SUPERSEDED."""
     with Session(engine) as session:
-        row = session.scalars(select(Recommendation).where(Recommendation.sap_material_number == material).order_by(Recommendation.id.desc())).first()
+        row = session.scalars(
+            select(Recommendation)
+            .where(Recommendation.sap_material_number == material, not_superseded())
+            .order_by(Recommendation.id.desc())
+        ).first()
         session.expunge_all()
         return row
 
@@ -280,9 +285,15 @@ def row_method(engine):
     return row.sizing_method_used, row.id
 
 
-def test_switching_statistic_to_similarity_and_back_shows_the_selected_methods_row(engine, gen):
-    """Same upstream runs throughout, so unchanged inputs: the older method's row is reused, not rewritten. The app must still
-    show the row of the method now selected, and the reused row must not look new."""
+def all_rows(engine, material="4000000001"):
+    with Session(engine) as session:
+        return [(r.id, r.sizing_method_used, r.status, r.status_before_supersede, r.superseded_by_id)
+                for r in session.scalars(select(Recommendation).where(Recommendation.sap_material_number == material).order_by(Recommendation.id))]
+
+
+def test_switching_statistic_to_similarity_and_back_shows_the_selected_methods_row_and_deletes_nothing(engine, gen):
+    """Same upstream runs throughout, so unchanged inputs: the older method's row is reused, not rewritten. The app must still show
+    the row of the method now selected, the reused row must not look new, and no row is ever deleted."""
     first = gen(policy("oar_statistic"), own_rows())
     assert (first.recommendations_written, row_method(engine)[0]) == (1, "oar_statistic")
     stat_id = row_method(engine)[1]
@@ -291,21 +302,51 @@ def test_switching_statistic_to_similarity_and_back_shows_the_selected_methods_r
     second = gen(policy("similarity"), [], oar_rows=similarity_rows())
     assert (second.recommendations_written, row_method(engine)[0]) == (1, "similarity")
     assert listed(engine)["4000000001"].status == "READY_FOR_REVIEW"
-    assert row_method(engine)[1] > stat_id
+    sim_id = row_method(engine)[1]
+    assert sim_id > stat_id
 
     third = gen(policy("oar_statistic"), own_rows())
     assert third.recommendations_written == 0 and third.reused_existing == 1  # nothing new was written ...
     assert third.reactivated == 1 and third.not_resurfaced == 0
     assert row_method(engine) == ("oar_statistic", stat_id)  # ... the app shows the statistic row again
     assert newest(engine).generated_at == stat_generated  # an old row, not presented as new
+    assert all_rows(engine) == [(stat_id, "oar_statistic", "READY_FOR_REVIEW", None, None),
+                                (sim_id, "similarity", "SUPERSEDED", "READY_FOR_REVIEW", stat_id)]  # stepped aside, kept, pointing at its replacement
+    assert listed(engine)["4000000001"].status == "READY_FOR_REVIEW" and len(listed(engine)) == 1
+
+    fourth = gen(policy("similarity"), [], oar_rows=similarity_rows())  # back again: the superseded row is made current, not rewritten
+    assert fourth.recommendations_written == 0 and fourth.reactivated == 1
+    assert row_method(engine) == ("similarity", sim_id)
+    assert all_rows(engine) == [(stat_id, "oar_statistic", "READY_FOR_REVIEW", None, None), (sim_id, "similarity", "READY_FOR_REVIEW", None, None)]
+
+    fifth = gen(policy("oar_statistic"), own_rows())
+    assert fifth.reactivated == 1 and row_method(engine) == ("oar_statistic", stat_id)
+    assert [r[0] for r in all_rows(engine)] == [stat_id, sim_id]  # the same two rows through five runs
+
+
+def test_no_row_is_ever_deleted(engine, gen):
+    """Whatever the switching and whatever the state of the row on top, every id ever written is still there."""
+    seen: set[int] = set()
+    for step, (method, own, oar) in enumerate([
+        ("oar_statistic", own_rows(), None), ("similarity", [], similarity_rows()), ("oar_statistic", own_rows(), None),
+        ("similarity", [], similarity_rows()), ("oar_model", own_rows(), None), ("oar_statistic", own_rows(), None),
+    ]):
+        gen(policy(method), own, oar_rows=oar)
+        with Session(engine) as session:
+            ids = set(session.scalars(select(Recommendation.id)))
+        assert seen <= ids, f"a row disappeared at step {step}"
+        seen = ids
+    # a row someone acted on, and a protected one, are never touched either
     with Session(engine) as session:
-        assert session.scalar(select(func.count()).select_from(Recommendation)) == 1  # the unacted similarity row is gone
+        for row in session.scalars(select(Recommendation)):
+            row.status = "REJECTED" if row.sizing_method_used == "oar_model" else row.status
+        session.commit()
+    gen(policy("oar_statistic"), own_rows())
+    with Session(engine) as session:
+        assert seen <= set(session.scalars(select(Recommendation.id)))
 
-    fourth = gen(policy("similarity"), [], oar_rows=similarity_rows())  # and similarity again writes its own row afresh
-    assert (fourth.recommendations_written, row_method(engine)[0]) == (1, "similarity")
 
-
-def test_a_row_someone_acted_on_is_never_removed_to_resurface_an_older_one(engine, gen):
+def test_a_row_someone_acted_on_is_never_superseded_to_resurface_an_older_one(engine, gen):
     gen(policy("oar_statistic"), own_rows())
     stat_id = row_method(engine)[1]
     gen(policy("similarity"), [], oar_rows=similarity_rows())
@@ -318,6 +359,35 @@ def test_a_row_someone_acted_on_is_never_removed_to_resurface_an_older_one(engin
     assert third.reactivated == 0 and third.not_resurfaced == 1
     assert row_method(engine) == ("similarity", similarity_id) and similarity_id > stat_id
     assert newest(engine).status == "REJECTED"
+    assert [r[2] for r in all_rows(engine)] == ["READY_FOR_REVIEW", "REJECTED"]  # nothing superseded
+
+
+def test_a_superseded_row_cannot_hide_a_protected_one(engine, gen):
+    """The dangerous case: A is current, B (higher id) is superseded; A goes into approval. The next run must still see that A is in the
+    chain and leave the material-plant alone -- a protection check that read B as the newest row would let a run build over it."""
+    gen(policy("oar_statistic"), own_rows())
+    gen(policy("similarity"), [], oar_rows=similarity_rows())
+    gen(policy("oar_statistic"), own_rows())  # B superseded, A current
+    with Session(engine) as session:
+        a = session.scalars(select(Recommendation).where(Recommendation.sizing_method_used == "oar_statistic")).one()
+        a.status = "PENDING_APPROVAL"
+        session.commit()
+        a_id = a.id
+    for method, rows, oar in (("oar_statistic", own_rows(), None), ("similarity", [], similarity_rows()), ("oar_model", own_rows(), None)):
+        result = gen(policy(method), rows, oar_rows=oar)
+        assert result.recommendations_written == 0 and result.held_in_approval == 1, method
+    assert row_method(engine) == ("oar_statistic", a_id) and newest(engine).status == "PENDING_APPROVAL"
+    assert [r[2] for r in all_rows(engine)] == ["PENDING_APPROVAL", "SUPERSEDED"]
+
+
+def test_a_new_feature_run_writes_new_rows_whichever_method_was_before(engine, gen):
+    gen(policy("oar_statistic"), own_rows())
+    gen(policy("similarity"), [], oar_rows=similarity_rows())
+    result = gen(policy("oar_statistic"), [feature_row(feature_run_id=12)])
+    assert result.recommendations_written == 1 and result.reactivated == 0
+    assert row_method(engine)[0] == "oar_statistic" and newest(engine).feature_run_id == 12
+    with Session(engine) as session:
+        assert session.scalar(select(func.count()).select_from(Recommendation)) == 3  # one per run, none overwritten or removed
 
 
 @pytest.mark.parametrize("status", ["PENDING_APPROVAL", "APPROVED", "SAP_EXECUTION_PENDING", "HELD", "ADJUSTED", "SENT_BACK"])
@@ -336,13 +406,3 @@ def test_a_protected_row_is_untouched_whichever_method_runs(engine, gen, status)
         assert (after.id, after.status, after.sizing_method_used, after.recommended_rop, after.generated_at) == before
     with Session(engine) as session:
         assert session.scalar(select(func.count()).select_from(Recommendation)) == 1
-
-
-def test_a_new_feature_run_writes_new_rows_whichever_method_was_before(engine, gen):
-    gen(policy("oar_statistic"), own_rows())
-    gen(policy("similarity"), [], oar_rows=similarity_rows())
-    result = gen(policy("oar_statistic"), [feature_row(feature_run_id=12)])
-    assert result.recommendations_written == 1 and result.reactivated == 0
-    assert row_method(engine)[0] == "oar_statistic" and newest(engine).feature_run_id == 12
-    with Session(engine) as session:
-        assert session.scalar(select(func.count()).select_from(Recommendation)) == 3  # one per run, none overwritten

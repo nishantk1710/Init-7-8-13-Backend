@@ -16,15 +16,15 @@ from sqlalchemy.orm import Session
 from app.api.i7.actor import Actor, get_i7_actor
 from app.api.i7.deps import get_session, load_latest_recommendation
 from app.api.i7.recommendations import XLSX_MEDIA_TYPE, _display_fields_for
+from app.api.i7.runs import last_rebuilt_at
 from app.core.security import APPROVAL_STAGE_ROLES, CurrentUser, Roles, require_roles
 from app.initiatives.i7.notifications import APPROVAL_ROLE_TO_ENTRA
-from app.initiatives.i7.policy import PolicyDocument
 from app.initiatives.i7.policy.dev_fixtures import oar_sizing_policy
-from app.initiatives.i7.recommendations import chain_config, ledger, routing
+from app.initiatives.i7.recommendations import ledger
 from app.initiatives.i7.recommendations.sizing_view import parse_trace
 from app.initiatives.i7.recommendations.types import WorkflowError
 from app.initiatives.i7.reporting import criticality_downgrades as export_layout
-from app.models.i7_recommendation import CriticalityReviewDecision, Recommendation
+from app.models.i7_recommendation import CriticalityReviewDecision, Recommendation, not_superseded
 from app.schemas.i7.errors import conflict, forbidden
 from app.schemas.i7.sizing import (
     CriticalityDowngrade,
@@ -47,9 +47,9 @@ router = APIRouter(tags=["i7-sizing"])
     "rejection. ``INSURANCE_MINIMUM``: it is a production stopper; the insurance minimum offered with the review becomes the "
     "recommended ROP and Max (marked as not sized) and the row can be submitted. A comment is required. The decision is kept, so "
     "later runs do not ask again while the material's criticality and history tier are unchanged. The caller must hold the "
-    "approval role they claim, and it must be a step of this recommendation's route. Calls no SAP API.",
+    "approval role they claim, and it must be one of the roles allowed to decide (``I7_OAR_CRITICALITY_REVIEW_ROLES``). Calls no SAP API.",
     responses={
-        403: {"description": "The caller does not hold the claimed role, or it is not in this recommendation's route"},
+        403: {"description": "The caller does not hold the claimed role, or that role may not answer a criticality review"},
         404: {"description": "Recommendation not found"},
         409: {"description": "The recommendation is not waiting for a criticality review"},
     },
@@ -64,15 +64,15 @@ def submit_criticality_review(
     claimed = APPROVAL_ROLE_TO_ENTRA.get(body.actor_role)
     if claimed is None or not user.has_any(claimed):
         raise forbidden("ROLE_NOT_HELD", f"You do not hold the {body.actor_role} approval role.", actor_role=str(body.actor_role))
-    row = load_latest_recommendation(session, recommendation_id)
-    route = routing.route_for(row.is_oar, row.criticality, PolicyDocument(), chain_config.load_chains(session))
-    if body.actor_role not in route:
+    allowed = oar_sizing_policy().criticality_review_roles
+    if body.actor_role.value not in allowed:
         raise forbidden(
-            "ROLE_NOT_IN_ROUTE",
-            f"{body.actor_role} is not a step of this recommendation's approval route.",
-            actor_role=str(body.actor_role),
-            route=[role.value for role in route],
+            "ROLE_NOT_ALLOWED",
+            f"{body.actor_role.value} may not answer a criticality review.",
+            actor_role=body.actor_role.value,
+            allowed_roles=list(allowed),
         )
+    row = load_latest_recommendation(session, recommendation_id)
     try:
         ledger.choose_criticality_review(session, row, actor.id, body.choice, body.comment)
     except WorkflowError as exc:
@@ -110,7 +110,11 @@ def get_sizing_method() -> SizingMethodResponse:
 
 def _pending_downgrades(session: Session, plant: str | None):
     """``(decision, newest row)`` for every active NORMAL decision, material order."""
-    newest_ids = select(func.max(Recommendation.id)).group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
+    newest_ids = (
+        select(func.max(Recommendation.id))
+        .where(not_superseded())
+        .group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
+    )
     statement = (
         select(CriticalityReviewDecision, Recommendation)
         .join(
@@ -156,6 +160,7 @@ def _downgrade_item(decision: CriticalityReviewDecision, row: Recommendation, de
     response_model=CriticalityDowngradeList,
     summary="Criticality changes recommended and not yet made (the inventory team's list)",
     description="Materials a reviewer decided are not production stoppers, so their criticality is to be changed to Normal in SAP. "
+    "``as_of`` is when the last pipeline run rebuilt the results: the list is what that run saw, not live SAP. "
     "A row leaves the list when the material's criticality changes (the next pipeline run notices) or its history tier changes and "
     "the question is asked again. Registered before /{recommendation_id}.",
 )
@@ -169,6 +174,7 @@ def list_criticality_downgrades(
     window = pairs[(page - 1) * page_size : page * page_size]
     descriptions = _display_fields_for(session, {decision.sap_material_number for decision, _ in window})
     return CriticalityDowngradeList(
+        as_of=last_rebuilt_at(session),
         items=[_downgrade_item(d, r, descriptions.get(d.sap_material_number, (None, None))[0]) for d, r in window],
         total=len(pairs),
         page=page,
@@ -203,7 +209,7 @@ def export_criticality_downgrades(session: Annotated[Session, Depends(get_sessio
                 export_layout.ISSUES: item.issue_events,
             }
 
-    workbook = export_layout.build_workbook(rows())
+    workbook = export_layout.build_workbook(rows(), as_of=last_rebuilt_at(session))
     return Response(
         content=workbook.getvalue(),
         media_type=XLSX_MEDIA_TYPE,

@@ -422,6 +422,9 @@ class SizingInfo(BaseModel):
     shadow: list[ShadowResult] = []
     donor_reference: DonorReference | None = None
     show_donors: bool = True
+    review_roles: list[str] = []
+    """The approval roles that may answer a criticality review (policy ``criticality_review_roles``); the app acts as one the
+    person holds."""
 
 
 class RationaleInfo(BaseModel):
@@ -904,6 +907,10 @@ class RecommendationDetail(BaseModel):
 
         impact = working_capital_impact(row)
         sizing_block = sizing_view.sizing_info(row, review_comment)
+        if sizing_block is not None:
+            from app.initiatives.i7.policy.dev_fixtures import oar_sizing_policy
+
+            sizing_block["review_roles"] = list(oar_sizing_policy().criticality_review_roles)
         return cls(
             recommendation_id=row.recommendation_id,
             material=row.sap_material_number,

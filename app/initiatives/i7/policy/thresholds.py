@@ -560,6 +560,10 @@ class OarSizingPolicy(BaseModel):
     """NEEDS SIGN-OFF. The insurance minimum offered to a reviewer for a CRITICAL / IMPACT / INSURANCE material with no
     usable history. A reviewer's choice, never pre-selected."""
 
+    criticality_review_roles: tuple[str, ...] = ("Inventory Controller", "Engineering Head")
+    """NEEDS SIGN-OFF (a business question). The approval roles that may answer a criticality review (Normal, or the insurance
+    minimum). The caller must also hold the role they claim. Values are approval-role names (``ApprovalRole``)."""
+
     lead_time_default_days: int | None = Field(default=None, ge=1)
     """Last step of the OAR-only lead-time fallback (PLIFZ, then the median PO lead time, then this). Unset: NOT_EVALUABLE."""
 
@@ -577,6 +581,17 @@ class OarSizingPolicy(BaseModel):
     ses_alpha_grid: tuple[Decimal, ...] = tuple(Decimal(str(round(0.05 + 0.05 * step, 2))) for step in range(19))
     sba_alpha_grid: tuple[Decimal, ...] = (Decimal("0.05"), Decimal("0.10"), Decimal("0.15"), Decimal("0.20"))
     """The existing grids (``forecasting.ses.ALPHA_GRID`` and ``forecasting.sba.ALPHA_GRID``), held as policy."""
+
+    @field_validator("criticality_review_roles")
+    @classmethod
+    def _known_roles(cls, roles: tuple[str, ...]) -> tuple[str, ...]:
+        from app.initiatives.i7.recommendations.types import ApprovalRole
+
+        known = {role.value for role in ApprovalRole}
+        unknown = [role for role in roles if role not in known]
+        if unknown or not roles:
+            raise ValueError(f"criticality_review_roles must be a non-empty list of approval roles; unknown: {unknown}")
+        return roles
 
     @model_validator(mode="after")
     def _consistent(self) -> "OarSizingPolicy":

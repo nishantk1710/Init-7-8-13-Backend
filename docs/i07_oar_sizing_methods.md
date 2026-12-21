@@ -370,6 +370,7 @@ Any row where the service level or lead time is unavailable is NOT_EVALUABLE (`S
    criticality it gets no value until the window reaches 6 months (section 8). Should such materials instead be sized from a short window (for example at least 3 months and at least 5 issues)?
 7. **Demand event basis for compound-Poisson:** non-zero months (proposed, no new data) or single issues (needs the Phase 1 table).
 8. **List visibility:** should SPARSE material-plants with a value be listed under the new methods, given today's rule hides COLD_START OAR rows?
+9b. **Who may decide a criticality review** (a business question): the setting `I7_OAR_CRITICALITY_REVIEW_ROLES` / `OarSizingPolicy.criticality_review_roles` defaults to Inventory Controller and Engineering Head. The caller must hold the role they claim, and it must be on this list (403 `ROLE_NOT_ALLOWED` otherwise).
 9a. **Exact-tail threshold and SBA:** `exact_tail_below_events` = 1 is a placeholder. It decides which slow movers use the exact quantile and which may use SBA at all (section 16). Calibrate it on the real extract and the Phase 7 backtest.
 9. **Manual conversion requests:** a NOT_ELIGIBLE row without a ROP and Max cannot be requested, as today. Is that right for NONE and TOO_NEW rows? (Separately, approved manual requests are not adoption-tracked today.)
 
@@ -510,19 +511,19 @@ Decisions taken where the spec was silent, to confirm:
 - **`DOWNGRADE_RECOMMENDED`** (display status **Closed**) is the outcome of choosing Normal. It is not a rejection: it is outside `REJECTED` and `SENT_BACK` in every count, `status_group=Rejected` does not return it, and the working-capital rule leaves an ELIGIBLE row in this status out (`why_not_counted`: "criticality downgrade recommended instead of a conversion"). `status` is 32 characters wide, so the name is short.
 - **The decision is kept in `i7_criticality_review_decision`** (material-plant, choice, who, when, comment, the criticality and history tier it was made on, the insurance values). Every pipeline run writes new rows, so a decision on a recommendation row alone would be lost. One active decision per material-plant; a new one supersedes the old.
 - **While the facts hold, the review is not raised again.** If the material's criticality (ZMM065) and its history tier are what they were, a run that would have raised CRITICALITY_REVIEW instead writes a `DOWNGRADE_RECOMMENDED` row (Normal) or a READY_FOR_REVIEW row carrying the chosen insurance values. If the criticality changes (including the intended change to Normal) or the tier changes, the decision is superseded (`CRITICALITY_CHANGED` or `HISTORY_TIER_CHANGED`) and, if the material still needs a review, it is raised again.
-- **The inventory team's list** (`GET /recommendations/criticality-downgrades`, and `/export` as Excel) is the active Normal decisions: material, plant, description, current criticality, recommended Normal, who and when, the comment, tier, months read and issues. A row leaves it when the next pipeline run sees the criticality has changed. Between runs it can still show a material whose criticality was just changed in SAP.
+- **The inventory team's list** (`GET /recommendations/criticality-downgrades`, and `/export` as Excel) is the active Normal decisions: material, plant, description, current criticality, recommended Normal, who and when, the comment, tier, months read and issues. A row leaves it when the next pipeline run sees the criticality has changed. **It says what it is as of**: `as_of` on the list, an "As of (last pipeline run)" column on every row of the sheet and an "About this list" sheet, all the date of the last pipeline run (`last_rebuilt_at`), with the note that it is what that run saw, not live SAP. Between runs it can still show a material whose criticality was just changed in SAP.
 - **A comment is required** for either choice. **The insurance minimum is recorded as not sized**: the ledger entry says "Values from the insurance-minimum choice, not sized", the row's `values_source` is `INSURANCE_MINIMUM` (`SIZED` for a sized row), and so does every later regenerated row, so approvers see it on the card.
 
 ### Visibility and switching
 
 - **Every ELIGIBLE own-usage row is listed**, even one that cannot be sized (TOO_NEW, NONE, insufficient history): it shows as NOT_EVALUABLE with its reason. Only a NOT_ELIGIBLE row with NONE or TOO_NEW history stays hidden.
-- **Switching `oar_statistic` to `similarity` and back** with the same upstream runs reuses the older row (the idempotency rule), which would leave the other method's row on top (the app shows the highest id per material-plant). Generation now makes the reused row the newest again by removing the row on top **only when it is unacted-on** (NOT_EVALUABLE or READY_FOR_REVIEW, version 1, never in the chain, no decision); if it has been acted on it stays, and the run reports `not_resurfaced`. The reused row keeps its original `generated_at`, so it never presents as new. A row in the approval chain or awaiting SAP is protected as before: no method builds over it. A new feature run always writes new rows. All of this is tested end to end.
+- **Switching `oar_statistic` to `similarity` and back** with the same upstream runs reuses the older row (the idempotency rule), which would leave the other method's row on top (the app shows the highest id per material-plant). Generation now steps the row on top aside by **marking it `SUPERSEDED`**, only when it is derived data nobody has touched (NOT_EVALUABLE or READY_FOR_REVIEW, version 1, never in the chain, no decision). **Nothing is deleted**: the row keeps its data, its previous status (`status_before_supersede`) and the id of the row that replaced it (`superseded_by_id`), and is made current again, with that status restored, if the method is switched back. If a row on top has been acted on, nothing changes and the run reports `not_resurfaced`. The reused row keeps its original `generated_at`, so it never presents as new. A row in the approval chain or awaiting SAP is protected as before: no method builds over it. A new feature run always writes new rows. A test runs six switches in a row and asserts every id ever written is still there.
 
 ### API
 
 | Endpoint | What it does |
 | --- | --- |
-| `POST /recommendations/{id}/criticality-review` | Body `{actor_role, choice, comment}`. The caller must hold the role they claim (403 `ROLE_NOT_HELD`) and it must be a step of the recommendation's route (403 `ROLE_NOT_IN_ROUTE`). 409 `INVALID_CRITICALITY_REVIEW` when the row is not waiting for a review; 422 for a missing comment or choice. |
+| `POST /recommendations/{id}/criticality-review` | Body `{actor_role, choice, comment}`. The caller must hold the role they claim (403 `ROLE_NOT_HELD`) and it must be one of the allowed review roles (403 `ROLE_NOT_ALLOWED`). 409 `INVALID_CRITICALITY_REVIEW` when the row is not waiting for a review; 422 for a missing comment or choice. |
 | `GET /recommendations/{id}` | New `sizing` block (OAR rows): method requested and used, model, fallback chain, tier, pattern, lead-time source, flags, action, values source, insurance values, the reviewer's decision, the reason in plain words by method, key trace values, shadow results, the donor reference, and `show_donors` (true for similarity only). Also `sizing_method_used`, `sizing_review_flags`, `sizing_action`, `criticality_review_choice`, `values_source` on the list items and the detail. |
 | `GET /sizing-method` | Admin only: the method and its switches in force. |
 | `GET /recommendations/criticality-downgrades` and `/export` | The pending changes above. |
@@ -535,11 +536,32 @@ The review panel gains a "How this was sized" card (method and model, the backen
 
 ### To confirm
 
-- Any approval role in the recommendation's own route may answer a review (for an OAR row: Inventory Controller, Engineering Head, Plant Head, Commercial Head, or whatever the admin has configured).
+- **Who may answer a review is a policy setting** (`criticality_review_roles`, default Inventory Controller and Engineering Head), no longer "any role in the route". The detail sends the allowed roles (`sizing.review_roles`) and the app claims the first one the person holds. Open question 9b.
 - Removing the unacted row on top (above) is the only deletion this work does; it is derived data nobody touched.
 - The pending-changes list is refreshed by the pipeline, not live.
 
-## 19. What each phase touches (for planning)
+## 20. Superseded rows: what reads `i7_recommendation`
+
+`SUPERSEDED` is a status. A status-based reader (anything that counts or filters by a named status) leaves it out without being touched; a reader that picks "the newest row of a material-plant" by highest id would see the superseded row on top, so each of those now adds `status <> 'SUPERSEDED'` (`not_superseded()` in `app/models/i7_recommendation.py`). **No table has a foreign key to `i7_recommendation`**: the ledger, versions, adoption and evidence tables link by the `recommendation_id` label, and `QuarterlyReportMaterial.recommendation_row_id` only records which row a saved value was copied from.
+
+| Reader | How it picks rows | Superseded |
+| --- | --- | --- |
+| `api/i7/recommendations.py` `_latest_only`, `_latest_in_window`, the summary's `latest_per_material_plant` (the lists, counts, export, filters, Overview, quarterly material lists, adoption lists, adoption notices) | highest id per material-plant | **excluded** (test) |
+| `api/i7/deps.py` `load_latest_recommendation` (every detail, workflow-state, submit, action, review and history route) | newest by `generated_at, id` for the label | **excluded** (test) |
+| `recommendations/repository.py` `load_protected_material_plants`, `load_adoption_window_material_plants` | newest row's status | **excluded**; without it a superseded row on top would make an in-approval row look unprotected (test, every protected status) |
+| `reporting/kpi_definitions.py` `_generated_in_period_ids`, `carried_forward_ids` (the quarterly population) | newest per material-plant in or before a period | **excluded** (tests) |
+| `kpi_formulas/service.py` `current_base`, `kpi_formulas/example.py` | highest id | **excluded** (test) |
+| `kpi_formulas/working_capital.py` | by status | **excluded** (test) |
+| `manual_run.py` status counts (the confirmation dialog) | newest row per material-plant | **excluded** (test) |
+| `reminders.py` `_is_latest` | newest for the label | **excluded** (test) |
+| `reverse_conversion/repository.py` `fetch_alternatives`, `api/i7/reverse_conversion_excel.py` | newest stock-item row | **excluded** (test) |
+| `api/i7/sizing.py` pending criticality changes | newest row of each decision | **excluded** (test) |
+| `data_coverage.py`, `performance_trends.py`, `source_activity.py`, `runs.py` (`last_rebuilt_at`) | count or date of rows *generated* in a month | **included on purpose**: a superseded row was a real generation event |
+| Ledger, versions, adoption, execution evidence | by `recommendation_id` label | not affected: a superseded row is never acted on |
+
+Deleting is never done. The only place rows change is `_resurface` in `recommendations/service.py`.
+
+## 21. What each phase touches (for planning)
 
 | Phase | Backend files likely touched |
 | --- | --- |

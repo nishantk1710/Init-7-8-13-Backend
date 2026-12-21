@@ -51,6 +51,7 @@ REQUEST_COUNTED_STATUSES: tuple[str, ...] = tuple(
         LifecycleStatus.READY_FOR_REVIEW,
         LifecycleStatus.NOT_EVALUABLE,
         LifecycleStatus.DOWNGRADE_RECOMMENDED,
+        LifecycleStatus.SUPERSEDED,
     )
 )
 """Where a manual conversion request counts: submitted and not rejected. READY_FOR_REVIEW and NOT_EVALUABLE are
@@ -87,7 +88,11 @@ class WorkingCapitalImpact:
         return self.included_count + self.excluded_count
 
 
-_NEVER_CONVERTED = (LifecycleStatus.REJECTED.value, LifecycleStatus.DOWNGRADE_RECOMMENDED.value)
+_NEVER_CONVERTED = (
+    LifecycleStatus.REJECTED.value,
+    LifecycleStatus.DOWNGRADE_RECOMMENDED.value,
+    LifecycleStatus.SUPERSEDED.value,
+)
 """An ELIGIBLE row in one of these is not counted: its conversion was turned down, or a criticality downgrade was recommended
 in its place."""
 

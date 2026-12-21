@@ -45,6 +45,12 @@ def test_the_shared_creation_date_threshold_is_a_policy_value():
         OarSizingPolicy(ersda_shared_date_threshold=1)
 
 
+def test_by_default_inventory_controller_and_engineering_head_may_decide_a_criticality_review():
+    assert OarSizingPolicy().criticality_review_roles == ("Inventory Controller", "Engineering Head")
+    assert oar_sizing_policy(Settings(_env_file=None)).criticality_review_roles == ("Inventory Controller", "Engineering Head")
+    assert oar_sizing_policy(Settings(_env_file=None, i7_oar_criticality_review_roles=" Plant Head , Commercial Head ")).criticality_review_roles == ("Plant Head", "Commercial Head")
+
+
 def test_the_alpha_grids_are_the_existing_ones():
     from app.initiatives.i7.forecasting import ses, sba
 
@@ -143,7 +149,7 @@ def test_every_new_setting_is_documented_in_env_example():
     for name in (
         "I7_OAR_SIZING_METHOD", "I7_OAR_MODEL_TYPE", "I7_OAR_SIZING_SHADOW", "I7_OAR_LIGHTGBM_ENABLED",
         "I7_OAR_LIGHTGBM_RETRAIN", "I7_OAR_DONOR_FALLBACK_ENABLED", "I7_OAR_ORDER_CYCLE_MONTHS",
-        "I7_OAR_INSURANCE_MIN_ROP", "I7_OAR_INSURANCE_MIN_MAX", "I7_OAR_LEAD_TIME_DEFAULT_DAYS",
+        "I7_OAR_INSURANCE_MIN_ROP", "I7_OAR_INSURANCE_MIN_MAX", "I7_OAR_LEAD_TIME_DEFAULT_DAYS", "I7_OAR_CRITICALITY_REVIEW_ROLES",
     ):
         assert name in text, name
     # an empty value would not parse (an int setting), so the optional one must not be left active and empty

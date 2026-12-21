@@ -48,7 +48,12 @@ from app.initiatives.i7.recommendations.types import (
     recommendation_formula_version_for,
 )
 from app.initiatives.i7.policy import PolicyDocument
-from app.models.i7_recommendation import CriticalityReviewDecision, Recommendation
+from app.models.i7_recommendation import (
+    SUPERSEDED_STATUS,
+    CriticalityReviewDecision,
+    Recommendation,
+    not_superseded,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +74,8 @@ class RecommendationRunResult:
     newest recommendation was handed to SAP and its adoption is still being tracked. Not part of ``held_in_approval``."""
     status_counts: dict[str, int] = field(default_factory=dict)
     reactivated: int = 0
-    """Rows an unchanged-inputs reuse brought back as the newest of their material-plant, after another method's row had been
-    written on top of them (see :func:`_resurface`)."""
+    """Reused OAR rows made the newest of their material-plant again, after another method's untouched row had been written on top
+    of them; that row is marked SUPERSEDED, never deleted (see :func:`_resurface`)."""
     not_resurfaced: int = 0
     """Reused rows that could not be made the newest because the row on top of them was already acted on."""
     decisions_superseded: int = 0
@@ -91,35 +96,72 @@ def _unacted(row: Recommendation) -> bool:
     )
 
 
-def _resurface(session: Session, reused: list[tuple[int, str, str]]) -> tuple[int, int]:
-    """Make each reused row the newest of its material-plant again, where that is safe. Returns ``(reactivated, left)``.
+def _supersede(row: Recommendation, by_id: int) -> None:
+    row.status_before_supersede = row.status
+    row.status = SUPERSEDED_STATUS
+    row.superseded_by_id = by_id
 
-    The app shows the NEWEST row per material-plant (the highest id). Switching the sizing method writes a row for the new
-    method on top of the old one; switching back with unchanged inputs finds the old method's row already there and, by the
-    idempotency rule, writes nothing -- leaving the other method's row on top, so the app would keep showing the method that is no
-    longer selected. So the row on top is removed when it is derived data nobody has touched. If it has been acted on it stays
-    (and so stays on top until the next run rebuilds the material-plant), and the count says so.
+
+def _revive(row: Recommendation) -> None:
+    row.status = row.status_before_supersede or "NOT_EVALUABLE"
+    row.status_before_supersede = None
+    row.superseded_by_id = None
+
+
+def _resurface(session: Session, reused: list[tuple[int, str, str]]) -> tuple[int, int]:
+    """Make each reused OAR row the newest of its material-plant again, where that is safe. Returns ``(reactivated, left)``.
+
+    The app shows the NEWEST row per material-plant (the highest id that is not SUPERSEDED). Switching the sizing method writes a
+    row for the new method on top of the old one; switching back with unchanged inputs finds the old method's row already there
+    and, by the idempotency rule, writes nothing -- leaving the other method's row on top, so the app would keep showing the method
+    that is no longer selected. So the rows on top step aside: each is marked SUPERSEDED (its status is kept, and it points at the row
+    that replaced it). **Nothing is deleted**, and a row is only superseded when it is derived data nobody has touched. If the reused row
+    is itself superseded (the method was switched the other way before) it is made current again, with the status it had. If a row on
+    top has been acted on, nothing changes and the count says so.
     """
+    if not reused:
+        return 0, 0
+    ids = sorted({existing for existing, _, _ in reused})
+    own_status: dict[int, str] = {}
+    for start in range(0, len(ids), 500):
+        for row_id, status in session.execute(
+            select(Recommendation.id, Recommendation.status).where(Recommendation.id.in_(ids[start : start + 500]))
+        ).all():
+            own_status[row_id] = status
     newest: dict[tuple[str, str], int] = {}
     materials = sorted({material for _, material, _ in reused})
     for start in range(0, len(materials), 500):
         for material, plant, row_id in session.execute(
             select(Recommendation.sap_material_number, Recommendation.sap_plant_code, func.max(Recommendation.id))
-            .where(Recommendation.sap_material_number.in_(materials[start : start + 500]))
+            .where(Recommendation.sap_material_number.in_(materials[start : start + 500]), not_superseded())
             .group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
         ).all():
             newest[(material, plant)] = row_id
+
     reactivated = left = 0
     for existing_id, material, plant in reused:
         top = newest.get((material, plant))
-        if top is None or top == existing_id:
-            continue
-        row = session.get(Recommendation, top)
-        if row is not None and _unacted(row):
-            session.delete(row)
-            reactivated += 1
-        else:
+        if own_status.get(existing_id) != SUPERSEDED_STATUS and (top is None or top == existing_id):
+            continue  # already the newest current row
+        above = session.execute(
+            select(Recommendation)
+            .where(
+                Recommendation.sap_material_number == material,
+                Recommendation.sap_plant_code == plant,
+                Recommendation.id > existing_id,
+                not_superseded(),
+            )
+            .order_by(Recommendation.id)
+        ).scalars().all()
+        if any(not _unacted(row) for row in above):
             left += 1
+            continue
+        for row in above:
+            _supersede(row, existing_id)
+        me = session.get(Recommendation, existing_id)
+        if me is not None and me.status == SUPERSEDED_STATUS:
+            _revive(me)
+        reactivated += 1
     if reactivated or left:
         session.flush()
     return reactivated, left
@@ -431,7 +473,8 @@ def generate_recommendations(
 
                 if existing is not None:
                     reused += 1
-                    reused_keys.append((existing, row["sap_material_number"], row["sap_plant_code"]))
+                    if row.get("is_oar"):  # only an OAR row can be reused under a method switch
+                        reused_keys.append((existing, row["sap_material_number"], row["sap_plant_code"]))
                     continue
 
                 session.add(Recommendation(**row))

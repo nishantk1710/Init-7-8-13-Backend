@@ -40,7 +40,7 @@ from app.integrations.notifications.config_store import active_sla_for
 from app.integrations.notifications.models import NotificationEvent
 from app.integrations.notifications.resolver import resolve_role
 from app.integrations.notifications.service import enqueue
-from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation
+from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, not_superseded
 from app.models.notification import NotificationReminderState, NotificationSla
 
 logger = logging.getLogger(__name__)
@@ -101,7 +101,7 @@ def _is_latest(db: Session, row: Recommendation) -> bool:
     """False when a newer regeneration of the same recommendation exists."""
     newest = db.scalars(
         select(Recommendation.id)
-        .where(Recommendation.recommendation_id == row.recommendation_id)
+        .where(Recommendation.recommendation_id == row.recommendation_id, not_superseded())
         .order_by(Recommendation.generated_at.desc(), Recommendation.id.desc())
         .limit(1)
     ).first()

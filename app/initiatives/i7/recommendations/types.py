@@ -144,6 +144,10 @@ class LifecycleStatus(StrEnum):
 
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
+    SUPERSEDED = "SUPERSEDED"
+    """An untouched row that stepped aside for another of the same material-plant (the sizing method was switched away and back).
+    Nobody acted on it and nothing was deleted; it is left out of every "newest row" and of every count, and is made current again
+    (its previous status restored) if the method is switched back. Not a state a person can reach and not a workflow state."""
     DOWNGRADE_RECOMMENDED = "DOWNGRADE_RECOMMENDED"
     """A reviewer decided a critical material with no usable usage history is not a production stopper: its criticality is to
     be changed to Normal (in SAP, by the usual process; I07 writes nothing there) and it stays on OAR. NOT a rejection: nothing
@@ -207,6 +211,7 @@ _TO_RECOMMENDATION_STATUS: dict[LifecycleStatus, RecommendationStatus] = {
     LifecycleStatus.APPROVED: RecommendationStatus.APPROVED,
     LifecycleStatus.REJECTED: RecommendationStatus.REJECTED,
     LifecycleStatus.DOWNGRADE_RECOMMENDED: RecommendationStatus.CLOSED,
+    LifecycleStatus.SUPERSEDED: RecommendationStatus.CLOSED,  # never shown: every list leaves a superseded row out
     LifecycleStatus.SENT_BACK: RecommendationStatus.RETURNED,
     LifecycleStatus.HELD: RecommendationStatus.IN_APPROVAL,
     LifecycleStatus.ADJUSTED: RecommendationStatus.IN_APPROVAL,

@@ -217,6 +217,10 @@ class Recommendation(Base):
     insurance_min_rop: Mapped[int | None] = mapped_column(Integer, nullable=True)
     insurance_min_max: Mapped[int | None] = mapped_column(Integer, nullable=True)
     """The insurance minimum offered to the reviewer of a CRITICALITY_REVIEW row (policy values when it was made)."""
+    superseded_by_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    """For a SUPERSEDED row: the id of the row that took its place as the newest of the material-plant."""
+    status_before_supersede: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    """For a SUPERSEDED row: the status it had, restored if it is made current again (switching the sizing method back)."""
     values_source: Mapped[str | None] = mapped_column(String(24), nullable=True)
     """Where the recommended ROP and Max came from: ``SIZED`` (a sizing method worked them out) or ``INSURANCE_MINIMUM`` (a reviewer
     chose the insurance minimum for a critical material with no usable history, so they were NOT sized). NULL on a row with no values
@@ -453,6 +457,18 @@ class SapAdoptionCheck(Base):
     observed_status: Mapped[str] = mapped_column(String(20))
     """What this reading alone says: ADOPTED, PARTIALLY_ADOPTED, NOT_ADOPTED or UNKNOWN (no MARC row)."""
     detail: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+
+SUPERSEDED_STATUS = "SUPERSEDED"
+"""The status of a row that was replaced as the newest of its material-plant WITHOUT being acted on or deleted: switching the
+OAR sizing method away and back leaves the other method's untouched row on top of the one now selected, and that row steps aside
+(see ``recommendations.service._resurface``). Never shown, never counted, never protected; a reader that picks "the newest row of
+a material-plant" by highest id MUST leave it out (:func:`not_superseded`)."""
+
+
+def not_superseded():
+    """The condition every "newest row per material-plant" query adds: the row is not SUPERSEDED."""
+    return Recommendation.status != SUPERSEDED_STATUS
 
 
 class CriticalityReviewDecision(Base):

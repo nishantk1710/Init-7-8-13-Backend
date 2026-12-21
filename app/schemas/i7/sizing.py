@@ -74,6 +74,9 @@ class CriticalityDowngrade(BaseModel):
 class CriticalityDowngradeList(BaseModel):
     model_config = ConfigDict(frozen=True)
 
+    as_of: datetime | None = None
+    """When the results behind this list were last rebuilt (the last pipeline run). The list is what that run saw, NOT live SAP: a
+    criticality changed in SAP since then still shows until the next run."""
     items: list[CriticalityDowngrade]
     total: int
     page: int

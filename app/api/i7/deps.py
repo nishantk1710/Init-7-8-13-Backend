@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db as get_session
-from app.models.i7_recommendation import Recommendation
+from app.models.i7_recommendation import Recommendation, not_superseded
 from app.schemas.i7.errors import not_found
 
 __all__ = ["get_session", "load_latest_recommendation"]
@@ -24,7 +24,7 @@ def load_latest_recommendation(session: Session, recommendation_id: str) -> Reco
     """
     row = session.execute(
         select(Recommendation)
-        .where(Recommendation.recommendation_id == recommendation_id)
+        .where(Recommendation.recommendation_id == recommendation_id, not_superseded())
         .order_by(Recommendation.generated_at.desc(), Recommendation.id.desc())
         .limit(1)
     ).scalar_one_or_none()

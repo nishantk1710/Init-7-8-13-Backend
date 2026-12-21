@@ -218,6 +218,9 @@ def oar_sizing_policy(settings=None):
         insurance_min_rop=settings.i7_oar_insurance_min_rop,
         insurance_min_max=settings.i7_oar_insurance_min_max,
         lead_time_default_days=settings.i7_oar_lead_time_default_days or None,
+        criticality_review_roles=tuple(
+            role.strip() for role in settings.i7_oar_criticality_review_roles.split(",") if role.strip()
+        ),
     )
 
 

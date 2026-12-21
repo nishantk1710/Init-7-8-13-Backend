@@ -37,6 +37,7 @@ from app.models.i7_recommendation import (
     CriticalityReviewDecision,
     Recommendation,
     SapAdoptionResult,
+    not_superseded,
 )
 from app.models.i7_staging import StagedMaterial, StagedMaterialPlant
 from app.shared.search_words import search_words
@@ -653,8 +654,10 @@ def _latest_only(statement: Select) -> Select:
     # (what this used to do with row_number(), which the database planned badly: the
     # unfiltered list took ~55 s and the OAR / Normal filters did not finish in 150 s on
     # the real table). The summary endpoint below has used this form since 2026-09-22.
-    latest_ids = select(func.max(Recommendation.id)).group_by(
-        Recommendation.sap_material_number, Recommendation.sap_plant_code
+    latest_ids = (
+        select(func.max(Recommendation.id))
+        .where(not_superseded())
+        .group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
     )
     return statement.where(Recommendation.id.in_(latest_ids))
 
@@ -679,7 +682,7 @@ def _latest_in_window(statement: Select, generated_from: datetime | None, genera
         window.append(Recommendation.generated_at < generated_to)
     latest_ids = (
         select(func.max(Recommendation.id))
-        .where(*window)
+        .where(not_superseded(), *window)
         .group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
     )
     return statement.where(Recommendation.id.in_(latest_ids))
@@ -1185,6 +1188,7 @@ def get_recommendation_summary(
     # parameter-count ceiling to hit as the table grows.
     latest_per_material_plant = (
         select(func.max(Recommendation.id).label("id"))
+        .where(not_superseded())
         .group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
         .subquery()
     )

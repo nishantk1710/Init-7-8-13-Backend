@@ -131,12 +131,45 @@ def test_a_choice_cannot_be_made_twice(client, factory):
     assert review(client, GOOD).status_code == 409
 
 
-def test_a_role_that_is_not_a_step_of_the_route_may_not_answer(client, factory):
+def test_only_the_roles_the_policy_allows_may_answer(client, factory):
     seed(factory)
-    response = review(client, {**GOOD, "actor_role": "Warehouse Supervisor"})  # a stock-chain role; OAR rows use the OAR chain
-    assert response.status_code == 403 and response.json()["error"]["code"] == "ROLE_NOT_IN_ROUTE"
+    for role in ("Warehouse Supervisor", "Plant Head", "Commercial Head", "End User"):
+        response = review(client, {**GOOD, "actor_role": role})
+        assert response.status_code == 403 and response.json()["error"]["code"] == "ROLE_NOT_ALLOWED", role
+        assert response.json()["error"]["details"]["allowed_roles"] == ["Inventory Controller", "Engineering Head"]
     with factory() as session:
         assert session.scalars(select(Recommendation)).one().status == "NOT_EVALUABLE"
+    assert review(client, {**GOOD, "actor_role": "Engineering Head"}).status_code == 200  # the second default role
+
+
+def test_the_allowed_roles_are_a_setting(client, factory, monkeypatch):
+    from app.core.config import get_settings
+
+    seed(factory)
+    monkeypatch.setenv("I7_OAR_CRITICALITY_REVIEW_ROLES", "Plant Head")
+    get_settings.cache_clear()
+    try:
+        assert review(client, GOOD).status_code == 403  # Inventory Controller no longer allowed
+        assert review(client, {**GOOD, "actor_role": "Plant Head"}).status_code == 200
+        detail = client.get(f"{BASE}/recommendations/REC-OAR-1").json()
+        assert detail["sizing"]["review_roles"] == ["Plant Head"]
+    finally:
+        get_settings.cache_clear()
+
+
+def test_the_detail_lists_the_roles_that_may_decide(client, factory):
+    seed(factory)
+    assert client.get(f"{BASE}/recommendations/REC-OAR-1").json()["sizing"]["review_roles"] == ["Inventory Controller", "Engineering Head"]
+
+
+def test_an_unknown_role_name_in_the_setting_is_refused():
+    from app.initiatives.i7.policy.thresholds import OarSizingPolicy
+    import pytest as _pytest
+
+    with _pytest.raises(Exception, match="criticality_review_roles"):
+        OarSizingPolicy(criticality_review_roles=("Inventory Controller", "Wizard"))
+    with _pytest.raises(Exception):
+        OarSizingPolicy(criticality_review_roles=())
 
 
 def test_a_caller_must_hold_the_role_they_claim(auth_enabled, client, factory):
@@ -262,10 +295,29 @@ def test_the_pending_changes_list_and_export_show_only_active_normal_decisions(c
 
     response = client.get(f"{BASE}/recommendations/criticality-downgrades/export")
     assert response.status_code == 200 and "criticality-changes" in response.headers["content-disposition"]
-    sheet = load_workbook(BytesIO(response.content)).active
+    sheet = load_workbook(BytesIO(response.content))["Criticality changes"]
     assert [c.value for c in sheet[1]] == list(criticality_downgrades.COLUMNS)
     rows = [[c.value for c in r] for r in sheet.iter_rows(min_row=2)]
     assert len(rows) == 1 and rows[0][0] == "5000000001" and rows[0][3:5] == ["CRITICAL", "Normal"] and rows[0][7] == "Spare liner."
+
+
+def test_the_list_and_the_export_say_what_they_are_as_of(client, factory):
+    """Not live SAP: the date is the last pipeline run, on the list, on every row of the sheet, and on an About sheet."""
+    decide_normal(client, factory, "REC-A", "5000000001")
+    listing = client.get(f"{BASE}/recommendations/criticality-downgrades").json()
+    assert listing["as_of"].startswith("2026-12-22")  # the newest recommendation was generated then (no pipeline-run row here)
+    workbook = load_workbook(BytesIO(client.get(f"{BASE}/recommendations/criticality-downgrades/export").content))
+    sheet = workbook["Criticality changes"]
+    header = [c.value for c in sheet[1]]
+    assert header[-1] == "As of (last pipeline run)" and sheet.cell(row=2, column=len(header)).value == "2026-12-22 00:00 UTC"
+    about = workbook["About this list"]
+    assert about["B1"].value == "2026-12-22 00:00 UTC" and "not live SAP" in about["B2"].value
+
+
+def test_an_empty_list_still_says_when_it_was_made(client):
+    assert client.get(f"{BASE}/recommendations/criticality-downgrades").json()["as_of"] is None  # nothing built yet
+    workbook = load_workbook(BytesIO(client.get(f"{BASE}/recommendations/criticality-downgrades/export").content))
+    assert workbook["About this list"]["B1"].value == "not known"
 
 
 def test_the_list_filters_by_plant_and_pages(client, factory):
@@ -276,7 +328,7 @@ def test_the_list_filters_by_plant_and_pages(client, factory):
 
 
 def test_an_empty_export_is_just_the_header(client):
-    sheet = load_workbook(BytesIO(client.get(f"{BASE}/recommendations/criticality-downgrades/export").content)).active
+    sheet = load_workbook(BytesIO(client.get(f"{BASE}/recommendations/criticality-downgrades/export").content))["Criticality changes"]
     assert [c.value for c in sheet[1]] == list(criticality_downgrades.COLUMNS) and sheet.max_row == 1
 
 

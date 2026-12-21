@@ -447,6 +447,7 @@ _NEWEST_STATUS_COUNTS = text(
     JOIN (
         SELECT MAX(id) AS id
         FROM i7_recommendation
+        WHERE status <> 'SUPERSEDED'
         GROUP BY sap_material_number, sap_plant_code
     ) newest ON newest.id = r.id
     GROUP BY r.status

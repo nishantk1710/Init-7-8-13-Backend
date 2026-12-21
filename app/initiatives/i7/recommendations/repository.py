@@ -12,7 +12,7 @@ from sqlalchemy import bindparam, func, select, text
 from sqlalchemy.orm import Session
 
 from app.initiatives.i7.smooth_demand import SMOOTH_DEMAND_CLASS
-from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, SapAdoptionResult
+from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, SapAdoptionResult, not_superseded
 
 _NORMAL_SQL = """
     SELECT f.sap_material_number, f.sap_plant_code, f.demand_class, f.history_status,
@@ -176,6 +176,7 @@ _PROTECTED_SQL = text(
     JOIN (
         SELECT MAX(id) AS id
         FROM i7_recommendation
+        WHERE status <> 'SUPERSEDED'
         GROUP BY sap_material_number, sap_plant_code
     ) newest ON newest.id = r.id
     WHERE r.status IN :statuses
@@ -218,8 +219,10 @@ def load_adoption_window_material_plants(
     """
     if window_days is None:
         return set()
-    newest = select(func.max(Recommendation.id)).group_by(
-        Recommendation.sap_material_number, Recommendation.sap_plant_code
+    newest = (
+        select(func.max(Recommendation.id))
+        .where(not_superseded())
+        .group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
     )
     rows = session.execute(
         select(Recommendation.recommendation_id, Recommendation.sap_material_number, Recommendation.sap_plant_code)

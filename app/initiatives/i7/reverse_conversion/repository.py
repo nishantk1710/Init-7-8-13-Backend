@@ -35,7 +35,7 @@ from app.initiatives.i7.policy.reverse_conversion import ReverseConversionPolicy
 from app.initiatives.i7.reverse_conversion.types import MonthlyMovement
 from app.models.csv_extract import STATUS_COMPLETE, CsvExtractRequest
 from app.models.i7_features import MaterialFeature
-from app.models.i7_recommendation import Recommendation
+from app.models.i7_recommendation import Recommendation, not_superseded
 from app.models.i7_staging import StagedConsumption, StagedMaterial, StagedMaterialPlant
 
 #: The SAP table whose extract the consumption comes from.
@@ -215,6 +215,7 @@ def fetch_alternatives(session: Session, keys: list[tuple[str, str]]) -> dict[tu
         .where(
             Recommendation.sap_material_number.in_(sorted({material for material, _ in keys})),
             or_(Recommendation.is_oar.is_(None), Recommendation.is_oar == false()),
+            not_superseded(),
         )
         .order_by(Recommendation.id)
     )
