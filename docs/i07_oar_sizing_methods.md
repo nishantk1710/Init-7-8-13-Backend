@@ -492,18 +492,54 @@ The default is still `similarity`, and a saved-fixture test (`tests/i7/test_oar_
 | Shadow | `I7_OAR_SIZING_SHADOW`: when an own-usage method is selected, the other methods' status, ROP and Max go into the trace (`shadow_<method>_*`), and the stored similarity result (`shadow_similarity_*`, with its OAR run id) when a donor run covered the material. A shadow that raises is recorded as `ERROR:<type>` and never fails the row. **Under `similarity` shadow adds nothing**, so a default row is untouched. |
 | OAR stage | `sizing.similarity_run_needed(policy)`: the donor search runs when the method is `similarity`, or shadow, or the donor reference is on. With none of the three the pipeline skips the `oar` stage (the slowest) and logs it. |
 | Donor reference | `I7_OAR_DONOR_FALLBACK_ENABLED`: on a CRITICALITY_REVIEW row only, `donor_reference_rop` / `_max` and a label in the trace. Never a recommended value. |
-| Criticality review | A review row is NOT_EVALUABLE with `sizing_action = CRITICALITY_REVIEW`, no ROP or Max, and the insurance minimum on offer. `ledger.submit_for_approval` refuses it with a clear message until `ledger.choose_criticality_review` has recorded a choice: `NORMAL` (not a production stopper: the row is closed as REJECTED, its criticality is to be changed to Normal by the usual process and it stays on OAR) or `INSURANCE_MINIMUM` (the offered ROP and Max become the recommended values, safety stock 0, the row is READY_FOR_REVIEW and goes into the OAR chain like any other). Nothing is pre-selected. Ledger action `CRIT_REVIEW`. A sized SPARSE critical row carries the flag but is not held back. **The API to make the choice is Phase 6.** |
-| Lists | `history_visible` and `_not_cold_start` decide an own-usage row by its tier, not by `history_status` (which would hide every SPARSE material, all COLD_START): sized, MISSING_DATA and review rows are listed; a NONE or TOO_NEW row that is not a review is not (it returns by itself as history grows). Rows with no method keep the old rule. |
+| Criticality review | A review row is NOT_EVALUABLE with `sizing_action = CRITICALITY_REVIEW`, no ROP or Max, and the insurance minimum on offer. `ledger.submit_for_approval` refuses it with a clear message until `ledger.choose_criticality_review` has recorded a choice: `NORMAL` (not a production stopper: its criticality is to be changed to Normal by the usual process and it stays on OAR; the row ends in `DOWNGRADE_RECOMMENDED`, see section 18) or `INSURANCE_MINIMUM` (the offered ROP and Max become the recommended values, safety stock 0, the row is READY_FOR_REVIEW and goes into the OAR chain like any other). Nothing is pre-selected. Ledger action `CRIT_REVIEW`. A sized SPARSE critical row carries the flag but is not held back. **Changed in Phase 6 (section 18): Normal is no longer REJECTED, the decision is kept, and a comment is required.** |
+| Lists | `history_visible` and `_not_cold_start` decide an own-usage row by its tier, not by `history_status` (which would hide every SPARSE material, all COLD_START): sized, MISSING_DATA and review rows are listed; a NONE or TOO_NEW row that is NOT_ELIGIBLE and not a review is not (it returns by itself as history grows); **every ELIGIBLE row is listed (Phase 6)**. Rows with no method keep the old rule. |
 | Similar materials | Removing or restoring a similar material is refused for an own-usage row (`NOT_AN_OAR_RECOMMENDATION`), and `sync_recommendations` never rebuilds one from a donor target. |
 
 Decisions taken where the spec was silent, to confirm:
 
-- **`RECOMMENDATION_FORMULA_VERSION` is not bumped.** The spec says to bump it, but a bump re-keys every row (stock items too), so the next run would rewrite and re-explain through the AI every similarity and stock row for no change in them; the in-code design already avoids that with per-category suffixes (`+oar-no-ss`, `+stock-no-ss`). The method suffix gives own-usage rows a new identity, and similarity rows keep theirs. One line in `types.py` bumps it if you want it anyway.
+- **`RECOMMENDATION_FORMULA_VERSION` is not bumped** (approved). The spec says to bump it, but a bump re-keys every row (stock items too), so the next run would rewrite and re-explain through the AI every similarity and stock row for no change in them; the in-code design already avoids that with per-category suffixes (`+oar-no-ss`, `+stock-no-ss`). The method suffix gives own-usage rows a new identity, and similarity rows keep theirs. One line in `types.py` bumps it if you want it anyway.
 - **Shadow is off under `similarity`** even when `I7_OAR_SIZING_SHADOW` is true (its default), because the default row must stay identical to today's.
 - **Own-usage rows have `oar_run_id = NULL`** (not derived from a similarity run), so a new similarity run does not give an unchanged own-usage row a new identity.
-- A reviewer choosing `NORMAL` closes the row as REJECTED; that is the closest existing state, and the criticality change itself happens outside I07.
+- A reviewer choosing `NORMAL` was first closed as REJECTED; Phase 6 replaced that with its own status, `DOWNGRADE_RECOMMENDED` (section 18). The criticality change itself happens outside I07.
 
-## 18. What each phase touches (for planning)
+## 18. Phase 6 as built (decisions, API and app)
+
+### The "Normal" outcome and the persisted decision
+
+- **`DOWNGRADE_RECOMMENDED`** (display status **Closed**) is the outcome of choosing Normal. It is not a rejection: it is outside `REJECTED` and `SENT_BACK` in every count, `status_group=Rejected` does not return it, and the working-capital rule leaves an ELIGIBLE row in this status out (`why_not_counted`: "criticality downgrade recommended instead of a conversion"). `status` is 32 characters wide, so the name is short.
+- **The decision is kept in `i7_criticality_review_decision`** (material-plant, choice, who, when, comment, the criticality and history tier it was made on, the insurance values). Every pipeline run writes new rows, so a decision on a recommendation row alone would be lost. One active decision per material-plant; a new one supersedes the old.
+- **While the facts hold, the review is not raised again.** If the material's criticality (ZMM065) and its history tier are what they were, a run that would have raised CRITICALITY_REVIEW instead writes a `DOWNGRADE_RECOMMENDED` row (Normal) or a READY_FOR_REVIEW row carrying the chosen insurance values. If the criticality changes (including the intended change to Normal) or the tier changes, the decision is superseded (`CRITICALITY_CHANGED` or `HISTORY_TIER_CHANGED`) and, if the material still needs a review, it is raised again.
+- **The inventory team's list** (`GET /recommendations/criticality-downgrades`, and `/export` as Excel) is the active Normal decisions: material, plant, description, current criticality, recommended Normal, who and when, the comment, tier, months read and issues. A row leaves it when the next pipeline run sees the criticality has changed. Between runs it can still show a material whose criticality was just changed in SAP.
+- **A comment is required** for either choice. **The insurance minimum is recorded as not sized**: the ledger entry says "Values from the insurance-minimum choice, not sized", the row's `values_source` is `INSURANCE_MINIMUM` (`SIZED` for a sized row), and so does every later regenerated row, so approvers see it on the card.
+
+### Visibility and switching
+
+- **Every ELIGIBLE own-usage row is listed**, even one that cannot be sized (TOO_NEW, NONE, insufficient history): it shows as NOT_EVALUABLE with its reason. Only a NOT_ELIGIBLE row with NONE or TOO_NEW history stays hidden.
+- **Switching `oar_statistic` to `similarity` and back** with the same upstream runs reuses the older row (the idempotency rule), which would leave the other method's row on top (the app shows the highest id per material-plant). Generation now makes the reused row the newest again by removing the row on top **only when it is unacted-on** (NOT_EVALUABLE or READY_FOR_REVIEW, version 1, never in the chain, no decision); if it has been acted on it stays, and the run reports `not_resurfaced`. The reused row keeps its original `generated_at`, so it never presents as new. A row in the approval chain or awaiting SAP is protected as before: no method builds over it. A new feature run always writes new rows. All of this is tested end to end.
+
+### API
+
+| Endpoint | What it does |
+| --- | --- |
+| `POST /recommendations/{id}/criticality-review` | Body `{actor_role, choice, comment}`. The caller must hold the role they claim (403 `ROLE_NOT_HELD`) and it must be a step of the recommendation's route (403 `ROLE_NOT_IN_ROUTE`). 409 `INVALID_CRITICALITY_REVIEW` when the row is not waiting for a review; 422 for a missing comment or choice. |
+| `GET /recommendations/{id}` | New `sizing` block (OAR rows): method requested and used, model, fallback chain, tier, pattern, lead-time source, flags, action, values source, insurance values, the reviewer's decision, the reason in plain words by method, key trace values, shadow results, the donor reference, and `show_donors` (true for similarity only). Also `sizing_method_used`, `sizing_review_flags`, `sizing_action`, `criticality_review_choice`, `values_source` on the list items and the detail. |
+| `GET /sizing-method` | Admin only: the method and its switches in force. |
+| `GET /recommendations/criticality-downgrades` and `/export` | The pending changes above. |
+| `GET /recommendations/export` | The OAR layout (`OAR_COLUMNS`) adds ten columns after the existing ones: Sizing Method, Sizing Method Requested, Sizing Model, Sizing Fallback, History Tier, Demand Pattern, Lead Time Source, Review Flags, Criticality Review, Values Source. The Stock item layout, and the Min-Max to OAR export (which shares `CONVERSION_COLUMNS`), are unchanged. |
+| ledger | A new action string `CRIT_REVIEW`, shown in the history as "Criticality review". |
+
+### App (`Frontend/Init-7-8-13-Frontend`, `src/features/initiative-7`)
+
+The review panel gains a "How this was sized" card (method and model, the backend's reason for non-similarity rows, the fallback chain, flag badges with their plain meaning, key values, the shadow comparison, a labelled donor reference); the similar-materials list shows only when `sizing.show_donors`. A pending review shows a "Review criticality" badge and a dialog with two explicit choices (nothing pre-selected, the insurance minimum's ROP and Max shown) and a required comment; "Convert OAR into Min-Max" is off with an explanation while a review is pending. Insurance rows carry an "Insurance minimum (not sized)" badge; a Closed row says "Criticality downgrade recommended" with who, when and why. Admins see a read-only "Sizing method" line. The OAR view has an "Export criticality changes (Excel)" button next to Export Excel. The stale comments about a 6-month window and an AND rule are corrected. The helpers are pure functions under `utils/` with tests; there are no component rendering tests in the repo, so the dialog and card are covered by those helpers, type-checking and lint only.
+
+### To confirm
+
+- Any approval role in the recommendation's own route may answer a review (for an OAR row: Inventory Controller, Engineering Head, Plant Head, Commercial Head, or whatever the admin has configured).
+- Removing the unacted row on top (above) is the only deletion this work does; it is derived data nobody touched.
+- The pending-changes list is refreshed by the pipeline, not live.
+
+## 19. What each phase touches (for planning)
 
 | Phase | Backend files likely touched |
 | --- | --- |

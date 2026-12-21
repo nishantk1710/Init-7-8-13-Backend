@@ -126,6 +126,9 @@ class RecommendationStatus(StrEnum):
     REJECTED = "Rejected"
     RETURNED = "Returned"
     IMPLEMENTED = "Implemented"
+    CLOSED = "Closed"
+    """Nothing to approve and nothing rejected: a criticality downgrade was recommended instead
+    (``LifecycleStatus.DOWNGRADE_RECOMMENDED``)."""
 
 
 class PolicyStatus(StrEnum):

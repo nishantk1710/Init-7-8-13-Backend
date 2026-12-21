@@ -129,6 +129,14 @@ class BuiltRecommendation:
     sizing_action: str | None = None
     insurance_min_rop: int | None = None
     insurance_min_max: int | None = None
+    values_source: str | None = None
+    """``SIZED`` or ``INSURANCE_MINIMUM`` (a reviewer's choice, not sized); ``None`` with no values."""
+    criticality_review_choice: str | None = None
+    criticality_review_by: str | None = None
+    criticality_review_at: Any = None
+    stale_decision_reason: str | None = None
+    """Set when an earlier criticality-review decision no longer holds (the material's criticality or history tier changed): the
+    caller supersedes it. Not stored on the row."""
 
 
 SUFFICIENT_HISTORY = "SUFFICIENT"
@@ -807,7 +815,7 @@ _OWN_USAGE_METHODS = ("oar_statistic", "oar_model")
 
 def _trace_value(value: Any) -> str:
     """A trace value as short text: long decimals are cut to six places so the stored trace keeps its important entries."""
-    text_value = str(value)
+    text_value = str(value).replace(";", ",")  # the stored trace is ';'-separated
     if "." in text_value and len(text_value) > 10:
         try:
             return format(round(Decimal(text_value), 6), "f").rstrip("0").rstrip(".") or "0"
@@ -846,6 +854,26 @@ def _own_usage_factors(result: Any, row: Any, level: Any) -> tuple[Recommendatio
     if result.fallback_reason:
         factors.append(RecommendationFactor(label="Fallback", detail=f"Another method answered: {result.fallback_reason.replace(';', ', ')}."))
     return tuple(factors)
+
+
+def _decision_factors(decision: Any) -> tuple[RecommendationFactor, ...]:
+    """What a standing criticality-review decision says on the card (nothing when there is none)."""
+    if decision is None:
+        return ()
+    note = f" Reviewer's comment: {decision.comment}" if getattr(decision, "comment", None) else ""
+    if decision.choice == "NORMAL":
+        return (
+            RecommendationFactor(
+                label="Criticality downgrade recommended",
+                detail=f"Decided by {decision.decided_by}: not a production stopper, so its criticality is to be changed to Normal and it stays on OAR.{note}",
+            ),
+        )
+    return (
+        RecommendationFactor(
+            label="Insurance minimum (not sized)",
+            detail=f"Chosen by {decision.decided_by} because the material has no usable usage history; these values were not sized.{note}",
+        ),
+    )
 
 
 def _shadow_entries(row: Any, policy: PolicyDocument, context: Any) -> list[tuple[str, str]]:
@@ -889,7 +917,7 @@ def _shadow_entries(row: Any, policy: PolicyDocument, context: Any) -> list[tupl
 
 
 def build_own_usage_recommendation(
-    row: Any, policy: PolicyDocument, monthly_qty: tuple[Decimal, ...] | None = None
+    row: Any, policy: PolicyDocument, monthly_qty: tuple[Decimal, ...] | None = None, decision: Any = None
 ) -> BuiltRecommendation:
     """An OAR recommendation sized from the material's own usage (``oar_statistic`` or ``oar_model``).
 
@@ -903,6 +931,12 @@ def build_own_usage_recommendation(
 
     No donor is read: ``oar_run_id`` is ``None`` and the neighbour columns are empty. The conversion verdict is the unchanged
     rule (:func:`conversion_for`).
+
+    ``decision`` is the active criticality-review decision for this material-plant, if any (``i7_criticality_review_decision``).
+    While the material's criticality and history tier are what they were when it was made, a CRITICALITY_REVIEW result is NOT
+    raised again: ``NORMAL`` gives a ``DOWNGRADE_RECOMMENDED`` row (the pending change stays visible), ``INSURANCE_MINIMUM`` a
+    READY_FOR_REVIEW row carrying the chosen values (``values_source = INSURANCE_MINIMUM``). Once either has changed the decision
+    no longer holds: ``stale_decision_reason`` says so and the caller supersedes it.
     """
     from app.initiatives.i7.oar.sizing import MaterialContext, SizingStatus, sizer_for_policy
 
@@ -911,8 +945,23 @@ def build_own_usage_recommendation(
     result = sizer_for_policy(policy).size(context, policy)
     sized = result.status is SizingStatus.SIZED
 
+    applied = stale = None
+    if decision is not None:
+        if (
+            result.status is SizingStatus.CRITICALITY_REVIEW
+            and decision.criticality == row.criticality
+            and decision.history_tier == result.history_tier
+        ):
+            applied = decision
+        else:
+            stale = "CRITICALITY_CHANGED" if decision.criticality != row.criticality else "HISTORY_TIER_CHANGED"
+    insured = applied is not None and applied.choice == "INSURANCE_MINIMUM"
+    downgrade = applied is not None and applied.choice == "NORMAL"
+
     rec_rop = Decimal(result.rop) if sized else None
     rec_max = Decimal(result.max_stock) if sized else None
+    if insured:
+        rec_rop, rec_max = Decimal(applied.insurance_min_rop), Decimal(applied.insurance_min_max)
     level = service_level_module.resolve(policy.service_level, _criticality_tier(row.criticality), None)
     impact = explanation.expected_impact(
         current_ss=row.current_safety_stock,
@@ -932,8 +981,15 @@ def build_own_usage_recommendation(
     if result.model_type:
         trace.append(("model_type", result.model_type))
     if result.fallback_reason:
-        trace.append(("fallback_reason", result.fallback_reason))
+        trace.append(("fallback_reason", result.fallback_reason.replace(";", ",")))
     trace.append(("status", result.status.value))
+    for key, value in (
+        ("usage_window_months", context.window_months),
+        ("usage_issue_events", context.issue_events),
+        ("usage_demand_months", context.demand_months),
+    ):
+        if value is not None:
+            trace.append((key, str(value)))
     if result.blocking_reason:
         trace.append(("blocked_status", result.blocking_reason))
     trace.extend((key, _trace_value(value)) for key, value in result.trace.items())
@@ -948,7 +1004,14 @@ def build_own_usage_recommendation(
         trace.append(("donor_reference_rop", _trace_value(row.oar_rop)))
         trace.append(("donor_reference_max", _trace_value(getattr(row, "oar_max_stock", None))))
 
-    if sized:
+    if applied is not None:
+        trace.append(("criticality_review", f"{applied.choice} by {applied.decided_by}"))
+    if stale is not None:
+        trace.append(("criticality_review_superseded", stale))
+
+    if downgrade:
+        status, blocking = LifecycleStatus.DOWNGRADE_RECOMMENDED, "Not a production stopper: criticality to be changed to Normal; it stays on OAR."
+    elif insured or sized:
         status, blocking = LifecycleStatus.READY_FOR_REVIEW, None
     elif result.action == "CRITICALITY_REVIEW":
         status, blocking = LifecycleStatus.NOT_EVALUABLE, "CRITICALITY_REVIEW"
@@ -968,14 +1031,14 @@ def build_own_usage_recommendation(
         current_safety_stock=row.current_safety_stock,
         current_rop=row.current_reorder_point,
         current_max_stock=row.current_maximum_stock,
-        recommended_safety_stock=Decimal(0) if sized else None,
+        recommended_safety_stock=Decimal(0) if (sized or insured) else None,
         recommended_rop=rec_rop,
         recommended_max_stock=rec_max,
         baseline_model=None,
         forecast_rate=Decimal(forecast) if forecast is not None else None,
         lead_time_method=_lead_time_method_for(result.lead_time_source),
         safety_stock_method=None,
-        max_stock_strategy="order_cycle_or_issue_size" if sized else None,
+        max_stock_strategy="order_cycle_or_issue_size" if sized else ("insurance_minimum" if insured else None),
         confidence=result.confidence,
         oar_neighbour_count=None,
         oar_best_similarity=None,
@@ -987,7 +1050,7 @@ def build_own_usage_recommendation(
         z_factor=level.z_factor,
         conversion=conversion,
         blocking_reason=blocking,
-        factors=_own_usage_factors(result, row, level),
+        factors=_decision_factors(applied) + _own_usage_factors(result, row, level),
         calculation_trace=tuple(trace),
         impact=impact,
         feature_run_id=row.feature_run_id,
@@ -1004,9 +1067,20 @@ def build_own_usage_recommendation(
         sizing_demand_pattern=result.demand_pattern,
         sizing_lead_time_source=result.lead_time_source,
         sizing_review_flags=flags,
-        sizing_action=result.action if result.status is not SizingStatus.NOT_EVALUABLE else None,
-        insurance_min_rop=int(result.trace["insurance_min_rop"]) if "insurance_min_rop" in result.trace else None,
-        insurance_min_max=int(result.trace["insurance_min_max"]) if "insurance_min_max" in result.trace else None,
+        sizing_action=None if downgrade else (result.action if result.status is not SizingStatus.NOT_EVALUABLE else None),
+        insurance_min_rop=(
+            applied.insurance_min_rop if insured
+            else int(result.trace["insurance_min_rop"]) if "insurance_min_rop" in result.trace else None
+        ),
+        insurance_min_max=(
+            applied.insurance_min_max if insured
+            else int(result.trace["insurance_min_max"]) if "insurance_min_max" in result.trace else None
+        ),
+        values_source="INSURANCE_MINIMUM" if insured else ("SIZED" if sized else None),
+        criticality_review_choice=applied.choice if applied is not None else None,
+        criticality_review_by=applied.decided_by if applied is not None else None,
+        criticality_review_at=applied.decided_at if applied is not None else None,
+        stale_decision_reason=stale,
     )
 
 

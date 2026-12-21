@@ -29,7 +29,8 @@ NUMERIC = {
 NEW_COLUMNS = {
     "sizing_method_requested", "sizing_method_used", "sizing_model_type", "sizing_model_version", "sizing_fallback_reason",
     "sizing_history_tier", "sizing_demand_pattern", "sizing_lead_time_source", "sizing_review_flags", "sizing_action",
-    "insurance_min_rop", "insurance_min_max",
+    "insurance_min_rop", "insurance_min_max", "values_source", "criticality_review_choice", "criticality_review_by",
+    "criticality_review_at",
 }
 
 

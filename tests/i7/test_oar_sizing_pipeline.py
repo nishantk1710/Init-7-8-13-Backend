@@ -328,13 +328,14 @@ class FakeSession:
         pass
 
 
-def run_generation(monkeypatch, pol, rows, protected=frozenset(), series=None):
+def run_generation(monkeypatch, pol, rows, protected=frozenset(), series=None, decisions=None):
     FakeSession.added = []
     monkeypatch.setattr(service, "get_sessionmaker", lambda: FakeSession)
     monkeypatch.setattr(service.repository, "latest_inventory_run", lambda s: None)
     monkeypatch.setattr(service.repository, "latest_oar_run", lambda s: 7)
     monkeypatch.setattr(service.repository, "load_protected_material_plants", lambda s, statuses: set(protected))
     monkeypatch.setattr(service.repository, "load_own_usage_inputs", lambda s, run: rows)
+    monkeypatch.setattr(service.repository, "load_active_criticality_decisions", lambda s: decisions or {})
     monkeypatch.setattr(service.repository, "load_effective_series", lambda s, r: series or {})
     monkeypatch.setattr(service.repository, "load_oar_inputs", lambda s, run: pytest.fail("the similarity path must not run"))
     monkeypatch.setattr(service, "_generate_rationales", lambda built, workers: [rationale.RationaleResult(text="why", source="DETERMINISTIC_FALLBACK") for _ in built])
@@ -346,7 +347,7 @@ def test_generation_sizes_every_oar_material_plant_from_its_own_usage_and_leaves
             feature_row(sap_material_number="IN_APPROVAL", sap_plant_code="1500")]
     built_for = []
     real = builder.build_own_usage_recommendation
-    monkeypatch.setattr(builder, "build_own_usage_recommendation", lambda row, pol, series=None: built_for.append((row.sap_material_number, row.sap_plant_code)) or real(row, pol, series))
+    monkeypatch.setattr(builder, "build_own_usage_recommendation", lambda row, pol, series=None, decision=None: built_for.append((row.sap_material_number, row.sap_plant_code)) or real(row, pol, series, decision))
     result = run_generation(monkeypatch, policy("oar_statistic", shadow=False), rows, protected={("IN_APPROVAL", "1300")})
     assert result.error is None
     assert built_for == [("FREE", "1300"), ("IN_APPROVAL", "1500")]  # the held one is not even built
@@ -364,6 +365,7 @@ def test_the_held_statuses_are_the_chain_and_the_approved_ones_for_every_method(
     monkeypatch.setattr(service.repository, "latest_inventory_run", lambda s: None)
     monkeypatch.setattr(service.repository, "latest_oar_run", lambda s: None)
     monkeypatch.setattr(service.repository, "load_own_usage_inputs", lambda s, run: [])
+    monkeypatch.setattr(service.repository, "load_active_criticality_decisions", lambda s: {})
     monkeypatch.setattr(service, "_generate_rationales", lambda built, workers: [])
     service.generate_recommendations(policy("oar_model"))
     assert set(seen) == PROTECTED_STATUSES
@@ -419,6 +421,7 @@ def test_the_recommendation_migration_adds_exactly_the_model_columns_and_is_the_
     spec.loader.exec_module(module)
 
     model = {c.name: c for c in Recommendation.__table__.columns if c.name.startswith(("sizing_", "insurance_min_", "criticality_review_"))}
+    model.pop("criticality_review_by", None) if False else None
     assert {name for name, _ in module.COLUMNS} == set(model)
     for name, column_type in module.COLUMNS:
         assert model[name].nullable, name  # existing rows keep NULL
@@ -429,7 +432,8 @@ def test_the_recommendation_migration_adds_exactly_the_model_columns_and_is_the_
     config.set_main_option("script_location", str(root / "alembic"))
     script = ScriptDirectory.from_config(config)
     assert script.get_revision("d1a5c7e3b902").down_revision == "c9e4b27a6d51"
-    assert script.get_heads() == ["d1a5c7e3b902"]
+    (head,) = script.get_heads()
+    assert "d1a5c7e3b902" in [revision.revision for revision in script.iterate_revisions(head, "base")]
 
 
 def test_the_widest_values_fit_their_columns():

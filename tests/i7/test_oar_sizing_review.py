@@ -18,7 +18,7 @@ from app.initiatives.i7.recommendations.types import LifecycleStatus, WorkflowEr
 from app.models.i7_approval_chain import I7ApprovalChainStep
 from app.models.i7_features import DecliningDemandEvaluation
 from app.models.i7_oar import OarDonorExclusion, OarTargetResult
-from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation
+from app.models.i7_recommendation import ApprovalLedgerEntry, CriticalityReviewDecision, Recommendation
 from app.models.i7_staging import StagedMaterial, StagedMaterialPlant
 
 D = Decimal
@@ -31,7 +31,7 @@ def db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     metadata = MetaData()
     for model in (I7ApprovalChainStep, Recommendation, ApprovalLedgerEntry, DecliningDemandEvaluation, StagedMaterial,
-                  StagedMaterialPlant, OarTargetResult, OarDonorExclusion):
+                  StagedMaterialPlant, OarTargetResult, OarDonorExclusion, CriticalityReviewDecision):
         model.__table__.to_metadata(metadata).indexes.clear()
     metadata.create_all(engine)
     with Session(engine) as session:
@@ -39,13 +39,13 @@ def db():
 
 
 def rec(material="M1", *, status="NOT_EVALUABLE", history="NO_HISTORY", tier="NONE", method="oar_statistic", action=None,
-        rop=None, criticality="CRITICAL", insurance=(0, 1), choice=None, oar_run_id=None, **extra) -> Recommendation:
+        rop=None, criticality="CRITICAL", insurance=(0, 1), choice=None, oar_run_id=None, eligibility="ELIGIBLE", **extra) -> Recommendation:
     _n["n"] += 1
     return Recommendation(
         recommendation_id=f"REC-OAR-{material}-1300", sap_material_number=material, sap_plant_code="1300",
         feature_run_id=1, forecast_run_id=None, inventory_run_id=None, oar_run_id=oar_run_id, policy_id="p", policy_version=1,
         formula_version="f", status=status, impact_status="X", is_oar=True, history_status=history, criticality=criticality,
-        conversion_eligibility="ELIGIBLE", recommended_rop=rop, recommended_max_stock=None if rop is None else rop * 2,
+        conversion_eligibility=eligibility, recommended_rop=rop, recommended_max_stock=None if rop is None else rop * 2,
         current_rop=D(3), current_max_stock=D(8), chain_index=0, adjustment_count=0, current_version=1,
         sizing_method_requested=method, sizing_method_used=method, sizing_history_tier=tier, sizing_action=action,
         insurance_min_rop=insurance[0] if insurance else None, insurance_min_max=insurance[1] if insurance else None,
@@ -82,7 +82,8 @@ def test_the_insurance_minimum_gives_the_row_its_values_and_makes_it_submittable
     assert row.criticality_review_at is not None
     entry = db.scalars(select(ApprovalLedgerEntry)).one()
     assert (entry.action, entry.previous_status, entry.new_status, entry.actor_id) == ("CRIT_REVIEW", "NOT_EVALUABLE", "READY_FOR_REVIEW", "alice")
-    assert "Insurance minimum chosen" in entry.comment and "It stops the mill." in entry.comment
+    assert "insurance-minimum choice, not sized" in entry.comment and "It stops the mill." in entry.comment
+    assert row.values_source == "INSURANCE_MINIMUM"
 
     assert not ledger.criticality_review_pending(row)
     ledger.submit_for_approval(db, row, "alice", PolicyDocument())
@@ -94,19 +95,19 @@ def test_the_insurance_minimum_is_what_was_offered_with_the_review_not_what_the_
     row = review_row(insurance=(1, 3))
     db.add(row)
     db.commit()
-    ledger.choose_criticality_review(db, row, "alice", "INSURANCE_MINIMUM")
+    ledger.choose_criticality_review(db, row, "alice", "INSURANCE_MINIMUM", "stops the mill")
     assert (row.recommended_rop, row.recommended_max_stock) == (D(1), D(3))
 
 
-def test_normal_closes_the_row_and_it_stays_on_oar(db):
+def test_normal_closes_the_row_as_a_downgrade_recommendation_not_a_rejection_and_it_stays_on_oar(db):
     row = review_row()
     db.add(row)
     db.commit()
-    ledger.choose_criticality_review(db, row, "alice", "NORMAL")
-    assert row.status == "REJECTED" and (row.recommended_rop, row.recommended_max_stock) == (None, None)
+    ledger.choose_criticality_review(db, row, "alice", "NORMAL", "not a stopper")
+    assert row.status == "DOWNGRADE_RECOMMENDED" and (row.recommended_rop, row.recommended_max_stock) == (None, None)
     assert "Normal" in row.blocking_reason and row.criticality_review_choice == "NORMAL"
     entry = db.scalars(select(ApprovalLedgerEntry)).one()
-    assert (entry.action, entry.new_status) == ("CRIT_REVIEW", "REJECTED")
+    assert (entry.action, entry.new_status) == ("CRIT_REVIEW", "DOWNGRADE_RECOMMENDED")
     with pytest.raises(WorkflowError):  # a rejected recommendation cannot be submitted, and says why
         ledger.submit_for_approval(db, row, "alice", PolicyDocument())
 
@@ -117,13 +118,13 @@ def test_nothing_is_pre_selected_and_an_unknown_choice_is_refused(db, choice):
     db.add(row)
     db.commit()
     with pytest.raises(WorkflowError, match="NORMAL, INSURANCE_MINIMUM"):
-        ledger.choose_criticality_review(db, row, "alice", choice)
+        ledger.choose_criticality_review(db, row, "alice", choice, "a comment")
     assert row.status == "NOT_EVALUABLE" and row.criticality_review_choice is None
     assert db.scalars(select(ApprovalLedgerEntry)).all() == []
 
 
 def test_a_choice_is_made_once_and_only_on_a_pending_review_row(db):
-    answered = review_row(choice="NORMAL", status="REJECTED")
+    answered = review_row(choice="NORMAL", status="DOWNGRADE_RECOMMENDED")
     sized = rec("SIZED", status="READY_FOR_REVIEW", rop=D(2), action="CRITICALITY_REVIEW", tier="SPARSE")
     plain = rec("PLAIN", action=None)
     wrong_status = review_row(material="WRONGSTATUS", status="READY_FOR_REVIEW")
@@ -132,9 +133,9 @@ def test_a_choice_is_made_once_and_only_on_a_pending_review_row(db):
     db.commit()
     for row in (answered, sized, plain):
         with pytest.raises(WorkflowError, match="not waiting for a criticality review"):
-            ledger.choose_criticality_review(db, row, "alice", "NORMAL")
+            ledger.choose_criticality_review(db, row, "alice", "NORMAL", "not a stopper")
     with pytest.raises(WorkflowError):
-        ledger.choose_criticality_review(db, wrong_status, "alice", "NORMAL")
+        ledger.choose_criticality_review(db, wrong_status, "alice", "NORMAL", "a comment")
     assert db.scalars(select(ApprovalLedgerEntry)).all() == []
 
 
@@ -143,7 +144,7 @@ def test_insurance_without_an_offered_minimum_is_refused(db):
     db.add(row)
     db.commit()
     with pytest.raises(WorkflowError, match="no insurance minimum"):
-        ledger.choose_criticality_review(db, row, "alice", "INSURANCE_MINIMUM")
+        ledger.choose_criticality_review(db, row, "alice", "INSURANCE_MINIMUM", "stops the mill")
     assert row.status == "NOT_EVALUABLE"
 
 
@@ -174,13 +175,18 @@ def test_own_usage_rows_are_listed_by_their_tier_not_by_the_similarity_history_r
         rec("REVIEW", history="NO_HISTORY", tier="NONE", action="CRITICALITY_REVIEW"),  # a reviewer must act
         rec("MISSING", history="MISSING_DATA", tier="MISSING_DATA"),  # a data problem to show
         rec("RICH", status="READY_FOR_REVIEW", history="SUFFICIENT", tier="RICH", rop=D(5)),
-        rec("NEW_NORMAL", history="COLD_START", tier="TOO_NEW", criticality="NORMAL"),  # nothing to show or do: hidden
-        rec("NONE_NORMAL", history="NO_HISTORY", tier="NONE", criticality="NORMAL"),
-        rec("NEW_NORMAL_COLD", history="COLD_START", tier="NONE", criticality="NORMAL"),
+        # NOT_ELIGIBLE with no usable history: nothing to show or do, hidden until the history grows
+        rec("NEW_NORMAL", history="COLD_START", tier="TOO_NEW", criticality="NORMAL", eligibility="NOT_ELIGIBLE"),
+        rec("NONE_NORMAL", history="NO_HISTORY", tier="NONE", criticality="NORMAL", eligibility="NOT_ELIGIBLE"),
+        rec("NEW_NORMAL_COLD", history="COLD_START", tier="NONE", criticality="NORMAL", eligibility="NOT_ELIGIBLE"),
+        # ELIGIBLE is always listed, even when it cannot be sized (NOT_EVALUABLE with its reason)
+        rec("ELIGIBLE_NEW", history="COLD_START", tier="TOO_NEW", criticality="NORMAL", eligibility="ELIGIBLE"),
+        rec("ELIGIBLE_NONE", history="NO_HISTORY", tier="NONE", criticality="NORMAL", eligibility="ELIGIBLE"),
+        rec("UNKNOWN_NEW", history="COLD_START", tier="TOO_NEW", criticality="NORMAL", eligibility="UNKNOWN"),
     ):
         db.add(row)
     db.commit()
-    assert listed(db) == {"SPARSE_SIZED", "REVIEW", "MISSING", "RICH"}
+    assert listed(db) == {"SPARSE_SIZED", "REVIEW", "MISSING", "RICH", "ELIGIBLE_NEW", "ELIGIBLE_NONE", "UNKNOWN_NEW"}
 
 
 def test_the_similarity_rule_is_untouched_for_rows_with_no_method_or_the_similarity_method(db):

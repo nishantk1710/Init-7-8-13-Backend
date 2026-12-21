@@ -32,7 +32,12 @@ from app.initiatives.i7.reporting.recommendations_export import counted_label
 from app.models.i7_features import DecliningDemandEvaluation
 from app.models.i7_forecast import Forecast, ForecastBacktestPath, ForecastRun
 from app.models.i7_oar import OarDonorExclusion, OarNeighbour
-from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, SapAdoptionResult
+from app.models.i7_recommendation import (
+    ApprovalLedgerEntry,
+    CriticalityReviewDecision,
+    Recommendation,
+    SapAdoptionResult,
+)
 from app.models.i7_staging import StagedMaterial, StagedMaterialPlant
 from app.shared.search_words import search_words
 from app.schemas.i7.errors import ApiError, bad_request
@@ -138,6 +143,7 @@ STATUS_GROUPS: dict[str, tuple[str, ...]] = {
     "Approved": ("APPROVED", "SAP_EXECUTION_PENDING"),
     "Rejected": ("REJECTED",),
     "Implemented": ("SAP_EXECUTED", "ADOPTED", "PARTIALLY_ADOPTED", "NOT_ADOPTED"),
+    "Closed": ("DOWNGRADE_RECOMMENDED",),
 }
 
 # The criticality tier -> the display level, mirroring CRITICALITY_MAP on the frontend. NORMAL,
@@ -263,9 +269,10 @@ def history_visible():
             Recommendation.history_status.not_in(HISTORY_VISIBLE_STATUSES),
         ),
     )
-    # An own-usage row is hidden only when it has nothing to show and nobody needs to act on it: a material with no usable
-    # history (NONE or TOO_NEW) that is not waiting for a criticality review. It comes back by itself once the history
-    # grows. A sized row, a MISSING_DATA one (a data problem to show) and a review row are listed.
+    # An own-usage row is hidden only when it has nothing to show and nobody needs to act on it: a NOT_ELIGIBLE material with no
+    # usable history (NONE or TOO_NEW) that is not waiting for a criticality review. It comes back by itself once the history
+    # grows. A sized row, a MISSING_DATA one (a data problem to show), a review row and EVERY ELIGIBLE one are listed: an
+    # eligible material that cannot be sized yet shows as NOT_EVALUABLE with its reason rather than vanishing.
     hidden_own_usage = and_(
         Recommendation.is_oar.is_not(None),
         Recommendation.is_oar,
@@ -274,6 +281,8 @@ def history_visible():
         Recommendation.sizing_history_tier.is_not(None),
         Recommendation.sizing_history_tier.in_(("NONE", "TOO_NEW")),
         Recommendation.sizing_action.is_(None),
+        Recommendation.conversion_eligibility.is_not(None),
+        Recommendation.conversion_eligibility == "NOT_ELIGIBLE",
     )
     return not_(or_(hidden, hidden_own_usage))
 
@@ -759,7 +768,7 @@ def list_recommendations(
         Query(description="The display level: CRITICAL / IMPACT / INSURANCE; Low is NORMAL, OBSOLETE or no tier."),
     ] = None,
     status_group: Annotated[
-        Literal["Pending Review", "In Approval", "Returned", "Approved", "Rejected", "Implemented"] | None,
+        Literal["Pending Review", "In Approval", "Returned", "Approved", "Rejected", "Implemented", "Closed"] | None,
         Query(description="The status as the table shows it; several backend statuses make up one."),
     ] = None,
     risk: Annotated[
@@ -944,7 +953,7 @@ def export_recommendations(
     generated_to: datetime | None = None,
     search: str | None = None,
     criticality_level: Literal["Critical", "High", "Medium", "Low", "Dormant", "Capital"] | None = None,
-    status_group: Literal["Pending Review", "In Approval", "Returned", "Approved", "Rejected", "Implemented"] | None = None,
+    status_group: Literal["Pending Review", "In Approval", "Returned", "Approved", "Rejected", "Implemented", "Closed"] | None = None,
     risk: Literal["critical", "high", "medium", "low"] | None = None,
     demand_type: Annotated[Literal["oar", "declining", "normal", "stock_item"] | None, Query(alias="type")] = None,
     conversion_eligibility: Literal["ELIGIBLE", "NOT_ELIGIBLE", "UNKNOWN"] | None = None,
@@ -985,7 +994,7 @@ def export_recommendations(
     # The Stock item view gets the Stock item layout; the OAR view (and an unfiltered export, which can hold both
     # kinds) gets the conversion layout, which adds Conversion Eligibility and Confidence.
     stock_item_only = demand_type in STOCK_ITEM_VIEW_TYPES or is_oar is False
-    columns = recommendations_export.STOCK_ITEM_COLUMNS if stock_item_only else recommendations_export.CONVERSION_COLUMNS
+    columns = recommendations_export.STOCK_ITEM_COLUMNS if stock_item_only else recommendations_export.OAR_COLUMNS
 
     workbook = recommendations_export.build_recommendations_workbook(export_rows_for(session, ids), columns)
     view = "stock-item" if stock_item_only else ("oar-to-stock-item" if demand_type == "oar" or is_oar else "all")
@@ -1105,6 +1114,22 @@ def export_row(
         columns.VALUE_CHANGE_TYPE: columns.value_change_type(value_change),
         columns.REASON: export_reason(row),
         columns.COUNTED: counted,
+        # How the values were sized: an OAR row only (a stock item has no sizing method).
+        columns.SIZING_METHOD: columns.method_label(row.sizing_method_used) if row.is_oar else None,
+        columns.SIZING_REQUESTED: columns.method_label(row.sizing_method_requested or row.sizing_method_used) if row.is_oar else None,
+        columns.SIZING_MODEL: (row.sizing_model_type or "").upper() or None if row.is_oar else None,
+        columns.SIZING_FALLBACK: (row.sizing_fallback_reason or "").replace(";", ", ") or None if row.is_oar else None,
+        columns.HISTORY_TIER: row.sizing_history_tier if row.is_oar else None,
+        columns.DEMAND_PATTERN: row.sizing_demand_pattern if row.is_oar else None,
+        columns.LEAD_TIME_SOURCE: row.sizing_lead_time_source if row.is_oar else None,
+        columns.REVIEW_FLAGS: (row.sizing_review_flags or "").replace(";", ", ") or None if row.is_oar else None,
+        columns.CRITICALITY_REVIEW: (
+            columns.criticality_review_label(
+                row.criticality_review_choice, row.sizing_action, row.recommended_rop is not None and row.recommended_max_stock is not None
+            )
+            if row.is_oar else None
+        ),
+        columns.VALUES_SOURCE: columns.values_source_label(row.values_source) if row.is_oar else None,
     }
 
 
@@ -1372,6 +1397,22 @@ def get_recommendation(
         description=display_fields[0],
         currency=display_fields[1],
         rejection_reason=_rejection_reasons_for(session, [row]).get(row.recommendation_id),
+        review_comment=_review_comment_for(session, row),
+    )
+
+
+def _review_comment_for(session: Session, row: Recommendation) -> str | None:
+    """The reviewer's comment on this material-plant's criticality review (the newest decision), if there is one."""
+    if not row.criticality_review_choice:
+        return None
+    return session.scalar(
+        select(CriticalityReviewDecision.comment)
+        .where(
+            CriticalityReviewDecision.sap_material_number == row.sap_material_number,
+            CriticalityReviewDecision.sap_plant_code == row.sap_plant_code,
+        )
+        .order_by(CriticalityReviewDecision.id.desc())
+        .limit(1)
     )
 
 

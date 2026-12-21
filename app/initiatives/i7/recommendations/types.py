@@ -144,6 +144,11 @@ class LifecycleStatus(StrEnum):
 
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
+    DOWNGRADE_RECOMMENDED = "DOWNGRADE_RECOMMENDED"
+    """A reviewer decided a critical material with no usable usage history is not a production stopper: its criticality is to
+    be changed to Normal (in SAP, by the usual process; I07 writes nothing there) and it stays on OAR. NOT a rejection: nothing
+    was turned down, so it is left out of rejection counts and of the working-capital figures, and it is its own display status
+    (``Closed``). The decision is kept in ``i7_criticality_review_decision`` so the next run does not raise the review again."""
     SENT_BACK = "SENT_BACK"
     """Returned for correction/rework. The pending role moves back one step
     (the reviewer who should re-examine the corrected value), and the
@@ -201,6 +206,7 @@ _TO_RECOMMENDATION_STATUS: dict[LifecycleStatus, RecommendationStatus] = {
     LifecycleStatus.PENDING_APPROVAL: RecommendationStatus.IN_APPROVAL,
     LifecycleStatus.APPROVED: RecommendationStatus.APPROVED,
     LifecycleStatus.REJECTED: RecommendationStatus.REJECTED,
+    LifecycleStatus.DOWNGRADE_RECOMMENDED: RecommendationStatus.CLOSED,
     LifecycleStatus.SENT_BACK: RecommendationStatus.RETURNED,
     LifecycleStatus.HELD: RecommendationStatus.IN_APPROVAL,
     LifecycleStatus.ADJUSTED: RecommendationStatus.IN_APPROVAL,

@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -48,7 +48,7 @@ from app.initiatives.i7.recommendations.types import (
     recommendation_formula_version_for,
 )
 from app.initiatives.i7.policy import PolicyDocument
-from app.models.i7_recommendation import Recommendation
+from app.models.i7_recommendation import CriticalityReviewDecision, Recommendation
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +68,61 @@ class RecommendationRunResult:
     """Only on a manual run (``protect_adoption_window=True``): material-plants also left untouched because their
     newest recommendation was handed to SAP and its adoption is still being tracked. Not part of ``held_in_approval``."""
     status_counts: dict[str, int] = field(default_factory=dict)
+    reactivated: int = 0
+    """Rows an unchanged-inputs reuse brought back as the newest of their material-plant, after another method's row had been
+    written on top of them (see :func:`_resurface`)."""
+    not_resurfaced: int = 0
+    """Reused rows that could not be made the newest because the row on top of them was already acted on."""
+    decisions_superseded: int = 0
+    """Criticality-review decisions that no longer hold (the material's criticality or history tier changed)."""
     error: str | None = None
+
+
+def _unacted(row: Recommendation) -> bool:
+    """Nobody has done anything with this row: not submitted, adjusted, decided on or requested for conversion. Deleting it
+    loses nothing a person did; it is derived data a later run would write again."""
+    return (
+        row.status in ("NOT_EVALUABLE", "READY_FOR_REVIEW")
+        and row.current_version == 1
+        and row.chain_index == 0
+        and row.adjustment_count == 0
+        and not row.manually_converted
+        and not row.criticality_review_choice
+    )
+
+
+def _resurface(session: Session, reused: list[tuple[int, str, str]]) -> tuple[int, int]:
+    """Make each reused row the newest of its material-plant again, where that is safe. Returns ``(reactivated, left)``.
+
+    The app shows the NEWEST row per material-plant (the highest id). Switching the sizing method writes a row for the new
+    method on top of the old one; switching back with unchanged inputs finds the old method's row already there and, by the
+    idempotency rule, writes nothing -- leaving the other method's row on top, so the app would keep showing the method that is no
+    longer selected. So the row on top is removed when it is derived data nobody has touched. If it has been acted on it stays
+    (and so stays on top until the next run rebuilds the material-plant), and the count says so.
+    """
+    newest: dict[tuple[str, str], int] = {}
+    materials = sorted({material for _, material, _ in reused})
+    for start in range(0, len(materials), 500):
+        for material, plant, row_id in session.execute(
+            select(Recommendation.sap_material_number, Recommendation.sap_plant_code, func.max(Recommendation.id))
+            .where(Recommendation.sap_material_number.in_(materials[start : start + 500]))
+            .group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
+        ).all():
+            newest[(material, plant)] = row_id
+    reactivated = left = 0
+    for existing_id, material, plant in reused:
+        top = newest.get((material, plant))
+        if top is None or top == existing_id:
+            continue
+        row = session.get(Recommendation, top)
+        if row is not None and _unacted(row):
+            session.delete(row)
+            reactivated += 1
+        else:
+            left += 1
+    if reactivated or left:
+        session.flush()
+    return reactivated, left
 
 
 def _recommendation_id(material: str, plant: str, is_oar: bool) -> str:
@@ -207,6 +261,10 @@ def _to_row(
         "sizing_action": built.sizing_action,
         "insurance_min_rop": built.insurance_min_rop,
         "insurance_min_max": built.insurance_min_max,
+        "values_source": built.values_source,
+        "criticality_review_choice": built.criticality_review_choice,
+        "criticality_review_by": built.criticality_review_by,
+        "criticality_review_at": built.criticality_review_at,
         "status": built.status.value,
         "chain_index": 0,
         "adjustment_count": 0,
@@ -299,6 +357,9 @@ def generate_recommendations(
                         continue
                     built.append(builder.build_normal_recommendation(row, policy))
 
+            decisions = (
+                repository.load_active_criticality_decisions(session) if policy.oar_sizing.method != "similarity" else {}
+            )
             if policy.oar_sizing.method != "similarity":
                 # The material's own usage (oar_statistic / oar_model). Every OAR material-plant of the feature store is
                 # sized, whether or not a similarity run covered it; a held (in approval, awaiting SAP) one is left alone
@@ -307,7 +368,7 @@ def generate_recommendations(
                 series = repository.load_effective_series(session, own_rows) if policy.oar_sizing.method == "oar_model" or policy.oar_sizing.shadow else {}
                 for row in own_rows:
                     key = (row.sap_material_number, row.sap_plant_code)
-                    built.append(builder.build_own_usage_recommendation(row, policy, series.get(key)))
+                    built.append(builder.build_own_usage_recommendation(row, policy, series.get(key), decisions.get(key)))
             elif oar_run_id is not None:
                 oar_rows = [
                     row
@@ -352,6 +413,7 @@ def generate_recommendations(
         with session_factory() as session:
             written = 0
             reused = 0
+            reused_keys: list[tuple[int, str, str]] = []
             for row in rows:
                 existing = session.execute(
                     select(Recommendation.id).where(
@@ -369,6 +431,7 @@ def generate_recommendations(
 
                 if existing is not None:
                     reused += 1
+                    reused_keys.append((existing, row["sap_material_number"], row["sap_plant_code"]))
                     continue
 
                 session.add(Recommendation(**row))
@@ -376,13 +439,35 @@ def generate_recommendations(
 
             result.recommendations_written = written
             result.reused_existing = reused
+            if reused_keys:
+                result.reactivated, result.not_resurfaced = _resurface(session, reused_keys)
+            stale = [
+                (item.sap_material_number, item.sap_plant_code, item.stale_decision_reason)
+                for item in built
+                if getattr(item, "stale_decision_reason", None)
+            ]
+            for material, plant, why in stale:
+                session.execute(
+                    update(CriticalityReviewDecision)
+                    .where(
+                        CriticalityReviewDecision.sap_material_number == material,
+                        CriticalityReviewDecision.sap_plant_code == plant,
+                        CriticalityReviewDecision.superseded_at.is_(None),
+                    )
+                    .values(superseded_at=datetime.now(timezone.utc), superseded_reason=why)
+                )
+            result.decisions_superseded = len(stale)
             session.commit()
 
         logger.info(
-            "recommendation generation: %d written, %d reused, %d held back in approval, %d held back in SAP "
+            "recommendation generation: %d written, %d reused (%d brought back as the newest, %d left under a row "
+            "already acted on), %d criticality decisions superseded, %d held back in approval, %d held back in SAP "
             "adoption, statuses %s",
             result.recommendations_written,
             result.reused_existing,
+            result.reactivated,
+            result.not_resurfaced,
+            result.decisions_superseded,
             result.held_in_approval,
             result.held_in_adoption,
             result.status_counts,

@@ -59,6 +59,22 @@ VALUE_CHANGE_TYPE = "Value Change Type"
 REASON = "Reason"
 COUNTED = "Counted in Working Capital"
 
+# How the ROP and Max were sized (OAR rows only; empty on a stock item).
+SIZING_METHOD = "Sizing Method"
+SIZING_REQUESTED = "Sizing Method Requested"
+SIZING_MODEL = "Sizing Model"
+SIZING_FALLBACK = "Sizing Fallback"
+HISTORY_TIER = "History Tier"
+DEMAND_PATTERN = "Demand Pattern"
+LEAD_TIME_SOURCE = "Lead Time Source"
+REVIEW_FLAGS = "Review Flags"
+CRITICALITY_REVIEW = "Criticality Review"
+VALUES_SOURCE = "Values Source"
+SIZING_COLUMNS = (
+    SIZING_METHOD, SIZING_REQUESTED, SIZING_MODEL, SIZING_FALLBACK, HISTORY_TIER, DEMAND_PATTERN,
+    LEAD_TIME_SOURCE, REVIEW_FLAGS, CRITICALITY_REVIEW, VALUES_SOURCE,
+)
+
 _LEADING = (MATERIAL, DESCRIPTION, PLANT, MRP_TYPE, CRITICALITY, RECOMMENDATION_TYPE)
 _TRAILING = (
     CURRENT_ROP,
@@ -77,7 +93,38 @@ STOCK_ITEM_COLUMNS: tuple[str, ...] = _LEADING + _TRAILING
 """The Stock item export."""
 
 CONVERSION_COLUMNS: tuple[str, ...] = _LEADING + (CONVERSION_ELIGIBILITY, CONFIDENCE) + _TRAILING
-"""The OAR to Stock item and Stock item to OAR exports: the Stock item columns plus the conversion verdict."""
+"""The conversion layout: the Stock item columns plus the conversion verdict. Shared with the Min-Max to OAR export, which has
+no sizing method, so it does not carry the sizing columns."""
+
+OAR_COLUMNS: tuple[str, ...] = CONVERSION_COLUMNS + SIZING_COLUMNS
+"""The OAR to Stock item export (and an unfiltered one, which can hold both kinds): the conversion layout, then how each OAR
+row's values were sized. The existing columns keep their place."""
+
+_METHOD_LABELS = {
+    "similarity": "Similar materials",
+    "oar_statistic": "Own usage (statistic)",
+    "oar_model": "Own usage (model)",
+}
+_CHOICE_LABELS = {"NORMAL": "Downgrade to Normal recommended", "INSURANCE_MINIMUM": "Insurance minimum chosen"}
+_VALUES_LABELS = {"SIZED": "Sized", "INSURANCE_MINIMUM": "Insurance minimum (not sized)"}
+
+
+def method_label(code: str | None) -> str | None:
+    """A sizing method as the page words it; a row with no method was made by ``similarity``."""
+    return _METHOD_LABELS.get(code or "similarity", code)
+
+
+def criticality_review_label(choice: str | None, action: str | None, has_values: bool) -> str | None:
+    """The Criticality Review cell: the reviewer's choice, ``Pending`` while one is awaited, nothing otherwise."""
+    if choice:
+        return _CHOICE_LABELS.get(choice, choice)
+    if action == "CRITICALITY_REVIEW" and not has_values:
+        return "Pending"
+    return None
+
+
+def values_source_label(code: str | None) -> str | None:
+    return _VALUES_LABELS.get(code or "", None)
 
 # --- Cell values ---------------------------------------------------------------------------------------------------
 
@@ -148,6 +195,16 @@ _WIDTHS = {
     VALUE_CHANGE_TYPE: 15,
     REASON: 80,
     COUNTED: 34,
+    SIZING_METHOD: 22,
+    SIZING_REQUESTED: 22,
+    SIZING_MODEL: 12,
+    SIZING_FALLBACK: 34,
+    HISTORY_TIER: 13,
+    DEMAND_PATTERN: 15,
+    LEAD_TIME_SOURCE: 15,
+    REVIEW_FLAGS: 36,
+    CRITICALITY_REVIEW: 32,
+    VALUES_SOURCE: 28,
 }
 
 _WHOLE_FORMAT = "#,##0"

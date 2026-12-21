@@ -353,6 +353,77 @@ class OarInfo(BaseModel):
     i13_hod_approved: bool | None = None
 
 
+class CriticalityReviewInfo(BaseModel):
+    """A reviewer's answer to a criticality review."""
+
+    model_config = ConfigDict(frozen=True)
+
+    choice: str
+    """``NORMAL`` or ``INSURANCE_MINIMUM``."""
+    decided_by: str | None = None
+    decided_at: datetime | None = None
+    comment: str | None = None
+
+
+class SizingKeyValue(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    label: str
+    value: str
+
+
+class ShadowResult(BaseModel):
+    """What a method that was not selected would have said (trace only; never a recommended value)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    method: str
+    status: str | None = None
+    rop: float | None = None
+    max_stock: float | None = None
+    note: str | None = None
+
+
+class DonorReference(BaseModel):
+    """Values from similar materials, shown as a labelled reference on a criticality review. Never a recommended value."""
+
+    model_config = ConfigDict(frozen=True)
+
+    rop: float | None = None
+    max_stock: float | None = None
+    label: str
+
+
+class SizingInfo(BaseModel):
+    """How an OAR recommendation's ROP and Max were sized (see ``docs/i07_oar_sizing_methods.md``).
+
+    ``method_requested`` is the switch when the row was made; ``method_used`` the one that answered (the fallback chain can end
+    lower). ``show_donors`` is true only for ``similarity`` rows: the similar-materials list belongs to them alone.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    method_requested: str
+    method_used: str
+    model_type: str | None = None
+    model_version: str | None = None
+    fallback_chain: list[str] = []
+    history_tier: str | None = None
+    demand_pattern: str | None = None
+    lead_time_source: str | None = None
+    review_flags: list[str] = []
+    action: str | None = None
+    values_source: str | None = None
+    insurance_min_rop: int | None = None
+    insurance_min_max: int | None = None
+    criticality_review: CriticalityReviewInfo | None = None
+    reason: str | None = None
+    key_values: list[SizingKeyValue] = []
+    shadow: list[ShadowResult] = []
+    donor_reference: DonorReference | None = None
+    show_donors: bool = True
+
+
 class RationaleInfo(BaseModel):
     """One paragraph explaining this recommendation, plus its provenance.
 
@@ -505,6 +576,15 @@ class RecommendationSummary(BaseModel):
     requested_at: datetime | None = None
     rejection_reason: str | None = None
     """The comment of the newest REJECT in the approval ledger, for a REJECTED row; ``None`` otherwise."""
+    sizing_method_used: str | None = None
+    """``similarity`` / ``oar_statistic`` / ``oar_model`` for an OAR row (``None`` on a stock item and on a row stored before the
+    sizing methods; those were made by ``similarity``)."""
+    sizing_review_flags: list[str] = []
+    sizing_action: str | None = None
+    """``CRITICALITY_REVIEW`` when a reviewer has to decide about this material's criticality."""
+    criticality_review_choice: str | None = None
+    values_source: str | None = None
+    """``SIZED`` or ``INSURANCE_MINIMUM`` (the values were chosen, not sized)."""
 
     @classmethod
     def from_model(
@@ -543,6 +623,11 @@ class RecommendationSummary(BaseModel):
             requested_by=row.requested_by,
             requested_at=row.requested_at,
             rejection_reason=rejection_reason if row.status == "REJECTED" else None,
+            sizing_method_used=row.sizing_method_used,
+            sizing_review_flags=[f for f in (row.sizing_review_flags or "").split(";") if f],
+            sizing_action=row.sizing_action,
+            criticality_review_choice=row.criticality_review_choice,
+            values_source=row.values_source,
             current=StockParameters(
                 safety_stock=row.current_safety_stock,
                 rop=row.current_rop,
@@ -773,6 +858,13 @@ class RecommendationDetail(BaseModel):
     requested_at: datetime | None = None
     """The manual Min-Max conversion request, if any -- see :attr:`RecommendationSummary.manually_converted`."""
     rejection_reason: str | None = None
+    sizing_method_used: str | None = None
+    sizing_review_flags: list[str] = []
+    sizing_action: str | None = None
+    criticality_review_choice: str | None = None
+    values_source: str | None = None
+    sizing: SizingInfo | None = None
+    """How the ROP and Max were sized (OAR rows; ``None`` for a stock item)."""
 
     current: StockParameters
     recommended: StockParameters
@@ -806,8 +898,12 @@ class RecommendationDetail(BaseModel):
         description: str | None = None,
         currency: str | None = None,
         rejection_reason: str | None = None,
+        review_comment: str | None = None,
     ) -> "RecommendationDetail":
+        from app.initiatives.i7.recommendations import sizing_view
+
         impact = working_capital_impact(row)
+        sizing_block = sizing_view.sizing_info(row, review_comment)
         return cls(
             recommendation_id=row.recommendation_id,
             material=row.sap_material_number,
@@ -822,6 +918,12 @@ class RecommendationDetail(BaseModel):
             requested_by=row.requested_by,
             requested_at=row.requested_at,
             rejection_reason=rejection_reason if row.status == "REJECTED" else None,
+            sizing_method_used=row.sizing_method_used,
+            sizing_review_flags=[f for f in (row.sizing_review_flags or "").split(";") if f],
+            sizing_action=row.sizing_action,
+            criticality_review_choice=row.criticality_review_choice,
+            values_source=row.values_source,
+            sizing=SizingInfo(**sizing_block) if sizing_block is not None else None,
             current=StockParameters(
                 safety_stock=row.current_safety_stock,
                 rop=row.current_rop,
