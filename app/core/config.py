@@ -1617,13 +1617,6 @@ class Settings(BaseSettings):
     i13_qty_pattern_service_level: float = 0.9
     i13_qty_pattern_last_month: str | None = None
 
-    # User review, Dec 2026 (observation 10): the suggestion the requester locks
-    # is the reservation quantity, not the quantity to buy -- stock + open PO +
-    # what to buy ("5 + 4 = 9"), or with nothing to buy the part stock covers.
-    # Off: the locked suggestion is the quantity to buy, as before. Read by
-    # app/initiatives/i13/reserve.py's callers (session.suggestion_for, requests).
-    i13_qty_reserve_gross: bool = False
-
     # --- WS7: the shared reservation-time assistant ------------------------
     #
     # Read by app/assistant/* and app/api/assistant/router.py. Every value

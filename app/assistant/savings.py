@@ -144,18 +144,6 @@ def units_saved(
     return max(required - final, Decimal("0"))
 
 
-def units_saved_gross(
-    required: Decimal, suggested: Decimal | None, final: Decimal, *, held: Decimal | None
-) -> Decimal | None:
-    """With I13_QTY_RESERVE_GROSS: what the requester's own number would have
-    bought less what the locked reservation buys, never below 0. ``None`` when
-    no suggestion was made. Both are measured after stock and open PO, so a
-    reservation stock covers saves nothing (user review, Dec 2026)."""
-    if suggested is None:
-        return None
-    return max(balance_to_buy(required, held) - balance_to_buy(final, held), Decimal("0"))
-
-
 def value_saved(units: Decimal | None, price: UnitPrice) -> Decimal | None:
     """``units`` x the unit price, to the cent; ``None`` without either."""
     if units is None or price.price is None:
@@ -174,6 +162,5 @@ __all__ = [
     "balance_to_buy",
     "unit_price",
     "units_saved",
-    "units_saved_gross",
     "value_saved",
 ]

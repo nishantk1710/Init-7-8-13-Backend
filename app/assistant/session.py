@@ -40,7 +40,7 @@ cached build. Confirming the snapshot refresh is an open item.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
@@ -60,7 +60,6 @@ from app.core.logging import get_logger
 from app.shared.plant_scope import IN_SCOPE_PLANTS, is_in_scope
 from app.initiatives.i13.act_stock_provider import PostgresCrossPlantStockProvider
 from app.initiatives.i13.config import I13Config, get_i13_config
-from app.initiatives.i13 import reserve
 from app.initiatives.i13.quantity import QuantitySuggestion, build_quantity_config, suggest, suggest_by_pattern
 from app.initiatives.i13.reservation_assistant import build as build_i13_assessment
 from app.initiatives.i13.watch import age_watch_row
@@ -265,7 +264,7 @@ def suggestion_for(
     history = getattr(assessment, "pattern_history", None)
     if history is not None:
         start, end = window or (None, None)
-        suggestion = suggest_by_pattern(
+        return suggest_by_pattern(
             assessment.metric,
             planned_quantity,
             history,
@@ -274,23 +273,7 @@ def suggestion_for(
             level=get_settings().i13_qty_pattern_service_level,
             config=build_quantity_config(),
         )
-    else:
-        suggestion = suggest(assessment.metric, planned_quantity, build_quantity_config())
-    return as_reservation(suggestion, assessment.metric, planned_quantity)
-
-
-def as_reservation(suggestion: QuantitySuggestion, metric, planned_quantity: Decimal) -> QuantitySuggestion:
-    """With I13_QTY_RESERVE_GROSS: the suggestion as the reservation to make --
-    stock + open PO + what to buy -- so the plan, the override check and the
-    stored suggestion all compare reservation with reservation (user review,
-    Dec 2026). Off, or with no suggestion: unchanged."""
-    if not get_settings().i13_qty_reserve_gross or suggestion.suggested_quantity is None:
-        return suggestion
-    held = reserve.held_of(metric.stock_on_hand, metric.open_po_quantity)
-    return replace(
-        suggestion,
-        suggested_quantity=reserve.reserve_quantity(suggestion.suggested_quantity, held, planned_quantity),
-    )
+    return suggest(assessment.metric, planned_quantity, build_quantity_config())
 
 
 def _readable_facts(record: dict) -> str:

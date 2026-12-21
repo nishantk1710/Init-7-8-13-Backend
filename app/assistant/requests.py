@@ -70,7 +70,7 @@ from app.assistant.session import Origin, SessionError, _assessment_for
 from app.assistant.turns import AnswerError
 from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
-from app.initiatives.i13 import demand_pattern, reserve
+from app.initiatives.i13 import demand_pattern
 from app.initiatives.i13.config import get_i13_config
 from app.initiatives.i13.quantity import QuantitySuggestion, build_quantity_config, suggest
 from app.initiatives.i8.material_number import normalise
@@ -153,9 +153,6 @@ class PreviewLine:
     pattern: dict[str, Any] | None = None
     """I13 with I13_QTY_PATTERN_ENABLED: the demand pattern and the months it
     was told from, so the screen sizes the suggestion as the window changes."""
-    reserve_gross: bool | None = None
-    """I13 only: I13_QTY_RESERVE_GROSS -- the screen locks the reservation
-    quantity (stock + open PO + what to buy), not the quantity to buy."""
 
 
 def pattern_result(assessment, window_start: Any, window_end: Any, settings: Settings):
@@ -258,7 +255,6 @@ def preview(
                     pattern=demand_pattern.as_payload(
                         history.series, history.last_month, settings.i13_qty_pattern_service_level
                     ),
-                    reserve_gross=settings.i13_qty_reserve_gross,
                 )
             )
             continue
@@ -278,7 +274,6 @@ def preview(
                     window_months=window[2] if window else None,
                 ),
                 price=savings.unit_price(db, routed.material_id, plant),
-                reserve_gross=settings.i13_qty_reserve_gross,
             )
         )
     return lines
@@ -347,9 +342,6 @@ class _Prepared:
     offered: Decimal | None = None
     """The suggestion as the screen showed it (uncapped), fresh -- what a saving
     is measured from. ``None`` against a Lumpy guide: nothing is counted."""
-    gross: bool = False
-    """I13_QTY_RESERVE_GROSS was on: ``offered`` is still the quantity to buy;
-    the reservation it stands for is ``reserve.reserve_quantity``."""
 
 
 def _decimal(value: str | None, what: str, line_no: int, *, positive: bool = False) -> Decimal:
@@ -363,12 +355,7 @@ def _decimal(value: str | None, what: str, line_no: int, *, positive: bool = Fal
 
 
 def _check_choice(
-    line: LineAnswers,
-    offered: Decimal | None,
-    line_no: int,
-    *,
-    reason_below: bool = True,
-    held: Decimal | None = None,
+    line: LineAnswers, offered: Decimal | None, line_no: int, *, reason_below: bool = True
 ) -> Decimal | None:
     """The required quantity, once the lock agrees with it. ``None``: the
     screen sent no required quantity, so there is nothing to measure from.
@@ -376,11 +363,7 @@ def _check_choice(
     "Use suggested" locks the suggestion the screen showed; "Use mine" locks
     the required quantity. Keeping one's own number below the suggestion needs
     a reason, as keeping it above does (the conversation asks that one) --
-    except against a Lumpy guide (``reason_below`` False).
-
-    ``held`` set (I13_QTY_RESERVE_GROSS): ``offered`` is the quantity to buy,
-    and "Use suggested" locks the reservation it stands for -- stock + open PO
-    + that quantity, or with nothing to buy the part of the need stock covers."""
+    except against a Lumpy guide (``reason_below`` False)."""
     if line.required_quantity is None or str(line.required_quantity).strip() == "":
         if line.quantity_choice is not None:
             raise RequestError(f"{line.material_id}: enter the quantity you need.", line=line_no)
@@ -394,8 +377,6 @@ def _check_choice(
         return required
 
     final = _decimal(line.quantity, "Quantity", line_no)
-    if held is not None and offered is not None:
-        offered = reserve.reserve_quantity(offered, held, required)
     if line.quantity_choice == savings.CHOICE_SUGGESTED:
         if offered is None or offered <= 0:
             raise RequestError(
@@ -605,11 +586,7 @@ def create(
                     seen = offered
             elif line.check_seen:
                 seen = None
-            gross = settings.i13_qty_reserve_gross
-            held = _held(assessment) if gross else None
-            if gross and held is None:
-                held = Decimal("0")
-            required = _check_choice(line, seen, submitted, reason_below=reason_below, held=held)
+            required = _check_choice(line, seen, submitted, reason_below=reason_below)
             if (
                 required is not None
                 and line.reason_category
@@ -626,10 +603,7 @@ def create(
                     }
                 )
         prepared.append(
-            _Prepared(
-                len(prepared) + 1, submitted, line, routed, assessment, required=required, offered=saving_basis,
-                gross=routed.flow is Flow.I13 and settings.i13_qty_reserve_gross,
-            )
+            _Prepared(len(prepared) + 1, submitted, line, routed, assessment, required=required, offered=saving_basis)
         )
 
     if changed:
@@ -768,19 +742,7 @@ def _record_saving(
         )
 
     price = savings.unit_price(db, session.material_id, session.plant)
-    held = _held(item.assessment)
-    if item.gross:
-        # The reservation the suggestion stood for is what is recorded as suggested,
-        # so it compares with the final reservation; the saving is in what each buys.
-        buy = offered
-        if offered is not None:
-            offered = reserve.reserve_quantity(offered, held or Decimal("0"), required)
-        units = savings.units_saved_gross(required, offered, final, held=held)
-        if not_needed and buy is not None and buy > 0:
-            # Dropped against something to buy: the requester's own call, not a saving.
-            units = Decimal("0")
-    else:
-        units = savings.units_saved(required, offered, final, not_needed=not_needed, held=held)
+    units = savings.units_saved(required, offered, final, not_needed=not_needed, held=_held(item.assessment))
     record = QuantitySavingRecord(
         session_id=session.id,
         request_id=request.id,
