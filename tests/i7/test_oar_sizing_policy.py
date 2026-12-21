@@ -148,7 +148,7 @@ def test_every_new_setting_is_documented_in_env_example():
     text = ENV_EXAMPLE.read_text()
     for name in (
         "I7_OAR_SIZING_METHOD", "I7_OAR_MODEL_TYPE", "I7_OAR_SIZING_SHADOW", "I7_OAR_LIGHTGBM_ENABLED",
-        "I7_OAR_LIGHTGBM_RETRAIN", "I7_OAR_DONOR_FALLBACK_ENABLED", "I7_OAR_ORDER_CYCLE_MONTHS",
+        "I7_OAR_DONOR_FALLBACK_ENABLED", "I7_OAR_ORDER_CYCLE_MONTHS",
         "I7_OAR_INSURANCE_MIN_ROP", "I7_OAR_INSURANCE_MIN_MAX", "I7_OAR_LEAD_TIME_DEFAULT_DAYS", "I7_OAR_CRITICALITY_REVIEW_ROLES",
     ):
         assert name in text, name

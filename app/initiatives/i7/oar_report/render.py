@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from app.initiatives.i7.oar_report.backtest import NOT_IN_BACKTEST, BacktestRun, Outcome
+from app.initiatives.i7.oar_report.backtest import BacktestRun, Outcome
 from app.initiatives.i7.oar_report.calibration import Suggestion
 
 PERCENT_FIELDS = {
@@ -26,8 +26,10 @@ BACKTEST_CAVEATS = (
     "One year is a small sample for a slow mover: a year with no stockout may be a year with no demand. Read the number of cases and cycles beside every rate.",
     "Working capital is average stock x the material-plant's unit price, in ZAR, for prices stated in ZAR or NAD above the placeholder floor; other materials "
     "are left out of that column (`priced_cases` says how many are in).",
-    "LightGBM is not in the backtest on purpose: an artifact is trained on every month, so replaying months 13-24 with it would be in-sample. Its evidence is its own "
-    "held-out rolling-origin gate (`python -m app.initiatives.i7.oar_lightgbm train --dry-run`), against SES / SBA on the same rows.",
+    "LightGBM is in the backtest only when a BACKTEST-ONLY artifact trained through month 12 exists (`python -m app.initiatives.i7.oar_lightgbm train --train-until <month 12>`): "
+    "it has seen nothing after month 12, so months 13-24 are out of sample for it like every other method. A production artifact is never used here (it saw those months). "
+    "The gate is bypassed so the backtest can measure it; the artifact's own saved verdict is printed beside the results. "
+    "`answered_by_method` counts the cases a method's own numbers were used for (LightGBM, like SBA, hands a material with few expected demand events to the statistic).",
 )
 
 
@@ -84,12 +86,12 @@ def case_rows(outcomes: Sequence[Outcome]) -> list[dict[str, Any]]:
 
 
 SUMMARY_COLUMNS = (
-    "scope", "method", "pattern", "criticality", "cases_sized", "cases_not_sized", "cases_with_stockout", "stockout_events",
+    "scope", "method", "pattern", "criticality", "cases_sized", "answered_by_method", "cases_not_sized", "cases_with_stockout", "stockout_events",
     "fill_rate", "average_stock_units", "working_capital_zar", "priced_cases", "cycles_measured", "cycle_coverage",
     "target_service_level", "coverage_vs_target",
 )
 HEADLINE_COLUMNS = (
-    "method", "cases_sized", "cases_not_sized", "stockout_events", "fill_rate", "average_stock_units", "working_capital_zar",
+    "method", "cases_sized", "answered_by_method", "cases_not_sized", "stockout_events", "fill_rate", "average_stock_units", "working_capital_zar",
     "priced_cases", "cycle_coverage", "target_service_level", "coverage_vs_target",
 )
 
@@ -101,7 +103,9 @@ def backtest_markdown(run: BacktestRun, summary: Sequence[Mapping[str, Any]]) ->
         "## Backtest: fit on months 1-12, replay months 13-24",
         "",
         f"Replay by **{run.granularity}** stock. {run.cases_run:,} material-plants with 24 months of usage were run (skipped here: {skipped}). "
-        f"Methods: {', '.join(run.labels)}. Not in the backtest: {', '.join(NOT_IN_BACKTEST)}.",
+        f"Methods: {', '.join(run.labels)}.",
+        "",
+        run.lightgbm_note or "LightGBM is not in this run.",
         "",
         "### Like for like: only the material-plants every method sized",
         "",

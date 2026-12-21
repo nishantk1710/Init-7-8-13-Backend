@@ -590,3 +590,73 @@ def test_a_lightgbm_row_is_counted_in_the_model_share():
     table = {r["what"]: r for r in dist.sba_share(rows)}
     assert table["answered by LightGBM"]["rows"] == 2 and table["answered by LightGBM"]["share_of_sized"] == pytest.approx(2 / 3)
     assert table["answered by SES"]["rows"] == 1
+
+
+# --- LightGBM in the backtest (a backtest-only artifact trained through month 12) ------------------------------------------------
+
+
+def _month_12_artifact_for_report():
+    import random
+
+    from app.initiatives.i7.forecasting import lightgbm_model as lgbm
+
+    rng = random.Random(11)
+    series = [
+        lgbm.OarSeries(f"S{i}", "1300", tuple(D(max(0, int(rng.gauss(10, 2)))) for _ in range(12)), FIRST, 1.0, "NORMAL", 40.0) for i in range(30)
+    ]
+    rows = [row for i, s in enumerate(series) for row in lgbm.oar_rows(s, i)]
+    models, _, detail = lgbm.train_oar(rows, ["0.95"], rounds=10)
+    assert models is not None, detail
+    return lgbm.OarArtifact("oar-lgbm-bt-202412-test", models, frozenset({"SMOOTH", "ERRATIC", "INTERMITTENT", "LUMPY"}))
+
+
+def _run_backtest_command(engine, tmp_path, monkeypatch, artifact=None):
+    from app.initiatives.i7.oar_lightgbm import repository as lightgbm_repository
+    from app.initiatives.i7.oar_report import __main__ as cli
+    from app.initiatives.i7.policy import dev_fixtures
+
+    seed(engine)
+    monkeypatch.setattr(cli, "get_sessionmaker", lambda: (lambda: Session(engine)))
+    monkeypatch.setattr(dev_fixtures, "default_policy", policy)
+    monkeypatch.setattr(cli, "configure_logging", lambda settings: None)
+    seen = []
+    monkeypatch.setattr(lightgbm_repository, "load_backtest_artifact", lambda session, month: seen.append(month) or artifact)
+    out = tmp_path / "bt"
+    assert cli.main(["backtest", "--out", str(out), "--granularity", "daily"]) == 0
+    return out, seen
+
+
+def test_without_a_month_12_artifact_the_report_says_so_and_gives_the_command(engine, tmp_path, monkeypatch):
+    import csv
+
+    out, seen = _run_backtest_command(engine, tmp_path, monkeypatch, artifact=None)
+    assert seen == [date(2024, 12, 1)]                                   # the window starts 2024-01, so month 12 is 2024-12
+    report = (out / "oar_sizing_report.md").read_text()
+    assert "LightGBM is NOT in this run" in report and "python -m app.initiatives.i7.oar_lightgbm train --train-until 2024-12" in report
+    assert {r["method"] for r in csv.DictReader((out / "backtest_cases.csv").open())} == set(bt.METHOD_LABELS)
+
+
+def test_with_a_month_12_artifact_lightgbm_is_in_the_report_beside_the_others(engine, tmp_path, monkeypatch):
+    import csv
+
+    from app.initiatives.i7.oar_lightgbm.repository import BacktestArtifact
+
+    found = BacktestArtifact(_month_12_artifact_for_report(), date(2024, 12, 1), False, "")
+    out, seen = _run_backtest_command(engine, tmp_path, monkeypatch, artifact=found)
+    report = (out / "oar_sizing_report.md").read_text()
+    assert "LightGBM IS in this run" in report and "oar-lgbm-bt-202412-test" in report and "trained through 2024-12" in report
+    assert "its own saved gate passed for no demand pattern" in report and "months 13-24 are out of sample" in report
+    rows = list(csv.DictReader((out / "backtest_cases.csv").open()))
+    assert {r["method"] for r in rows} == {*bt.METHOD_LABELS, "lightgbm"}
+    summary = list(csv.DictReader((out / "backtest_summary.csv").open()))
+    assert "answered_by_method" in summary[0] and any(r["method"] == "lightgbm" for r in summary)
+    # the replay is the same for every method: M-FULL's 12 issues of 10 in 2025... (the case in this database is the same case under every method)
+    assert len({r["demand_source"] for r in rows if r["status"] == "SIZED"}) == 1
+
+
+def test_a_run_with_cases_that_do_not_share_a_window_start_cannot_pick_a_month_12():
+    from app.initiatives.i7.oar_report import __main__ as cli
+
+    a, b = steady_case(), steady_case(material="M2", first_month=date(2024, 3, 1))
+    artifact, note = cli._lightgbm_for_backtest(None, [a, b], bt)
+    assert artifact is None and "do not share one window start" in note

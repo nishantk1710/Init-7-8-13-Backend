@@ -23,6 +23,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -351,6 +352,12 @@ class OarLightgbmModel(Base):
     segments_passed: Mapped[str] = mapped_column(String(200))
     """Demand patterns, comma-separated, whose gate passed. Empty when none did."""
     gate_passed: Mapped[bool] = mapped_column(Boolean)
+
+    backtest_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
+    """True for an artifact trained with ``--train-until``: only on months up to ``train_until``, so the Phase 7 backtest can replay the months after it
+    out of sample. The sizer NEVER uses one (``load_approved`` leaves it out whatever its gate or the switch say)."""
+    train_until: Mapped[date | None] = mapped_column(Date, nullable=True)
+    """The last month (first day) a backtest-only artifact was allowed to see. NULL on a production artifact."""
 
     models_text: Mapped[str] = mapped_column(Text)
     """JSON of the boosters (``forecasting.lightgbm_model.models_to_json``)."""

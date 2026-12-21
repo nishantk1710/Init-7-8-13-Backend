@@ -5,9 +5,11 @@ For every OAR material-plant with a full 24-month effective window:
 1. **Fit** -- the ``oar_*`` own-usage statistics are rebuilt from months 1-12 only (the same functions the feature build
    uses, :mod:`app.initiatives.i7.features.oar_window`), so a sizer sees exactly what it would have seen a year ago.
 2. **Size** -- ``similarity``, ``oar_statistic``, ``oar_model`` forced to SES, forced to SBA, and ``oar_model`` on ``auto`` (with LightGBM
-   switched off: see below).
-   LightGBM is not part of this backtest on purpose. An artifact is trained on every month, so replaying months 13-24 with it would be
-   in-sample. Its evidence is its own held-out, time-ordered gate (``python -m app.initiatives.i7.oar_lightgbm train --dry-run``).
+   switched off), and ``lightgbm`` WHEN a backtest-only artifact exists for month 12.
+   A production artifact is trained on every month, so replaying months 13-24 with it would be in-sample and it is never used here. The backtest
+   uses the artifact saved by ``python -m app.initiatives.i7.oar_lightgbm train --train-until <month 12>``: it has seen nothing after that month, so
+   months 13-24 are out of sample for it as for every other method. Its gate is bypassed here (the backtest is what measures it); its own saved verdict
+   is printed beside the results.
 3. **Replay** -- months 13-24 as a stock simulation (:mod:`.simulation`) with the ACTUAL issues (single issue lines when
    staged, else the monthly quantity spread evenly over the month) and the material's lead time, by day or by week.
 
@@ -49,15 +51,19 @@ GRANULARITIES = ("weekly", "daily")
 DAYS_PER_PERIOD = {"daily": 1, "weekly": 7}
 
 # (label, policy changes to ``oar_sizing``). ``similarity`` has no changes: it is read from the stored donor result.
-METHODS: tuple[tuple[str, dict[str, Any] | None], ...] = (
+BASE_METHODS: tuple[tuple[str, dict[str, Any] | None], ...] = (
     ("similarity", None),
     ("oar_statistic", {"method": "oar_statistic"}),
     ("ses", {"method": "oar_model", "model_type": "ses"}),
     ("sba", {"method": "oar_model", "model_type": "sba"}),
     ("auto", {"method": "oar_model", "model_type": "auto"}),
 )
-METHOD_LABELS = tuple(label for label, _ in METHODS)
-NOT_IN_BACKTEST = ("lightgbm",)
+LIGHTGBM_LABEL = "lightgbm"
+METHODS = BASE_METHODS + ((LIGHTGBM_LABEL, {"method": "oar_model", "model_type": "lightgbm"}),)
+METHOD_LABELS = tuple(label for label, _ in BASE_METHODS)
+"""The methods every backtest runs. ``lightgbm`` is added when a backtest-only artifact for month 12 is supplied."""
+OWN_MODELS = frozenset({"ses", "sba", "lightgbm"})
+"""What ``answered_by`` says when a model (not a fallback to the statistic) produced the numbers."""
 
 
 # --- A case -------------------------------------------------------------------------------------------------------------
@@ -148,7 +154,7 @@ def _lead_time(case: Case) -> oar_window.OarLeadTime:
     return oar_window.OarLeadTime(case.lead_time_days, source, case.sigma_lead_time_days)
 
 
-def fit_context(case: Case, policy, fit_months: int = FIT_MONTHS) -> MaterialContext:
+def fit_context(case: Case, policy, fit_months: int = FIT_MONTHS, lightgbm: Any = None) -> MaterialContext:
     """The context a sizer would have had at the end of month ``FIT_MONTHS``, reading the last ``fit_months`` months of the fit span.
 
     Built with the feature build's own functions. Two inputs are approximations, and the report says so: with no staged issue
@@ -177,9 +183,9 @@ def fit_context(case: Case, policy, fit_months: int = FIT_MONTHS) -> MaterialCon
     )
     row = SimpleNamespace(
         sap_material_number=case.material, sap_plant_code=case.plant, criticality=case.criticality,
-        history_status=history.status.value, **columns,
+        history_status=history.status.value, unit_price=case.unit_price, **columns,
     )
-    return MaterialContext.from_feature(row, monthly_qty=tuple(Decimal(v) for v in values))
+    return MaterialContext.from_feature(row, monthly_qty=tuple(Decimal(v) for v in values), lightgbm=lightgbm)
 
 
 # --- Sizing ---------------------------------------------------------------------------------------------------------------
@@ -204,6 +210,8 @@ def policy_for(policy, changes: dict[str, Any] | None):
 def size_case(case: Case, label: str, policy, context: MaterialContext) -> Sized:
     """What method ``label`` would have recommended for ``case`` from ``context``."""
     changes = dict(METHODS)[label]
+    if label == LIGHTGBM_LABEL and context.lightgbm is None:
+        return Sized("NOT_SIZED", answered_by=LIGHTGBM_LABEL, blocking_reason="NO_BACKTEST_ARTIFACT")
     if changes is None:  # similarity: the stored donor result
         if case.similarity_rop is None or case.similarity_max is None:
             return Sized("NOT_SIZED", answered_by="similarity", blocking_reason="NO_SIMILARITY_RESULT")
@@ -265,10 +273,10 @@ def replay_demand(case: Case, granularity: str) -> tuple[list[float], str]:
 
 
 def run_case(
-    case: Case, policy, granularity: str, labels: Sequence[str] = METHOD_LABELS, fit_months: int = FIT_MONTHS
+    case: Case, policy, granularity: str, labels: Sequence[str] = METHOD_LABELS, fit_months: int = FIT_MONTHS, lightgbm: Any = None
 ) -> list[Outcome]:
     """Every method in ``labels`` for one case. A case with no lead time cannot be replayed and is not run (the caller counts it)."""
-    context = fit_context(case, policy, fit_months)
+    context = fit_context(case, policy, fit_months, lightgbm)
     demand, source = replay_demand(case, granularity)
     periods = lead_periods(case.lead_time_days, granularity)
     price = price_in_zar(case)
@@ -299,13 +307,25 @@ class BacktestRun:
     cases_run: int = 0
     skipped: dict[str, int] = field(default_factory=dict)
     labels: tuple[str, ...] = METHOD_LABELS
+    lightgbm_note: str | None = None
+    """What the report says about LightGBM: included (which artifact, trained through which month) or why it is not."""
+
+
+def fit_end_month(first_month: date) -> date:
+    """Month 12 of a backtest window starting at ``first_month``: the month a backtest-only artifact must have been trained through."""
+    return add_months(first_month, FIT_MONTHS - 1)
 
 
 def run_backtest(
-    cases: Iterable[Case], policy, granularity: str = "weekly", labels: Sequence[str] = METHOD_LABELS, fit_months: int = FIT_MONTHS
+    cases: Iterable[Case], policy, granularity: str = "weekly", labels: Sequence[str] = METHOD_LABELS, fit_months: int = FIT_MONTHS,
+    lightgbm: Any = None,
 ) -> BacktestRun:
+    """Every case under every method. ``lightgbm`` is a backtest-only artifact trained through month 12 (``OarArtifact``); with it, ``lightgbm`` joins the
+    methods (unless ``labels`` already names it) and all of them are compared on the same months 13-24."""
     if granularity not in GRANULARITIES:
         raise ValueError(f"granularity must be one of {GRANULARITIES}")
+    if lightgbm is not None and LIGHTGBM_LABEL not in labels:
+        labels = (*labels, LIGHTGBM_LABEL)
     run = BacktestRun(granularity, labels=tuple(labels))
     for case in cases:
         if case.lead_time_days is None or case.lead_time_days <= 0:
@@ -315,7 +335,7 @@ def run_backtest(
             run.skipped["SERIES_NOT_24_MONTHS"] = run.skipped.get("SERIES_NOT_24_MONTHS", 0) + 1
             continue
         run.cases_run += 1
-        run.outcomes.extend(run_case(case, policy, granularity, labels, fit_months))
+        run.outcomes.extend(run_case(case, policy, granularity, labels, fit_months, lightgbm))
     return run
 
 
@@ -360,6 +380,17 @@ def summarise(outcomes: Sequence[Outcome], labels: Sequence[str] = METHOD_LABELS
     return rows
 
 
+def _answered_by_own_method(outcome: Outcome) -> bool:
+    """Whether the method's own numbers were used (not a fallback to the statistic). Always true for ``similarity`` and ``oar_statistic``; for
+    ``auto`` it means SES, SBA or LightGBM answered."""
+    answered = outcome.sized.answered_by
+    if outcome.method in ("similarity", "oar_statistic"):
+        return True
+    if outcome.method == "auto":
+        return answered in OWN_MODELS
+    return answered == outcome.method
+
+
 def _aggregate(group: Sequence[Outcome], not_sized: int) -> dict[str, Any]:
     sims = [(o, o.simulation) for o in group]
     demand = sum(s.demand_total for _, s in sims)
@@ -376,6 +407,7 @@ def _aggregate(group: Sequence[Outcome], not_sized: int) -> dict[str, Any]:
     priced = [o for o in group if o.working_capital_zar is not None]
     return {
         "cases_sized": len(group),
+        "answered_by_method": sum(1 for o in group if _answered_by_own_method(o)),
         "cases_not_sized": not_sized,
         "cases_with_stockout": sum(1 for _, s in sims if s.stockout_events > 0),
         "stockout_events": sum(s.stockout_events for _, s in sims),

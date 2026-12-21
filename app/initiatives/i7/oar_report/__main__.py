@@ -40,6 +40,30 @@ def _banner(policy) -> str:
     return "\n\n".join(lines)
 
 
+def _lightgbm_for_backtest(session, cases, backtest):
+    """``(artifact or None, the sentence the report prints about LightGBM)``.
+
+    LightGBM joins the backtest only through a BACKTEST-ONLY artifact trained through month 12 of the backtest window, so months 13-24 are out of sample for it.
+    """
+    from app.initiatives.i7.oar_lightgbm import repository as lightgbm_repository
+
+    firsts = {case.first_month for case in cases}
+    if len(firsts) != 1:
+        return None, "LightGBM is NOT in this run: the material-plants do not share one window start, so there is no single month 12 to train it through."
+    month = backtest.fit_end_month(next(iter(firsts)))
+    found = lightgbm_repository.load_backtest_artifact(session, month)
+    if found is None:
+        return None, (
+            f"LightGBM is NOT in this run: no backtest-only artifact trained through {month:%Y-%m} (month 12 of this window). Create one with "
+            f"`python -m app.initiatives.i7.oar_lightgbm train --train-until {month:%Y-%m}` and run this report again."
+        )
+    verdict = f"its own saved gate passed for: {found.saved_segments_passed}" if found.saved_gate_passed else "its own saved gate passed for no demand pattern"
+    return found.artifact, (
+        f"LightGBM IS in this run, from the backtest-only artifact `{found.artifact.version}` (trained through {found.train_until:%Y-%m}, so months 13-24 are out of sample "
+        f"for it like every other method). The gate is bypassed here so it can be measured; {verdict}."
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.initiatives.i7.oar_report", description=__doc__.split("\n\n")[0])
     parser.add_argument("command", choices=("backtest", "distribution", "calibrate", "all"))
@@ -68,7 +92,9 @@ def main(argv: list[str] | None = None) -> int:
                 logger.info("%d material-plants with 24 months of usage (skipped: %s)", len(cases), skipped)
 
             if want("backtest"):
-                run = backtest.run_backtest(cases, policy, args.granularity)
+                artifact, note = _lightgbm_for_backtest(session, cases, backtest)
+                run = backtest.run_backtest(cases, policy, args.granularity, lightgbm=artifact)
+                run.lightgbm_note = note
                 for k, v in skipped.items():
                     run.skipped[k] = run.skipped.get(k, 0) + v
                 summary = backtest.summarise(run.outcomes, run.labels)

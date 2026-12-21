@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
-from typing import Any
+from datetime import date, datetime, timezone
+from typing import Any, NamedTuple
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -72,7 +72,8 @@ def save_artifact(session: Session, trained: Trained, policy, *, now: datetime |
         raise ValueError("nothing to save: training produced no models")
     now = now or datetime.now(timezone.utc)
     text = lgbm.models_to_json(trained.models)
-    version = f"oar-lgbm-{now:%Y%m%d%H%M%S}-{hashlib.sha256(text.encode()).hexdigest()[:8]}"
+    tag = f"bt-{trained.train_until:%Y%m}-" if trained.train_until is not None else ""
+    version = f"oar-lgbm-{tag}{now:%Y%m%d%H%M%S}-{hashlib.sha256(text.encode()).hexdigest()[:8]}"
     evaluation = trained.evaluation
     row = OarLightgbmModel(
         version=version,
@@ -92,6 +93,8 @@ def save_artifact(session: Session, trained: Trained, policy, *, now: datetime |
         metrics=json.dumps(_jsonable(evaluation.segments)),
         segments_passed=",".join(evaluation.segments_passed),
         gate_passed=evaluation.gate_passed,
+        backtest_only=trained.train_until is not None,
+        train_until=trained.train_until,
         models_text=text,
     )
     session.add(row)
@@ -102,7 +105,8 @@ def save_artifact(session: Session, trained: Trained, policy, *, now: datetime |
 def load_approved(session: Session, policy) -> lgbm.OarArtifact | None:
     """The artifact a run may score with, or ``None``.
 
-    Approved = ``I7_OAR_LIGHTGBM_ENABLED`` (the human switch) AND the artifact's saved gate passed. The pinned version
+    Approved = ``I7_OAR_LIGHTGBM_ENABLED`` (the human switch) AND the artifact's saved gate passed AND it is not backtest-only (a ``--train-until``
+    artifact has not seen the recent months and is never used to size a recommendation, whatever its gate says). The pinned version
     (``lightgbm_model_version``) if there is one, else the latest artifact whose gate passed. A pinned version whose gate failed is NOT used
     (never a silent substitute). Never raises: an unreadable artifact is logged and treated as not available.
     """
@@ -112,7 +116,7 @@ def load_approved(session: Session, policy) -> lgbm.OarArtifact | None:
     if not sizing.lightgbm_enabled:
         return None
     try:
-        query = select(OarLightgbmModel).where(OarLightgbmModel.gate_passed.is_(True))
+        query = select(OarLightgbmModel).where(OarLightgbmModel.gate_passed.is_(True), OarLightgbmModel.backtest_only.is_(False))
         if sizing.lightgbm_model_version:
             query = query.where(OarLightgbmModel.version == sizing.lightgbm_model_version)
         row = session.execute(query.order_by(OarLightgbmModel.id.desc()).limit(1)).scalars().first()
@@ -126,6 +130,40 @@ def load_approved(session: Session, policy) -> lgbm.OarArtifact | None:
         return None
 
 
+class BacktestArtifact(NamedTuple):
+    """A backtest-only artifact ready for the Phase 7 backtest, with what its own saved gate said (shown beside the results)."""
+
+    artifact: lgbm.OarArtifact
+    train_until: date
+    saved_gate_passed: bool
+    saved_segments_passed: str
+
+
+def load_backtest_artifact(session: Session, train_until: date) -> BacktestArtifact | None:
+    """The newest backtest-only artifact trained through exactly ``train_until`` (a first-of-month date), or ``None``.
+
+    The backtest MEASURES LightGBM on months it never saw, so the gate is bypassed here: every demand pattern is allowed and the artifact's own saved verdict
+    travels with it for the report. Never raises: an unreadable artifact is logged and treated as absent.
+    """
+    from app.initiatives.i7.oar_lightgbm.training import SEGMENTS
+    from app.models.i7_oar import OarLightgbmModel
+
+    try:
+        row = session.execute(
+            select(OarLightgbmModel)
+            .where(OarLightgbmModel.backtest_only.is_(True), OarLightgbmModel.train_until == train_until)
+            .order_by(OarLightgbmModel.id.desc())
+            .limit(1)
+        ).scalars().first()
+        if row is None:
+            return None
+        artifact = lgbm.OarArtifact(row.version, lgbm.models_from_json(row.models_text), frozenset(SEGMENTS))
+        return BacktestArtifact(artifact, row.train_until, bool(row.gate_passed), row.segments_passed)
+    except Exception:
+        logger.exception("the backtest-only LightGBM artifact could not be loaded; the backtest runs without it")
+        return None
+
+
 def list_artifacts(session: Session) -> list[dict[str, Any]]:
     from app.models.i7_oar import OarLightgbmModel
 
@@ -134,6 +172,7 @@ def list_artifacts(session: Session) -> list[dict[str, Any]]:
             "version": r.version, "created_at": r.created_at, "gate_passed": r.gate_passed, "segments_passed": r.segments_passed,
             "levels": r.quantile_levels, "models": r.model_count, "rows": r.training_rows, "series": r.training_series,
             "window": f"{r.training_window_start} .. {r.training_window_end}", "feature_version": r.feature_version,
+            "backtest_only": r.backtest_only, "train_until": r.train_until,
         }
         for r in session.execute(select(OarLightgbmModel).order_by(OarLightgbmModel.id.desc())).scalars()
     ]

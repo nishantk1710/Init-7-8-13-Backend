@@ -465,7 +465,7 @@ def test_with_no_artifact_or_an_unreadable_one_the_run_gets_none_and_does_not_fa
     assert repository.load_approved(db, policy()) is None
 
 
-def test_the_migration_creates_exactly_the_model_table_and_is_the_only_head():
+def test_the_migrations_create_exactly_the_model_table_and_are_the_only_head():
     import importlib.util
     from pathlib import Path
 
@@ -475,30 +475,72 @@ def test_the_migration_creates_exactly_the_model_table_and_is_the_only_head():
     from alembic.script import ScriptDirectory
 
     root = Path(__file__).resolve().parents[2]
-    path = next(root.glob("alembic/versions/a4d7f1c82e35_*.py"))
-    spec = importlib.util.spec_from_file_location("migration_a4d7f1c82e35", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
 
+    def load(prefix):
+        path = next(root.glob(f"alembic/versions/{prefix}_*.py"))
+        spec = importlib.util.spec_from_file_location(f"migration_{prefix}", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    create, flag = load("a4d7f1c82e35"), load("b5e8a2d93f46")
     engine = create_engine("sqlite://")
     with engine.begin() as connection:
         with Operations.context(MigrationContext.configure(connection)):
-            module.upgrade()
+            create.upgrade()
+        first = {c["name"] for c in inspect(connection).get_columns("i7_oar_lightgbm_model")}
+        with Operations.context(MigrationContext.configure(connection)):
+            flag.upgrade()
         table = inspect(connection).get_columns("i7_oar_lightgbm_model")
         assert {c["name"] for c in table} == {c.name for c in OarLightgbmModel.__table__.columns}
+        assert {c["name"] for c in table} - first == {"backtest_only", "train_until"}
         for column in table:
             assert column["nullable"] == OarLightgbmModel.__table__.columns[column["name"]].nullable, column["name"]
         assert {u["name"] for u in inspect(connection).get_unique_constraints("i7_oar_lightgbm_model")} == {"uq_i7_oar_lightgbm_model_version"}
+        # an artifact written before the flag existed becomes a production artifact (backtest_only false), not NULL
         with Operations.context(MigrationContext.configure(connection)):
-            module.downgrade()
+            flag.downgrade()
+        assert {c["name"] for c in inspect(connection).get_columns("i7_oar_lightgbm_model")} == first
+        with Operations.context(MigrationContext.configure(connection)):
+            create.downgrade()
         assert "i7_oar_lightgbm_model" not in inspect(connection).get_table_names()
 
     config = Config(str(root / "alembic.ini"))
     config.set_main_option("script_location", str(root / "alembic"))
     script = ScriptDirectory.from_config(config)
     assert script.get_revision("a4d7f1c82e35").down_revision == "f3c9e5a71b24"
+    assert script.get_revision("b5e8a2d93f46").down_revision == "a4d7f1c82e35"
     (head,) = script.get_heads()
-    assert "a4d7f1c82e35" in [r.revision for r in script.iterate_revisions(head, "base")]
+    assert head == "b5e8a2d93f46"
+
+
+def test_an_existing_artifact_row_gets_backtest_only_false_from_the_migration():
+    """The server default fills rows that existed before the column: they are production artifacts."""
+    import importlib.util
+    from pathlib import Path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    root = Path(__file__).resolve().parents[2]
+    modules = []
+    for prefix in ("a4d7f1c82e35", "b5e8a2d93f46"):
+        spec = importlib.util.spec_from_file_location(f"m_{prefix}", next(root.glob(f"alembic/versions/{prefix}_*.py")))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        modules.append(module)
+    engine = create_engine("sqlite://")
+    with engine.begin() as connection:
+        with Operations.context(MigrationContext.configure(connection)):
+            modules[0].upgrade()
+        connection.exec_driver_sql(
+            "INSERT INTO i7_oar_lightgbm_model (version, feature_version, feature_names, training_window_start, training_window_end, training_series, training_rows,"
+            " quantile_levels, model_count, seed, params, policy_id, policy_version, metrics, segments_passed, gate_passed, models_text)"
+            " VALUES ('old', 'f', '[]', '2024-01-01', '2024-12-01', 1, 1, '0.8', 2, 1, '{}', 'p', 1, '{}', 'SMOOTH', 1, '{}')"
+        )
+        with Operations.context(MigrationContext.configure(connection)):
+            modules[1].upgrade()
+        assert connection.exec_driver_sql("SELECT backtest_only, train_until FROM i7_oar_lightgbm_model").fetchall() == [(0, None)]
 
 
 def test_the_widest_values_fit_their_columns():
@@ -599,3 +641,210 @@ def test_an_unsigned_matrix_is_refused_with_its_reason_and_nothing_is_saved(seed
 def test_listing_with_nothing_saved_says_so(seeded, capsys):
     cli, _ = seeded
     assert cli.main(["list"]) == 0 and "no artifacts saved" in capsys.readouterr().out
+
+
+# --- --train-until: backtest-only artifacts -----------------------------------------------------------------------------------------
+
+
+def test_the_month_is_parsed_as_the_first_of_the_month_and_a_bad_one_is_refused():
+    import argparse
+
+    assert training.parse_train_until("2024-12") == date(2024, 12, 1) and training.parse_train_until("2025-01") == date(2025, 1, 1)
+    for bad in ("2024", "2024-13", "2024-1-1", "december", ""):
+        with pytest.raises(argparse.ArgumentTypeError):
+            training.parse_train_until(bad)
+
+
+def test_truncation_keeps_the_months_up_to_and_including_the_cut_by_hand():
+    """A series starting 2022-01 with 30 months, cut at 2023-06: Jan 2022 .. Jun 2023 is 18 months. One starting 2023-06 keeps its first month; one starting
+    2023-07 is after the cut and is dropped. The input is not changed."""
+    a = lgbm.OarSeries("A", "1", tuple(D(i) for i in range(30)), date(2022, 1, 1), 1.0, "NORMAL", 1.0)
+    b = lgbm.OarSeries("B", "1", tuple(D(i) for i in range(10)), date(2023, 6, 1), 1.0, "NORMAL", 1.0)
+    c = lgbm.OarSeries("C", "1", tuple(D(i) for i in range(10)), date(2023, 7, 1), 1.0, "NORMAL", 1.0)
+    cut = training.truncate_corpus([a, b, c], date(2023, 6, 1))
+    assert [(s.material, len(s.values)) for s in cut] == [("A", 18), ("B", 1)]
+    assert cut[0].values == tuple(D(i) for i in range(18)) and len(a.values) == 30
+
+
+def test_no_row_of_a_truncated_corpus_sees_or_targets_a_month_after_the_cut():
+    cut = training.truncate_corpus(corpus(n=10, months=30), date(2023, 6, 1))
+    limit = 2023 * 12 + 5
+    rows = [row for i, series in enumerate(cut) for row in lgbm.oar_rows(series, i)]
+    assert rows and max(training.known_through(row) for row in rows) <= limit
+    assert max(row.origin_month for row in rows) <= limit
+
+
+def test_a_backtest_only_artifact_has_seen_nothing_after_its_month():
+    p = policy({k: 0.8 if k != "NORMAL" else 0.7 for k in LEVELS}, lightgbm_min_validation_rows=50, lightgbm_coverage_tolerance=0.1)
+    full = training.train_artifact(corpus(n=40, months=30), p, rounds=10)
+    until = training.train_artifact(corpus(n=40, months=30), p, rounds=10, train_until=date(2023, 6, 1))
+    assert full.train_until is None and until.train_until == date(2023, 6, 1)
+    assert until.window_end == date(2023, 6, 1) and full.window_end == date(2024, 6, 1)
+    assert 0 < until.training_rows < full.training_rows
+    assert all(f["cutoff_month"] <= "2023-06" for f in until.evaluation.folds)       # the gate was measured inside the same window
+
+
+def test_the_sizer_never_loads_a_backtest_only_artifact_even_with_a_passed_gate_the_switch_on_and_a_pin(db):
+    prod, p = small_trained(passed=("SMOOTH",))
+    bt, _ = small_trained(passed=("SMOOTH",))
+    bt.train_until = date(2023, 6, 1)
+    production = repository.save_artifact(db, prod, p, now=datetime(2026, 12, 20, tzinfo=timezone.utc))
+    backtest_only = repository.save_artifact(db, bt, p, now=datetime(2026, 12, 21, tzinfo=timezone.utc))      # NEWER, gate passed
+    db.commit()
+    assert (production.backtest_only, backtest_only.backtest_only, backtest_only.train_until) == (False, True, date(2023, 6, 1))
+    assert backtest_only.gate_passed is True and "-bt-202306-" in backtest_only.version and len(backtest_only.version) <= 64
+    assert repository.load_approved(db, policy()).version == production.version                     # not the newer backtest-only one
+    assert repository.load_approved(db, policy(lightgbm_model_version=backtest_only.version)) is None   # not even when pinned
+    only_bt = repository.list_artifacts(db)
+    assert {a["version"]: a["backtest_only"] for a in only_bt} == {production.version: False, backtest_only.version: True}
+
+
+def test_with_only_a_backtest_only_artifact_nothing_is_approved(db):
+    bt, p = small_trained(passed=("SMOOTH",))
+    bt.train_until = date(2023, 6, 1)
+    repository.save_artifact(db, bt, p)
+    db.commit()
+    assert repository.load_approved(db, policy()) is None
+
+
+def test_the_backtest_loads_the_newest_artifact_for_exactly_its_month_with_the_gate_bypassed_and_its_verdict_attached(db):
+    failed, p = small_trained(passed=())
+    failed.train_until = date(2023, 6, 1)
+    passed, _ = small_trained(passed=("SMOOTH",))
+    passed.train_until = date(2023, 6, 1)
+    other, _ = small_trained(passed=("SMOOTH",))
+    other.train_until = date(2023, 5, 1)
+    prod, _ = small_trained(passed=("SMOOTH",))
+    repository.save_artifact(db, failed, p, now=datetime(2026, 12, 20, tzinfo=timezone.utc))
+    newest = repository.save_artifact(db, passed, p, now=datetime(2026, 12, 21, tzinfo=timezone.utc))
+    repository.save_artifact(db, other, p, now=datetime(2026, 12, 22, tzinfo=timezone.utc))
+    repository.save_artifact(db, prod, p, now=datetime(2026, 12, 23, tzinfo=timezone.utc))
+    db.commit()
+    found = repository.load_backtest_artifact(db, date(2023, 6, 1))
+    assert found.artifact.version == newest.version and found.train_until == date(2023, 6, 1)
+    assert found.artifact.segments_passed == frozenset(training.SEGMENTS)               # the backtest measures every pattern
+    assert found.saved_gate_passed is True and found.saved_segments_passed == "SMOOTH"      # what its own gate said travels with it
+    assert repository.load_backtest_artifact(db, date(2023, 7, 1)) is None               # no artifact for another month, and never a production one
+
+
+def test_an_unreadable_backtest_artifact_means_the_backtest_runs_without_it(db):
+    bt, p = small_trained()
+    bt.train_until = date(2023, 6, 1)
+    row = repository.save_artifact(db, bt, p)
+    row.models_text = "{broken"
+    db.commit()
+    assert repository.load_backtest_artifact(db, date(2023, 6, 1)) is None
+
+
+def test_the_command_saves_a_backtest_only_artifact_and_says_the_sizer_will_never_use_it(seeded, capsys):
+    cli, engine = seeded
+    assert cli.main(["train", "--rounds", "10", "--train-until", "2022-12"]) == 0
+    out = capsys.readouterr().out
+    with Session(engine) as session:
+        (row,) = session.query(OarLightgbmModel).all()
+        assert row.backtest_only is True and row.train_until == date(2022, 12, 1) and row.training_window_end == date(2022, 12, 1)
+        assert "-bt-202212-" in row.version and repository.load_approved(session, policy()) is None
+    assert "BACKTEST-ONLY: every series is cut at 2022-12" in out and "The sizer never uses it" in out
+    assert cli.main(["list"]) == 0 and "'backtest_only': True" in capsys.readouterr().out
+
+
+def test_a_bad_month_is_refused_by_the_command(seeded, capsys):
+    cli, _ = seeded
+    with pytest.raises(SystemExit):
+        cli.main(["train", "--train-until", "next-year"])
+    assert "not a month" in capsys.readouterr().err
+
+
+# --- the backtest with LightGBM ---------------------------------------------------------------------------------------------------
+
+
+def backtest_cases(n=24):
+    from app.initiatives.i7.oar_report import backtest as bt
+
+    cases = []
+    for series in corpus(n=n, months=24, lead=2.0):
+        cases.append(bt.Case(
+            material=series.material, plant="1300", criticality=series.criticality, first_month=date(2022, 1, 1), series=series.values, issue_lines=(),
+            lead_time_days=D("60.88"), lead_time_source="PLIFZ", sigma_lead_time_days=D("18.3"), unit_price=D(str(series.unit_price)), currency="ZAR",
+            similarity_rop=5, similarity_max=12,
+        ))
+    return cases
+
+
+def month_12_artifact(cases):
+    """What `train --train-until <month 12>` would save: models that saw only months 1-12 of these series."""
+    until = date(2022, 12, 1)
+    series = [lgbm.OarSeries(c.material, c.plant, c.series, c.first_month, 2.0, c.criticality, float(c.unit_price)) for c in cases]
+    cut = training.truncate_corpus(series, until)
+    rows = [row for i, s in enumerate(cut) for row in lgbm.oar_rows(s, i)]
+    models, status, detail = lgbm.train_oar(rows, ["0.8", "0.7"], rounds=15)
+    assert models is not None, detail
+    return lgbm.OarArtifact("oar-lgbm-bt-202212-test", models, frozenset(training.SEGMENTS))
+
+
+def test_month_12_of_the_window_is_the_month_the_artifact_must_be_trained_through():
+    from app.initiatives.i7.oar_report import backtest as bt
+
+    assert bt.fit_end_month(date(2022, 1, 1)) == date(2022, 12, 1) and bt.fit_end_month(date(2024, 7, 1)) == date(2025, 6, 1)
+
+
+def test_with_a_month_12_artifact_lightgbm_joins_the_same_months_13_to_24():
+    from app.initiatives.i7.oar_report import backtest as bt
+
+    cases = backtest_cases()
+    levels = {k: 0.8 if k != "NORMAL" else 0.7 for k in LEVELS}
+    p = policy(levels)
+    without = bt.run_backtest(cases, p, "weekly")
+    assert without.labels == bt.METHOD_LABELS and "lightgbm" not in {o.method for o in without.outcomes}
+
+    run = bt.run_backtest(cases, p, "weekly", lightgbm=month_12_artifact(cases))
+    assert run.labels == (*bt.METHOD_LABELS, "lightgbm") and run.cases_run == len(cases)
+    by_method = {}
+    for o in run.outcomes:
+        by_method.setdefault(o.method, []).append(o)
+    assert all(len(v) == len(cases) for v in by_method.values())
+    # every method replays EXACTLY the same demand over months 13-24: the same total, case by case
+    totals = {m: [round(o.simulation.demand_total, 6) for o in v if o.is_sized] for m, v in by_method.items()}
+    for method in ("oar_statistic", "ses", "auto", "lightgbm"):
+        sized_cases = {(o.material) for o in by_method[method] if o.is_sized}
+        ref = {o.material: round(o.simulation.demand_total, 6) for o in by_method["oar_statistic"] if o.is_sized}
+        assert {o.material: round(o.simulation.demand_total, 6) for o in by_method[method] if o.is_sized} == {m: ref[m] for m in sized_cases}
+    sized = [o for o in by_method["lightgbm"] if o.is_sized]
+    assert sized and all(o.sized.answered_by in ("lightgbm", "oar_statistic") for o in sized)
+    assert any(o.sized.answered_by == "lightgbm" for o in sized) and all(o.simulation.periods == 53 for o in sized)   # 2023 is 365 days: 52 weeks and a day
+
+
+def test_the_lightgbm_numbers_in_the_backtest_come_from_a_model_that_saw_only_months_1_to_12():
+    """Replacing months 13-24 with something wild changes nothing LightGBM was shown, so a LightGBM ROP computed from months 1-12 is identical."""
+    from app.initiatives.i7.oar_report import backtest as bt
+
+    cases = backtest_cases(n=10)
+    artifact = month_12_artifact(cases)
+    p = policy({k: 0.8 if k != "NORMAL" else 0.7 for k in LEVELS})
+    import dataclasses
+
+    wild = [dataclasses.replace(c, series=c.series[:12] + tuple(D(9999) for _ in range(12))) for c in cases]
+    a = {o.material: (o.sized.rop, o.sized.max_stock) for o in bt.run_backtest(cases, p, "weekly", lightgbm=artifact).outcomes if o.method == "lightgbm"}
+    b = {o.material: (o.sized.rop, o.sized.max_stock) for o in bt.run_backtest(wild, p, "weekly", lightgbm=artifact).outcomes if o.method == "lightgbm"}
+    assert a == b
+
+
+def test_asking_for_lightgbm_without_an_artifact_sizes_nothing_and_says_why():
+    from app.initiatives.i7.oar_report import backtest as bt
+
+    case = backtest_cases(n=1)[0]
+    outcomes = bt.run_case(case, policy(), "weekly", ("lightgbm",))
+    assert not outcomes[0].is_sized and outcomes[0].sized.blocking_reason == "NO_BACKTEST_ARTIFACT"
+
+
+def test_the_summary_says_how_many_cases_the_methods_own_numbers_were_used_for():
+    from app.initiatives.i7.oar_report import backtest as bt
+
+    cases = backtest_cases()
+    run = bt.run_backtest(cases, policy({k: 0.8 if k != "NORMAL" else 0.7 for k in LEVELS}), "weekly", lightgbm=month_12_artifact(cases))
+    summary = {r["method"]: r for r in bt.summarise(run.outcomes, run.labels) if r["scope"] == "sized" and r["pattern"] == "ALL" and r["criticality"] == "ALL"}
+    assert summary["oar_statistic"]["answered_by_method"] == summary["oar_statistic"]["cases_sized"]
+    for method in ("sba", "lightgbm", "auto"):
+        assert 0 <= summary[method]["answered_by_method"] <= summary[method]["cases_sized"]
+    own = {m: sum(1 for o in run.outcomes if o.method == m and o.is_sized and o.sized.answered_by == m) for m in ("lightgbm", "ses", "sba")}
+    assert {m: summary[m]["answered_by_method"] for m in own} == own

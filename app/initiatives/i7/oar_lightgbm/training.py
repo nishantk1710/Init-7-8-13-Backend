@@ -33,6 +33,9 @@ from app.initiatives.i7.inventory.types import CalculationStatus
 from app.initiatives.i7.oar.sizing.common import criticality_tier
 from app.initiatives.i7.oar.sizing.model import MODEL_SBA, MODEL_SES, fit_model
 
+import argparse
+from datetime import date
+
 SEGMENTS = ("SMOOTH", "ERRATIC", "INTERMITTENT", "LUMPY")
 FREQUENT = frozenset({"SMOOTH", "ERRATIC"})
 FOLD_FRACTIONS = (0.5, 0.65, 0.8)
@@ -45,6 +48,33 @@ _CV2 = lgbm.FEATURE_NAMES.index("cv_squared")
 def pinball(alpha: float, actual: float, predicted: float) -> float:
     difference = actual - predicted
     return alpha * difference if difference >= 0 else (alpha - 1) * difference
+
+
+# --- Training only up to a month (backtest-only artifacts) --------------------------------------------------------------------
+
+
+def parse_train_until(text: str) -> date:
+    """``YYYY-MM`` as the first day of that month (an ``argparse`` type)."""
+    try:
+        year, month = text.split("-")
+        return date(int(year), int(month), 1)
+    except (ValueError, TypeError):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a month: use YYYY-MM, for example 2025-06") from None
+
+
+def truncate_corpus(corpus: Sequence[lgbm.OarSeries], until: date) -> list[lgbm.OarSeries]:
+    """Each series cut so it ends no later than ``until``'s month (inclusive); a series that starts after it is dropped.
+
+    Used for a backtest-only artifact: nothing after ``until`` is seen by training OR by the gate's validation, so the months after it are genuinely out of sample.
+    """
+    cut = lgbm.month_index(until, 0)
+    out: list[lgbm.OarSeries] = []
+    for series in corpus:
+        keep = cut - lgbm.month_index(series.first_period, 0) + 1
+        if keep <= 0:
+            continue
+        out.append(series._replace(values=series.values[:keep]))
+    return out
 
 
 # --- Service level of a row ------------------------------------------------------------------------------------------------
@@ -260,13 +290,20 @@ class Trained:
     window_end: Any = None
     seed: int = lgbm.OAR_SEED
     rounds: int = lgbm.OAR_ROUNDS
+    train_until: date | None = None
+    """Set for a BACKTEST-ONLY artifact: the last month it was allowed to see."""
 
 
 def train_artifact(
     corpus: Sequence[lgbm.OarSeries], policy, *, seed: int = lgbm.OAR_SEED, rounds: int = lgbm.OAR_ROUNDS,
-    fractions: Sequence[float] = FOLD_FRACTIONS, progress: Progress | None = None,
+    fractions: Sequence[float] = FOLD_FRACTIONS, progress: Progress | None = None, train_until: date | None = None,
 ) -> Trained:
-    """Validate (rolling origin), then train the final models on every row. Refuses, saying why, when the matrix is unsigned or the corpus too small."""
+    """Validate (rolling origin), then train the final models on every row. Refuses, saying why, when the matrix is unsigned or the corpus too small.
+
+    With ``train_until`` (a first-of-month date) every series is cut at that month first, validation included, and the result is a backtest-only artifact.
+    """
+    if train_until is not None:
+        corpus = truncate_corpus(corpus, train_until)
     levels = signed_levels(policy)
     if not levels:
         return Trained(ModelStatus.NOT_EVALUABLE_SERVICE_LEVEL_UNSET, "the signed service-level matrix gives no level for any tier: no quantile may be assumed")
@@ -280,8 +317,7 @@ def train_artifact(
     ends = [lgbm.month_index(s.first_period, len(s.values) - 1) for s in corpus]
     first = min(s.first_period for s in corpus)
     last_end = max(ends)
-    from datetime import date
-
     return Trained(
-        status, detail, models, evaluation, levels, len(rows), len(corpus), first, date(last_end // 12, last_end % 12 + 1, 1), seed, rounds
+        status, detail, models, evaluation, levels, len(rows), len(corpus), first, date(last_end // 12, last_end % 12 + 1, 1), seed, rounds,
+        train_until,
     )
