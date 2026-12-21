@@ -33,6 +33,7 @@ from app.initiatives.i7.policy.thresholds import (
     ConsumptionWindowPolicy,
     ConversionTriggerPolicy,
     OarBlendPolicy,
+    OarSizingPolicy,
     DecliningDemandPolicy,
     DemandSanityPolicy,
     HistoryGatePolicy,
@@ -69,6 +70,7 @@ class PolicyDocument(BaseModel):
     lead_time: LeadTimePolicy = Field(default_factory=LeadTimePolicy)
     conversion_triggers: ConversionTriggerPolicy = Field(default_factory=current_conversion_trigger_policy)
     oar_blend: OarBlendPolicy = Field(default_factory=OarBlendPolicy)
+    oar_sizing: OarSizingPolicy = Field(default_factory=OarSizingPolicy)
     adoption: AdoptionPolicy = Field(default_factory=AdoptionPolicy)
     declining_demand: DecliningDemandPolicy = Field(default_factory=DecliningDemandPolicy)
     approval_routing: ApprovalRoutingPolicy = Field(default_factory=ApprovalRoutingPolicy)
@@ -114,6 +116,12 @@ class PolicyDocument(BaseModel):
             raise ConfigurationError(
                 "the demand window is shorter than the history gate demands, so no material-plant "
                 "could ever have enough history inside it"
+            )
+
+        if self.oar_sizing.own_history_months != self.consumption_window.window_months:
+            raise ConfigurationError(
+                "the OAR sizing window (oar_sizing.own_history_months) must equal the demand window "
+                "(consumption_window.window_months), so both read the same months"
             )
 
         if (

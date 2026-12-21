@@ -118,10 +118,13 @@ Two options were considered.
 | B. Per-month columns `issue_qty_sum`, `issue_qty_max` on `i7_staged_consumption` | Monthly sum and maximum | **No.** A percentile of issues cannot be rebuilt from per-month summaries. | Small, but incomplete. |
 
 **Decision: Option A**, restricted to OAR-scope material-plants and the 24-month window. The netting moves out of `oar/blend.py` into one shared function
-(`oar/issue_lines.py::net_issue_sizes`, same behaviour), used by both `blend_path` and the staging step, so there is one definition of "a single issue".
+(`app/initiatives/i7/issue_lines.py`: `net_issues`, and `net_issue_sizes` built on it; same matching rule), used by `blend_path`, `oar/blend.py` (which re-exports it) and the staging step, so there is one definition of "a single issue". It sits outside the `oar/` package because importing that package pulls in the whole similarity engine, which staging must not.
 Indexes: `(sap_material_number, sap_plant_code, posting_date)` for the per-material read and `(staging_run_id)` for run-scoped rebuilds.
-Expected size: the extract holds about 848,000 movement rows for the two scoped plants across all materials; OAR-scope issue lines inside 24 months are a small fraction of that
-(the figure will be measured on the first Phase 1 staging run and recorded here). Until it exists, or when a
+Window: `OarSizingPolicy.issue_line_history_months` = 30 months ending at the extract's latest staged month (the 24-month window plus 6 months of slack, because the latest
+**complete** month can be earlier than the latest staged one); the feature build reads only the months of each material's own window.
+Expected size: the extract holds about 848,000 movement rows for the two scoped plants across all materials, of which issue and reversal movements for OAR-scope material-plants
+inside 30 months are a small fraction. This is an estimate, not a measurement: no staging run has been made against the real extract from this branch, and the figure is to be
+read from `i7_staging_run.issue_lines_staged` after the first one and recorded here. Until it exists, or when a
 material-plant has no lines: `mean_issue_size = monthly net qty / issue_count`, `p75_issue_size` and `max_issue_size`
 are not available, and `issue_size_source = MONTHLY_AVERAGE` (otherwise `ISSUE_LINES`). Methods that need p75 use the mean
 and say so in the trace.
@@ -361,7 +364,19 @@ Mean issue size 3.5, so Max = 5 + max(ceil(4.02), ceil(3.5)) = **10**.
 
 No numeric example until a trained, approved artifact exists. The reason text will name the top contributions (for example "usage in the last 6 months, months since last issue, lead time"), taken from `pred_contrib=True`.
 
-## 14. What each phase touches (for planning)
+## 14. Phase 1 as built (shared inputs and settings, no sizer)
+
+| Area | What exists |
+| --- | --- |
+| Settings | `I7_OAR_SIZING_METHOD`, `I7_OAR_MODEL_TYPE`, `I7_OAR_SIZING_SHADOW`, `I7_OAR_LIGHTGBM_ENABLED`, `I7_OAR_LIGHTGBM_RETRAIN`, `I7_OAR_DONOR_FALLBACK_ENABLED`, `I7_OAR_ORDER_CYCLE_MONTHS`, `I7_OAR_INSURANCE_MIN_ROP`, `I7_OAR_INSURANCE_MIN_MAX`, `I7_OAR_LEAD_TIME_DEFAULT_DAYS` in `core/config.py` and `.env.example`; every other value of section 4 is a default of `OarSizingPolicy` (`policy/thresholds.py`), held as `PolicyDocument.oar_sizing`. `dev_fixtures.oar_sizing_policy()` builds it from the settings. **No code reads `method` yet**, so no recommendation changes. |
+| Staging | New step `issue lines` (`adapters/extract.py::_stage_issue_lines`, last in `_STEPS`) fills `i7_staged_issue_line`; `i7_staged_material.created_on` takes MARA.ERSDA when `raw_mara` carries it (NULL otherwise); `i7_staging_run.issue_lines_staged` is the step's saved count. |
+| Features | `features/oar_window.py` (pure) and `builder._oar_own_usage` fill the `oar_*` columns of `i7_material_feature` for OAR-scope material-plants (section 5). `demand_class`, `adi`, `history_status` and every existing column are unchanged. |
+| Migration | `alembic/versions/c9e4b27a6d51_i7_oar_sizing_inputs.py`, additive; the downgrade drops it all. |
+| Shared code | Issue netting moved to `i7/issue_lines.py`; `oar/blend.py` and `blend_path` use it. Behaviour and the blend's flag are unchanged. |
+
+Not done in Phase 1, on purpose: the SES and SBA in-sample helpers (Phase 3), any sizer, the `method` in row identity (Phase 5).
+
+## 15. What each phase touches (for planning)
 
 | Phase | Backend files likely touched |
 | --- | --- |

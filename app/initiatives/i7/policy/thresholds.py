@@ -15,6 +15,7 @@ Relaxing them to make the data look better would change what "high confidence"
 means to an approver, which is a business decision and not ours.
 """
 
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -501,6 +502,80 @@ class PriceBandCap(BaseModel):
 
     min_unit_price: float = Field(ge=0)
     max_months_cover: float = Field(gt=0)
+
+
+class OarSizingPolicy(BaseModel):
+    """How an OAR material that qualifies for Min-Max gets its proposed ROP and Max.
+
+    One switch (``method``) picks the sizer; everything a sizer needs is a field here, never a literal in code. Phase 1
+    holds the settings and the inputs only -- no sizer reads ``method`` yet, so nothing about a recommendation changes.
+    See ``docs/i07_oar_sizing_methods.md``.
+
+    * ``similarity`` -- the donor-material estimate, unchanged.
+    * ``oar_statistic`` -- the material's own 24-month usage: normal approximation, compound-Poisson, Monte Carlo.
+    * ``oar_model`` -- SES, SBA or LightGBM on the material's own usage.
+
+    **Safety stock is not recommended by any method** (``SafetyStockPolicy.oar_enabled`` stays False). Defaults marked
+    NEEDS SIGN-OFF are placeholders the business has not confirmed.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    method: Literal["similarity", "oar_statistic", "oar_model"] = "oar_statistic"
+    """NEEDS SIGN-OFF."""
+
+    model_type: Literal["auto", "ses", "sba", "lightgbm"] = "auto"
+    """Used only when ``method`` is ``oar_model``."""
+
+    shadow: bool = True
+    """Also compute the methods not selected, into the trace only. A shadow failure never fails the row."""
+
+    lightgbm_enabled: bool = False
+    """NEEDS SIGN-OFF. Also blocked on the signed service-level matrix: LightGBM's quantile is the service level."""
+
+    donor_fallback_enabled: bool = False
+    """Show donor values, labelled as a reference, on CRITICALITY_REVIEW rows. They never become the recommended values."""
+
+    own_history_months: int = Field(default=24, ge=6)
+    """The trailing window of the material's own usage. Equal to ``ConsumptionWindowPolicy.window_months``."""
+
+    issue_line_history_months: int = Field(default=30, ge=6)
+    """How many months of single-issue lines are staged, ending at the extract's latest staged month. The window is
+    ``own_history_months``; the rest is slack, because the latest COMPLETE month can be earlier than the latest staged one."""
+
+    order_cycle_months: int = Field(default=3, ge=1)
+    """NEEDS SIGN-OFF. ``Max = ROP + max(ceil(monthly demand x order_cycle_months), ceil(issue size))``."""
+
+    insurance_min_rop: int = Field(default=0, ge=0)
+    insurance_min_max: int = Field(default=1, ge=0)
+    """NEEDS SIGN-OFF. The insurance minimum offered to a reviewer for a CRITICAL / IMPACT / INSURANCE material with no
+    usable history. A reviewer's choice, never pre-selected."""
+
+    lead_time_default_days: int | None = Field(default=None, ge=1)
+    """Last step of the OAR-only lead-time fallback (PLIFZ, then the median PO lead time, then this). Unset: NOT_EVALUABLE."""
+
+    max_cover_flag_months: int = Field(default=12, ge=1)
+    """A Max above this many months of the material's own usage is flagged for review, never capped."""
+
+    model_diverge_ratio: float = Field(default=3.0, gt=1)
+    """A model ROP above this multiple of the statistic ROP, or below its inverse, is flagged for review."""
+
+    ses_min_effective_months: int = Field(default=12, ge=2)
+    sba_min_demand_months: int = Field(default=2, ge=2)
+    min_error_points: int = Field(default=6, ge=2)
+    """Forecast-error points needed to estimate the error spread; fewer falls back."""
+
+    ses_alpha_grid: tuple[Decimal, ...] = tuple(Decimal(str(round(0.05 + 0.05 * step, 2))) for step in range(19))
+    sba_alpha_grid: tuple[Decimal, ...] = (Decimal("0.05"), Decimal("0.10"), Decimal("0.15"), Decimal("0.20"))
+    """The existing grids (``forecasting.ses.ALPHA_GRID`` and ``forecasting.sba.ALPHA_GRID``), held as policy."""
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "OarSizingPolicy":
+        if self.insurance_min_max < self.insurance_min_rop:
+            raise ValueError("insurance_min_max must be at least insurance_min_rop")
+        if self.issue_line_history_months < self.own_history_months:
+            raise ValueError("issue_line_history_months must cover own_history_months")
+        return self
 
 
 class OarBlendPolicy(BaseModel):

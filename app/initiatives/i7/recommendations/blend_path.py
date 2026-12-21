@@ -26,6 +26,7 @@ from app.initiatives.i7.adapters.validation import parse_date, parse_decimal
 from app.initiatives.i7.features.consumption_window import WindowStatus, latest_run_window
 from app.initiatives.i7.oar import blend as blend_module
 from app.initiatives.i7.oar import exclusions as exclusions_module
+from app.initiatives.i7.issue_lines import IssueLine, net_issue_sizes
 from app.initiatives.i7.policy import PolicyDocument
 from app.initiatives.i7.recommendations import builder, repository
 from app.initiatives.i7.recommendations.types import ConversionEligibility
@@ -87,9 +88,9 @@ def _issue_sizes(session: Session, keys: list[Key], months: list[date]) -> dict[
                 continue
             reservation = str(row.reservation).strip() if row.reservation is not None else None
             in_window.append(
-                blend_module.IssueLine(str(row.movement_type).strip(), float(quantity), reservation or None, posted)
+                IssueLine(str(row.movement_type).strip(), float(quantity), reservation or None, posted)
             )
-        sizes[key] = blend_module.net_issue_sizes(in_window, issue_types, reversal_types)
+        sizes[key] = net_issue_sizes(in_window, issue_types, reversal_types)
     return sizes
 
 

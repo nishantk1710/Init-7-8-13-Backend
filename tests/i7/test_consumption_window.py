@@ -330,7 +330,11 @@ OAR_PATTERN_COLUMNS = {
 
 def _same_but_for_the_pattern(a: dict, b: dict) -> None:
     assert a.keys() == b.keys()
-    moved = {k for k in a if a[k] != b[k]}
+    from app.initiatives.i7.features.oar_window import OAR_COLUMNS
+
+    # The ``oar_*`` own-usage columns are new and exist only for an OAR row built over a window; they are not the
+    # columns this guards, which are every one that existed before them.
+    moved = {k for k in a if a[k] != b[k]} - set(OAR_COLUMNS)
     assert moved <= OAR_PATTERN_COLUMNS, f"columns outside the pattern moved: {sorted(moved - OAR_PATTERN_COLUMNS)}"
 
 

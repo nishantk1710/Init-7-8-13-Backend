@@ -45,6 +45,7 @@ from typing import NamedTuple, Sequence
 
 import numpy as np
 
+from app.initiatives.i7.issue_lines import IssueLine, net_issue_sizes  # noqa: F401  (re-exported: the matching lives in issue_lines)
 from app.initiatives.i7.policy.thresholds import OarBlendPolicy
 
 DAYS_PER_MONTH = 30.44
@@ -102,34 +103,6 @@ class PeerInput(NamedTuple):
     max_stock: float | None
     annual_consumption: float | None
     lead_time_days: float | None = None
-
-
-class IssueLine(NamedTuple):
-    """One movement line for a material-plant: an issue (201 / 261) or its reversal (202 / 262)."""
-
-    movement_type: str
-    quantity: float
-    reservation: str | None
-    posted: date
-
-
-def net_issue_sizes(
-    lines: Sequence[IssueLine], issue_types: frozenset[str], reversal_types: frozenset[str]
-) -> list[float]:
-    """The size of each SINGLE issue, with cancelled ones removed.
-
-    A reversal cancels the earliest not-yet-cancelled issue of the same quantity on the same reservation (a blank
-    reservation matches a blank one). That matching rule is an assumption -- the line data carries no direct link
-    between an issue and its reversal. A reversal with nothing to cancel (its issue predates the window) is ignored.
-    """
-    issues = sorted((ln for ln in lines if ln.movement_type in issue_types), key=lambda ln: ln.posted)
-    cancelled = [False] * len(issues)
-    for rev in sorted((ln for ln in lines if ln.movement_type in reversal_types), key=lambda ln: ln.posted):
-        for i, issue in enumerate(issues):
-            if not cancelled[i] and issue.quantity == rev.quantity and (issue.reservation or "") == (rev.reservation or ""):
-                cancelled[i] = True
-                break
-    return [issue.quantity for i, issue in enumerate(issues) if not cancelled[i] and issue.quantity > 0]
 
 
 @dataclass(frozen=True)

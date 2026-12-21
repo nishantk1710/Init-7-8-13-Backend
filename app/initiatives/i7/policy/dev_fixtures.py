@@ -198,6 +198,29 @@ def default_max_stock_policy() -> MaxStockStrategy:
     )
 
 
+def oar_sizing_policy(settings=None):
+    """``OarSizingPolicy`` from the ``I7_OAR_*`` settings: the method switch, its flags and the values a business sign-off owns.
+
+    Everything else in the policy keeps its default. Shared by :func:`default_policy` and by the feature build, which
+    reads the OAR lead-time default from it without taking on the rest of the deployed policy.
+    """
+    from app.core.config import get_settings
+    from app.initiatives.i7.policy.thresholds import OarSizingPolicy
+
+    settings = settings or get_settings()
+    return OarSizingPolicy(
+        method=settings.i7_oar_sizing_method,
+        model_type=settings.i7_oar_model_type,
+        shadow=settings.i7_oar_sizing_shadow,
+        lightgbm_enabled=settings.i7_oar_lightgbm_enabled,
+        donor_fallback_enabled=settings.i7_oar_donor_fallback_enabled,
+        order_cycle_months=settings.i7_oar_order_cycle_months,
+        insurance_min_rop=settings.i7_oar_insurance_min_rop,
+        insurance_min_max=settings.i7_oar_insurance_min_max,
+        lead_time_default_days=settings.i7_oar_lead_time_default_days or None,
+    )
+
+
 def default_policy():
     """The policy ``run_forecasting`` / ``run_inventory_calculations`` /
     ``run_oar_similarity`` / ``generate_recommendations`` fall back to when no
@@ -252,7 +275,8 @@ def default_policy():
         "safety_stock": SafetyStockPolicy(
             stock_item_enabled=settings.i7_stock_item_safety_stock_enabled,
             oar_enabled=settings.i7_oar_safety_stock_enabled,
-        )
+        ),
+        "oar_sizing": oar_sizing_policy(settings),
     }
     if settings.i7_dev_mock_service_level:
         overrides["service_level"] = load_mock_service_level_policy()

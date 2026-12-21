@@ -50,11 +50,12 @@ from app.initiatives.i7.features.classification import (
 from app.initiatives.i7.features.consumption_window import ConsumptionWindow, resolve_window_for_run
 from app.initiatives.i7.features.declining import DecliningEvaluation, evaluate_dense_series
 from app.initiatives.i7.features.lead_time_provider import resolve_lead_time
+from app.initiatives.i7.features import oar_window
 from app.initiatives.i7.features.oar_scope import assess_oar_scope
 from app.initiatives.i7.features.statistics import demand_statistics
 from app.initiatives.i7.policy import PolicyDocument
 from app.models.i7_features import DecliningDemandEvaluation, FeatureBuildRun, MaterialFeature
-from app.models.i7_staging import StagedConsumption, StagingRun
+from app.models.i7_staging import StagedConsumption, StagedIssueLine, StagingRun
 
 logger = logging.getLogger(__name__)
 
@@ -199,6 +200,54 @@ def _load_consumption_event_counts(
         grouped.setdefault((material, plant), []).append(
             (period, issue_count, reversal_count)
         )
+    return grouped
+
+
+def _load_issue_lines(
+    session: Session, staging_run_id: int
+) -> dict[tuple[str, str], list[tuple[date, float]]]:
+    """The single issues staged for ``staging_run_id`` (OAR-scope material-plants only), grouped by material-plant.
+
+    Filtered to the run for the same reason as :func:`_load_consumption`: a row an older run left behind must not mix
+    two extracts. A run whose issue-line step did not run has no rows here, and an OAR row then falls back to the
+    monthly average (``oar_issue_size_source = MONTHLY_AVERAGE``).
+    """
+    grouped: dict[tuple[str, str], list[tuple[date, float]]] = {}
+    statement = (
+        select(
+            StagedIssueLine.sap_material_number,
+            StagedIssueLine.sap_plant_code,
+            StagedIssueLine.posting_date,
+            StagedIssueLine.net_quantity,
+        )
+        .where(StagedIssueLine.staging_run_id == staging_run_id)
+        .order_by(
+            StagedIssueLine.sap_material_number,
+            StagedIssueLine.sap_plant_code,
+            StagedIssueLine.posting_date,
+        )
+    )
+    for material, plant, posted, quantity in session.execute(statement).yield_per(5000):
+        grouped.setdefault((material, plant), []).append((posted, float(quantity)))
+    return grouped
+
+
+def _load_po_lead_times(session: Session) -> dict[tuple[str, str], list[int]]:
+    """Observed PO lead times in days (goods receipt minus PO creation), per material-plant; cancelled orders left out.
+
+    Read only to give an OAR material-plant a lead time when MARC PLIFZ is missing or 0 (``oar_window.oar_lead_time``).
+    """
+    statement = text(
+        """
+        SELECT sap_material_number, sap_plant_code, lead_time_days
+          FROM i7_staged_purchase_order
+         WHERE lead_time_days IS NOT NULL
+           AND is_cancelled = :cancelled
+        """
+    )
+    grouped: dict[tuple[str, str], list[int]] = {}
+    for material, plant, days in session.execute(statement, {"cancelled": False}):
+        grouped.setdefault((material, plant), []).append(days)
     return grouped
 
 
@@ -373,6 +422,7 @@ _ATTRIBUTE_SQL = """
            p.current_maximum_stock,
            p.planned_delivery_time_days,
            m.material_status,
+           m.created_on AS material_created_on,
            p.criticality,
            p.unit_price,
            p.currency
@@ -560,7 +610,11 @@ def build_features(policy: PolicyDocument | None = None) -> FeatureBuildResult:
     if policy is None:
         # The deployed policy: the history window is the configured one (``I7_HISTORY_WINDOW_MONTHS``, 24). A caller
         # that passes its own policy has chosen its window and keeps it.
+        from app.initiatives.i7.policy.dev_fixtures import oar_sizing_policy
+
         policy = apply_history_window(PolicyDocument(), get_settings().i7_history_window_months)
+        # The OAR own-usage inputs read the deployed lead-time default; nothing else of the deployed policy is taken on.
+        policy = policy.model_copy(update={"oar_sizing": oar_sizing_policy()})
     session_factory = get_sessionmaker()
 
     with session_factory() as session:
@@ -609,6 +663,8 @@ def build_features(policy: PolicyDocument | None = None) -> FeatureBuildResult:
             consumption_events = _load_consumption_event_counts(session, staging_run_id)
             purchase_orders = _load_purchase_order_counts(session)
             stock = _load_stock(session)
+            issue_lines = _load_issue_lines(session, staging_run_id)
+            po_lead_times = _load_po_lead_times(session)
             window = observation_window(session, staging_run_id)
             # The extract's own first-to-last window above is what OAR reads (its donor gate, its
             # target history, the demand check's statistics, the conversion count's reference month) and is
@@ -659,6 +715,8 @@ def build_features(policy: PolicyDocument | None = None) -> FeatureBuildResult:
                     result,
                     declining_mode=result.declining_mode,
                     consumption_window=consumption_window,
+                    issue_lines=issue_lines,
+                    po_lead_times=po_lead_times,
                 )
                 batch.append(feature)
                 if len(batch) >= batch_size:
@@ -729,8 +787,18 @@ def apply_history_window(policy: PolicyDocument, months: int) -> PolicyDocument:
         raise ValueError(f"history window of {months} months is shorter than the {gate} months the history gate needs")
     if months == window.window_months and window.history_over_window:
         return policy
+    sizing = policy.oar_sizing
     return policy.model_copy(
-        update={"consumption_window": window.model_copy(update={"window_months": months, "history_over_window": True})}
+        update={
+            "consumption_window": window.model_copy(update={"window_months": months, "history_over_window": True}),
+            # The OAR own-usage window is the demand window: they move together.
+            "oar_sizing": sizing.model_copy(
+                update={
+                    "own_history_months": months,
+                    "issue_line_history_months": max(sizing.issue_line_history_months, months),
+                }
+            ),
+        }
     )
 
 
@@ -756,6 +824,76 @@ def _record_window(stored: FeatureBuildRun, window: ConsumptionWindow | None, po
     stored.window_trailing_months = _month_list(window.trailing_incomplete_months)
 
 
+def _oar_own_usage(
+    row: Any,
+    key: MaterialPlantKey,
+    rows: list[tuple[date, Decimal, str | None]] | None,
+    consumption_window: ConsumptionWindow,
+    history_status: str,
+    policy: PolicyDocument,
+    event_rows: list[tuple[date, int, int]] | None,
+    single_issues: list[tuple[date, float]] | None,
+    po_days: list[int] | None,
+) -> dict[str, Any]:
+    """The ``oar_*`` columns of one OAR material-plant (see :mod:`.oar_window`).
+
+    The window is the demand window; the effective window starts where the material-plant started (ERSDA, else its
+    first movement, else assumed window-old). A window that cannot be used (a month of it missing or incomplete)
+    leaves the statistics NULL and the tier MISSING_DATA -- never zeros.
+    """
+    sizing = policy.oar_sizing
+    lead_time = oar_window.oar_lead_time(
+        row.planned_delivery_time_days,
+        oar_window.median_po_lead_time(po_days, policy.lead_time),
+        sizing.lead_time_default_days,
+        policy.lead_time,
+    )
+    demand_range = consumption_window.range
+    if not consumption_window.is_usable or demand_range is None:
+        return oar_window.oar_columns(
+            window=None,
+            series=None,
+            net_issue_events=0,
+            single_issue_sizes=None,
+            history_status=history_status,
+            lead_time=lead_time,
+            gate=policy.history_gate,
+            classification=policy.classification,
+        )
+
+    first_movement = rows[0][0] if rows else None
+    effective = oar_window.effective_window(
+        demand_range, consumption_window.first_staged_month, getattr(row, "material_created_on", None), first_movement
+    )
+    if effective.months > 0:
+        series = (
+            _densify(rows, key, (effective.start, effective.end))
+            if rows
+            else ConsumptionSeries(key=key, observations=())
+        )
+        # Net issue transactions over the effective window: the count the conversion rule reads (``consumption_count``),
+        # over this window instead of the policy's 12 months.
+        events = consumption_count(event_rows, effective.end, effective.months)
+        after = _next_month(effective.end)
+        sizes = [
+            size for posted, size in (single_issues or ()) if effective.start <= posted < after
+        ]
+    else:
+        series = ConsumptionSeries(key=key, observations=())
+        events = 0
+        sizes = []
+    return oar_window.oar_columns(
+        window=effective,
+        series=series,
+        net_issue_events=events,
+        single_issue_sizes=sizes or None,
+        history_status=history_status,
+        lead_time=lead_time,
+        gate=policy.history_gate,
+        classification=policy.classification,
+    )
+
+
 def _build_one(
     row: Any,
     consumption: dict[tuple[str, str], list[tuple[date, Decimal, str | None]]],
@@ -768,6 +906,8 @@ def _build_one(
     result: FeatureBuildResult,
     declining_mode: str = "off",
     consumption_window: ConsumptionWindow | None = None,
+    issue_lines: dict[tuple[str, str], list[tuple[date, float]]] | None = None,
+    po_lead_times: dict[tuple[str, str], list[int]] | None = None,
 ) -> dict[str, Any]:
     """One material-plant's features.
 
@@ -784,6 +924,10 @@ def _build_one(
     check reads (``total_periods``, ``total_demand``, the means and deviations) -- stays over the whole
     extract, so an OAR recommendation's numbers and checks do not move. ``None`` -- as the older callers
     pass -- builds everything as before.
+
+    An OAR material-plant ALSO gets its own-usage inputs in separate ``oar_*`` columns (:mod:`.oar_window`): the
+    effective window, the statistics and pattern over it, the history tier, issue sizes and the OAR lead time. Those
+    never replace the columns above, so a stock item and the similarity path read exactly what they read before.
     """
     from app.initiatives.i7.contracts import MaterialAttributes
     from app.initiatives.i7.contracts.enums import DemandPattern, ScopeDecision
@@ -932,6 +1076,20 @@ def _build_one(
     order_count = purchase_orders.get((material, plant), 0)
     stock_position = stock.get((material, plant))
 
+    oar_columns = oar_window.empty_columns()
+    if oar.scope is ScopeDecision.IN_SCOPE and consumption_window is not None:
+        oar_columns = _oar_own_usage(
+            row,
+            key,
+            rows,
+            consumption_window,
+            stored_history.status.value,
+            policy,
+            event_rows,
+            (issue_lines or {}).get((material, plant)),
+            (po_lead_times or {}).get((material, plant)),
+        )
+
     lead_time = resolve_lead_time(key, row.planned_delivery_time_days)
 
     result.history_status_counts[stored_history.status.value] = (
@@ -1007,4 +1165,5 @@ def _build_one(
             stock_position.storage_location_count if stock_position else 0
         ),
         "feature_run_id": run_id,
+        **oar_columns,
     }

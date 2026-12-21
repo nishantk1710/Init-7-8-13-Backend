@@ -55,7 +55,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Iterable, Iterator
 
-from sqlalchemy import bindparam, inspect, select, text, update
+from sqlalchemy import bindparam, delete, func, inspect, insert, select, text, update
 from sqlalchemy.orm import Session
 
 from app.core.criticality import CriticalityTier
@@ -69,6 +69,7 @@ from app.initiatives.i7.adapters.field_map import (
     ODATA_DELETION_FLAG_TRUE,
 )
 from app.initiatives.i7.adapters.ingestion_policy import ExtractIngestionPolicy
+from app.initiatives.i7.issue_lines import IssueLine, net_issues
 from app.initiatives.i7.adapters.validation import (
     RejectionReason,
     clean,
@@ -81,6 +82,7 @@ from app.initiatives.i7.adapters.validation import (
 )
 from app.models.i7_staging import (
     StagedConsumption,
+    StagedIssueLine,
     StagedMaterial,
     StagedMaterialPlant,
     StagedPurchaseOrder,
@@ -116,6 +118,7 @@ class StagingResult:
     stock: int = 0
     consumption: int = 0
     purchase_orders: int = 0
+    issue_lines: int = 0
     deactivated: int = 0
     """Rows a complete-snapshot sweep marked inactive. Always 0 on a delta run."""
     rejections: dict[str, int] = field(default_factory=dict)
@@ -525,9 +528,11 @@ def _stage_materials(
     session: Session, run_id: int, policy: ExtractIngestionPolicy, rejections: _Rejections
 ) -> int:
     in_scope_materials = _materials_in_plant_scope(session, policy.plant_scope)
+    with_created_on = _mara_created_on_available(session)
+    material_sql = _MATERIAL_SQL_WITH_CREATED_ON if with_created_on else _MATERIAL_SQL
 
     def rows() -> Iterator[dict[str, Any]]:
-        for row in _read(session, _MATERIAL_SQL):
+        for row in _read(session, material_sql):
             material = clean(row.material)
             if material is None:
                 rejections.add("n_mara", None, RejectionReason.MISSING_MATERIAL)
@@ -550,6 +555,8 @@ def _stage_materials(
                 "material_status": clean(row.x_plant_matl_status),
                 "external_material_group": clean(row.ext_material_group),
                 "manufacturer": clean(row.manufacturer),
+                # MARA.ERSDA: when the material came into existence. NULL when the raw layer has no ERSDA.
+                "created_on": parse_date(row.created_on) if with_created_on else None,
                 # Unlike the MARC-level flag below, this one is not exposed to
                 # the LVORM "1" vs "X" bug: n_mara.df_at_client_level resolves
                 # only against raw_mara (no odata_material_plant-style raw
@@ -578,6 +585,20 @@ def _stage_materials(
         _upsert(session, StagedMaterial, batch, ["sap_material_number"])
         staged += len(batch)
     return staged
+
+#: The same read with MARA's creation date (ERSDA). Used only when the raw layer carries it: a raw_mara delivered
+#: without ERSDA makes the view's ``created_on`` a gap, and then the plain read above is the one that runs.
+_MATERIAL_SQL_WITH_CREATED_ON = _MATERIAL_SQL.replace(
+    "a.df_at_client_level,", "a.df_at_client_level,\n           a.created_on,", 1
+)
+
+
+def _mara_created_on_available(session: Session) -> bool:
+    """Whether raw_mara holds ERSDA, decided from its columns once (the way :func:`_marc_gaps` does for MARC)."""
+    present = _columns(session, "raw_mara")
+    if present is None:
+        return False
+    return any(r.label == "created_on" and r.source is not None for r in sap_normalise.resolve("mara", present))
 
 
 # --- Material-plant ----------------------------------------------------
@@ -1016,6 +1037,132 @@ def _stage_consumption(
     return staged
 
 
+# --- Issue lines -------------------------------------------------------
+
+# One row per material document line of an issue or reversal movement, with the reservation number the netting matches on.
+_ISSUE_LINES_SELECT = """
+    SELECT material, plant, posting_date, quantity, movement_type, reservation
+      FROM n_mseg
+     WHERE movement_type IN :movement_types
+"""
+
+
+def _issue_lines_statement(scope: frozenset[str]) -> Any:
+    statement = text(_ISSUE_LINES_SELECT + _plant_scope_clause("plant", scope, "material")).bindparams(
+        bindparam("movement_types", expanding=True)
+    )
+    return _scoped(statement, scope)
+
+
+def _months_before(month: date, months: int) -> date:
+    """The first day of the month ``months`` months before ``month``."""
+    total = month.year * 12 + (month.month - 1) - months
+    year, index = divmod(total, 12)
+    return date(year, index + 1, 1)
+
+
+def _oar_material_plants(session: Session) -> set[tuple[str, str]]:
+    """The staged material-plants the OAR rule puts in scope (MRP type in ``I7_OAR_MRP_TYPES``; blank is not OAR).
+
+    The rule is the one the feature build applies (``policy.oar.current_oar_policy`` through ``oar_flags.is_oar``), read
+    from the MRP type this run has just staged.
+    """
+    from app.initiatives.i7.oar_flags import is_oar
+    from app.initiatives.i7.policy.oar import current_oar_policy
+
+    policy = current_oar_policy()
+    found: set[tuple[str, str]] = set()
+    for material, plant, mrp_type in _read(
+        session,
+        "SELECT sap_material_number, sap_plant_code, mrp_type FROM i7_staged_material_plant WHERE is_active = 1",
+    ):
+        if is_oar(policy, mrp_type):
+            found.add((material, plant))
+    return found
+
+
+def single_issue_rows(
+    lines: Iterable[Any],
+    oar_keys: set[tuple[str, str]],
+    cutoff: date,
+    issue_types: frozenset[str],
+    reversal_types: frozenset[str],
+    run_id: int,
+) -> list[dict[str, Any]]:
+    """Staged rows for the single issues in ``lines``: OAR-scope keys only, posted on or after ``cutoff``.
+
+    A line with a blank material or plant, an unreadable date or an unreadable quantity is left out (the consumption
+    step has already counted those as rejections; counting them twice would double the figure). Netting is
+    :func:`app.initiatives.i7.issue_lines.net_issues`.
+    """
+    grouped: dict[tuple[str, str], list[IssueLine]] = {}
+    for row in lines:
+        material, plant = clean(row.material), clean(row.plant)
+        if material is None or plant is None or (material, plant) not in oar_keys:
+            continue
+        posted, quantity = parse_date(row.posting_date), parse_decimal(row.quantity)
+        movement = clean(row.movement_type)
+        if posted is None or quantity is None or movement is None or posted < cutoff:
+            continue
+        reservation = clean(row.reservation)
+        grouped.setdefault((material, plant), []).append(IssueLine(movement, float(quantity), reservation, posted))
+
+    rows: list[dict[str, Any]] = []
+    for (material, plant), group in grouped.items():
+        for issue in net_issues(group, issue_types, reversal_types):
+            rows.append(
+                {
+                    "sap_material_number": material,
+                    "sap_plant_code": plant,
+                    "posting_date": issue.posted,
+                    "net_quantity": Decimal(str(issue.quantity)),
+                    "staging_run_id": run_id,
+                }
+            )
+    return rows
+
+
+def _stage_issue_lines(
+    session: Session, run_id: int, policy: ExtractIngestionPolicy, rejections: _Rejections
+) -> int:
+    """Single-issue lines of OAR-scope material-plants, the latest ``issue_line_history_months`` months.
+
+    The table is derived, so the step rebuilds it: it deletes what is there and writes this run's rows in the same
+    transaction the orchestrator commits with the step's count. Runs after consumption, whose latest staged month
+    anchors the cutoff.
+    """
+    from app.initiatives.i7.policy.thresholds import OarSizingPolicy
+
+    latest = session.execute(
+        select(func.max(StagedConsumption.period)).where(StagedConsumption.staging_run_id == run_id)
+    ).scalar()
+    session.execute(delete(StagedIssueLine))
+    if latest is None:
+        return 0
+    cutoff = _months_before(latest, OarSizingPolicy().issue_line_history_months - 1)
+    oar_keys = _oar_material_plants(session)
+    if not oar_keys:
+        return 0
+
+    scope = policy.plant_scope
+    params: dict[str, Any] = {"movement_types": list(policy.consumption.all_movement_types)}
+    if scope:
+        params["plant_scope"] = sorted(scope)
+    # Folded into per-material groups in one pass; the stream is exhausted before the first write.
+    rows = single_issue_rows(
+        _stream(session, _issue_lines_statement(scope), params),
+        oar_keys,
+        cutoff,
+        frozenset(policy.consumption.issue_movement_types),
+        frozenset(policy.consumption.reversal_movement_types),
+        run_id,
+    )
+    size = _safe_batch_size(StagedIssueLine, policy.batch_size, session)
+    for start in range(0, len(rows), size):
+        session.execute(insert(StagedIssueLine), rows[start : start + size])
+    return len(rows)
+
+
 # --- Purchase orders ---------------------------------------------------
 
 # One row per PO line with its header. The earliest goods receipt and the
@@ -1264,6 +1411,7 @@ _STEPS: tuple[tuple[str, str, str, Any], ...] = (
     ("stock", "stock", "stock_staged", _stage_stock),
     ("consumption", "consumption", "consumption_staged", _stage_consumption),
     ("purchase orders", "purchase_orders", "purchase_orders_staged", _stage_purchase_orders),
+    ("issue lines", "issue_lines", "issue_lines_staged", _stage_issue_lines),
 )
 
 #: Held for the life of a staging run (``sp_getapplock``, session-owned, so SQL
@@ -1519,13 +1667,14 @@ def _stage_locked(
 
         logger.info(
             "staging run %d: %d materials, %d material-plants, %d stock rows, "
-            "%d consumption, %d purchase orders, %d rejected",
+            "%d consumption, %d purchase orders, %d issue lines, %d rejected",
             run_id,
             result.materials,
             result.material_plants,
             result.stock,
             result.consumption,
             result.purchase_orders,
+            result.issue_lines,
             rejected_before + result.rejected_total,
         )
         return result
