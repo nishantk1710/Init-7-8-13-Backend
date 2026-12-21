@@ -533,6 +533,20 @@ class OarSizingPolicy(BaseModel):
     lightgbm_enabled: bool = False
     """NEEDS SIGN-OFF. Also blocked on the signed service-level matrix: LightGBM's quantile is the service level."""
 
+    lightgbm_model_version: str | None = None
+    """Pins the ``i7_oar_lightgbm_model`` artifact to score with. Unset: the latest artifact whose saved gate passed. A run resolves it
+    and stamps the version it found here, so the row identity (a hash of this policy) names the exact artifact."""
+
+    lightgbm_min_effective_months: int = Field(default=12, ge=6)
+    """Data rule at scoring: a material needs at least this many effective months for LightGBM to answer."""
+
+    lightgbm_coverage_tolerance: float = Field(default=0.02, gt=0, lt=1)
+    """Gate: a pattern segment passes only if the model's coverage of the held-out lead-time demand is within this of the target
+    service level (as a fraction: 0.02 is two points)."""
+
+    lightgbm_min_validation_rows: int = Field(default=200, ge=1)
+    """Gate: a pattern segment needs at least this many held-out rows to pass. Fewer is not evidence."""
+
     donor_fallback_enabled: bool = False
     """Show donor values, labelled as a reference, on CRITICALITY_REVIEW rows. They never become the recommended values."""
 

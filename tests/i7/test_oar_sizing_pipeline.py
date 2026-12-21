@@ -347,7 +347,7 @@ def test_generation_sizes_every_oar_material_plant_from_its_own_usage_and_leaves
             feature_row(sap_material_number="IN_APPROVAL", sap_plant_code="1500")]
     built_for = []
     real = builder.build_own_usage_recommendation
-    monkeypatch.setattr(builder, "build_own_usage_recommendation", lambda row, pol, series=None, decision=None: built_for.append((row.sap_material_number, row.sap_plant_code)) or real(row, pol, series, decision))
+    monkeypatch.setattr(builder, "build_own_usage_recommendation", lambda row, pol, series=None, decision=None, lightgbm=None: built_for.append((row.sap_material_number, row.sap_plant_code)) or real(row, pol, series, decision, lightgbm=lightgbm))
     result = run_generation(monkeypatch, policy("oar_statistic", shadow=False), rows, protected={("IN_APPROVAL", "1300")})
     assert result.error is None
     assert built_for == [("FREE", "1300"), ("IN_APPROVAL", "1500")]  # the held one is not even built
@@ -355,6 +355,57 @@ def test_generation_sizes_every_oar_material_plant_from_its_own_usage_and_leaves
     assert {r.sizing_method_used for r in FakeSession.added} == {"oar_statistic"}
     assert all("+oar-size:oar_statistic:" in r.formula_version for r in FakeSession.added)
     assert all(r.oar_run_id is None for r in FakeSession.added)
+
+
+def quick_artifact(version="oar-lgbm-wired-1"):
+    """A small trained LightGBM artifact whose SMOOTH gate is marked passed (what is under test here is the wiring, not the verdict)."""
+    import random
+
+    from app.initiatives.i7.forecasting import lightgbm_model as lgbm
+
+    rng = random.Random(3)
+    series = [
+        lgbm.OarSeries(f"M{i}", "1300", tuple(D(max(0, int(rng.gauss(10, 3)))) for _ in range(30)), date(2022, 1, 1), 2.0, "NORMAL", 50.0)
+        for i in range(20)
+    ]
+    rows = [row for i, s in enumerate(series) for row in lgbm.oar_rows(s, i)]
+    models, status, _ = lgbm.train_oar(rows, ["0.95"], rounds=10)
+    assert models is not None
+    return lgbm.OarArtifact(version, models, frozenset({"SMOOTH"}))
+
+
+LONG = dict(oar_window_start=date(2024, 1, 1), oar_window_months=24, oar_demand_months=24, oar_issue_events=24, oar_lead_time_days=D(60),
+            oar_sigma_lead_time_days=D(18), oar_mean_monthly_qty=D(10), oar_std_monthly_qty=D(0), oar_mean_nonzero_qty=D(10),
+            oar_std_nonzero_qty=D(0), oar_cv_squared=D(0), oar_total_qty=D(240))
+
+
+def test_generation_loads_the_approved_artifact_once_pins_its_version_and_stamps_the_rows(monkeypatch):
+    from app.initiatives.i7.oar_lightgbm import repository as lightgbm_repository
+
+    artifact = quick_artifact()
+    calls = []
+    monkeypatch.setattr(lightgbm_repository, "load_approved", lambda session, pol: calls.append(pol.oar_sizing.lightgbm_model_version) or artifact)
+    rows = [feature_row(sap_material_number="A", **LONG), feature_row(sap_material_number="B", **LONG)]
+    series = {("A", "1300"): tuple(D(10) for _ in range(24)), ("B", "1300"): tuple(D(10) for _ in range(24))}
+    pol = policy("oar_model", lightgbm_enabled=True, shadow=False)
+    result = run_generation(monkeypatch, pol, rows, series=series)
+    assert result.error is None and calls == [None]                                    # loaded once for the whole run, before any pin
+    assert {(r.sizing_model_type, r.sizing_model_version) for r in FakeSession.added} == {("lightgbm", "oar-lgbm-wired-1")}
+    pinned = pol.model_copy(update={"oar_sizing": pol.oar_sizing.model_copy(update={"lightgbm_model_version": "oar-lgbm-wired-1"})})
+    other = pol.model_copy(update={"oar_sizing": pol.oar_sizing.model_copy(update={"lightgbm_model_version": "oar-lgbm-wired-2"})})
+    assert {r.formula_version for r in FakeSession.added} == {recommendation_formula_version_for(True, pinned)}
+    assert recommendation_formula_version_for(True, pinned) != recommendation_formula_version_for(True, other)   # a retrain is a new identity
+
+
+def test_with_lightgbm_off_nothing_is_loaded_and_the_identity_is_the_plain_policy(monkeypatch):
+    from app.initiatives.i7.oar_lightgbm import repository as lightgbm_repository
+
+    assert lightgbm_repository.load_approved(None, policy("oar_model")) is None      # switched off: returns before it would touch the session
+    pol = policy("oar_model", shadow=False)
+    result = run_generation(monkeypatch, pol, [feature_row(sap_material_number="A", **LONG)], series={("A", "1300"): tuple(D(10) for _ in range(24))})
+    assert result.error is None
+    assert {r.sizing_model_version for r in FakeSession.added} == {None} and {r.sizing_model_type for r in FakeSession.added} == {"ses"}
+    assert {r.formula_version for r in FakeSession.added} == {recommendation_formula_version_for(True, pol)}
 
 
 def test_the_held_statuses_are_the_chain_and_the_approved_ones_for_every_method(monkeypatch):

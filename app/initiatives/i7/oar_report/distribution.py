@@ -142,16 +142,18 @@ def flag_frequency(rows: Sequence[RecRow]) -> list[dict[str, Any]]:
 
 
 def sba_share(rows: Sequence[RecRow]) -> list[dict[str, Any]]:
-    """How much of the output SBA answered (the design expects it to be rare: it needs at least one expected demand event in the lead time)."""
+    """How much of the output SBA (and SES, and LightGBM) answered (the design expects it to be rare: it needs at least one expected demand event in the lead time)."""
     sized = [r for r in rows if r.is_sized]
     model = [r for r in sized if r.method_used == "oar_model"]
     sba = [r for r in model if r.model_type == "sba"]
     ses = [r for r in model if r.model_type == "ses"]
+    lightgbm = [r for r in model if r.model_type == "lightgbm"]
     few = sum(1 for r in rows if r.fallback_reason and "FEW_EXPECTED_EVENTS_IN_LEAD_TIME" in r.fallback_reason)
     return [
         {"what": "sized rows", "rows": len(sized), "share_of_sized": 1.0 if sized else None},
         {"what": "answered by SBA", "rows": len(sba), "share_of_sized": _share(len(sba), len(sized))},
         {"what": "answered by SES", "rows": len(ses), "share_of_sized": _share(len(ses), len(sized))},
+        {"what": "answered by LightGBM", "rows": len(lightgbm), "share_of_sized": _share(len(lightgbm), len(sized))},
         {"what": "SBA stepped aside: fewer than the minimum expected events in the lead time", "rows": few, "share_of_sized": _share(few, len(sized))},
     ]
 

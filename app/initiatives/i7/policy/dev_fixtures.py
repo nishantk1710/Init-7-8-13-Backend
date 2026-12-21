@@ -213,6 +213,7 @@ def oar_sizing_policy(settings=None):
         model_type=settings.i7_oar_model_type,
         shadow=settings.i7_oar_sizing_shadow,
         lightgbm_enabled=settings.i7_oar_lightgbm_enabled,
+        lightgbm_model_version=settings.i7_oar_lightgbm_model_version.strip() or None,
         donor_fallback_enabled=settings.i7_oar_donor_fallback_enabled,
         order_cycle_months=settings.i7_oar_order_cycle_months,
         insurance_min_rop=settings.i7_oar_insurance_min_rop,

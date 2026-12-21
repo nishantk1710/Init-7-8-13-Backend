@@ -407,10 +407,20 @@ def generate_recommendations(
                 # sized, whether or not a similarity run covered it; a held (in approval, awaiting SAP) one is left alone
                 # exactly as on the similarity path.
                 own_rows = [row for row in repository.load_own_usage_inputs(session, oar_run_id) if not is_held(row)]
-                series = repository.load_effective_series(session, own_rows) if policy.oar_sizing.method == "oar_model" or policy.oar_sizing.shadow else {}
+                uses_models = policy.oar_sizing.method == "oar_model" or policy.oar_sizing.shadow
+                series = repository.load_effective_series(session, own_rows) if uses_models else {}
+                # The approved LightGBM artifact (saved gate passed AND I7_OAR_LIGHTGBM_ENABLED), loaded once. Its version is pinned into the policy
+                # for the rest of the run: the row identity is a hash of the policy, so a retrain is a new identity, never a silent reuse.
+                from app.initiatives.i7.oar_lightgbm import repository as lightgbm_repository  # lazy: the sizers import this package
+
+                lightgbm = lightgbm_repository.load_approved(session, policy) if uses_models else None
+                if lightgbm is not None:
+                    policy = policy.model_copy(
+                        update={"oar_sizing": policy.oar_sizing.model_copy(update={"lightgbm_model_version": lightgbm.version})}
+                    )
                 for row in own_rows:
                     key = (row.sap_material_number, row.sap_plant_code)
-                    built.append(builder.build_own_usage_recommendation(row, policy, series.get(key), decisions.get(key)))
+                    built.append(builder.build_own_usage_recommendation(row, policy, series.get(key), decisions.get(key), lightgbm=lightgbm))
             elif oar_run_id is not None:
                 oar_rows = [
                     row

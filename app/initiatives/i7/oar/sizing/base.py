@@ -84,6 +84,8 @@ class MaterialContext:
     lead_time_days: Decimal | None = None
     lead_time_source: str | None = None
     sigma_lead_time_days: Decimal | None = None
+    unit_price: Decimal | None = None
+    """MBEW moving price (a LightGBM feature, as a log; ``None`` is left missing, never guessed)."""
 
     monthly_qty: tuple[Decimal, ...] | None = None
     """The EFFECTIVE window's monthly net quantities, zeros included, each floored at 0, oldest first: the series the
@@ -93,6 +95,11 @@ class MaterialContext:
     # --- Similar materials (similarity only) ---
     neighbours: "Sequence[Neighbour]" = ()
 
+    # --- The approved LightGBM artifact (oar_model only) ---
+    lightgbm: Any = field(default=None, compare=False, repr=False)
+    """The loaded, APPROVED artifact (``forecasting.lightgbm_model.OarArtifact``: saved gate passed and ``I7_OAR_LIGHTGBM_ENABLED``), or
+    ``None``. Loaded once per run by the caller; a sizer never reads the database."""
+
     @classmethod
     def from_feature(
         cls,
@@ -101,6 +108,7 @@ class MaterialContext:
         neighbours: "Sequence[Neighbour]" = (),
         conversion: "ConversionDecision | None" = None,
         monthly_qty: tuple[Decimal, ...] | None = None,
+        lightgbm: Any = None,
     ) -> "MaterialContext":
         """A context from a ``MaterialFeature`` row (or anything carrying its columns)."""
 
@@ -134,8 +142,10 @@ class MaterialContext:
             lead_time_days=get("oar_lead_time_days"),
             lead_time_source=get("oar_lead_time_source"),
             sigma_lead_time_days=get("oar_sigma_lead_time_days"),
+            unit_price=get("unit_price"),
             monthly_qty=monthly_qty,
             neighbours=tuple(neighbours),
+            lightgbm=lightgbm,
         )
 
 
@@ -152,6 +162,8 @@ class SizingResult:
     """0 for a sized ``oar_statistic`` / ``oar_model`` result (not recommended, not shown as a value to approve);
     ``similarity`` keeps its own (``None`` while OAR safety stock is deactivated)."""
     model_type: str | None = None
+    model_version: str | None = None
+    """The artifact a model answered from (LightGBM). ``None`` for SES and SBA, which have none."""
     fallback_reason: str | None = None
     """Every step down the fallback chain, in order, ``;``-separated. ``None`` when the requested method answered."""
     confidence: str | None = None

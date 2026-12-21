@@ -4,8 +4,10 @@ For every OAR material-plant with a full 24-month effective window:
 
 1. **Fit** -- the ``oar_*`` own-usage statistics are rebuilt from months 1-12 only (the same functions the feature build
    uses, :mod:`app.initiatives.i7.features.oar_window`), so a sizer sees exactly what it would have seen a year ago.
-2. **Size** -- ``similarity``, ``oar_statistic``, ``oar_model`` forced to SES, forced to SBA, and ``oar_model`` on ``auto``.
-   (LightGBM is not part of the backtest: it is parked until it imports.)
+2. **Size** -- ``similarity``, ``oar_statistic``, ``oar_model`` forced to SES, forced to SBA, and ``oar_model`` on ``auto`` (with LightGBM
+   switched off: see below).
+   LightGBM is not part of this backtest on purpose. An artifact is trained on every month, so replaying months 13-24 with it would be
+   in-sample. Its evidence is its own held-out, time-ordered gate (``python -m app.initiatives.i7.oar_lightgbm train --dry-run``).
 3. **Replay** -- months 13-24 as a stock simulation (:mod:`.simulation`) with the ACTUAL issues (single issue lines when
    staged, else the monthly quantity spread evenly over the month) and the material's lead time, by day or by week.
 

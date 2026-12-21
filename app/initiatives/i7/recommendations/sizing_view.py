@@ -14,6 +14,12 @@ SIMILARITY = "similarity"
 KEY_VALUES: tuple[tuple[str, str], ...] = (
     ("path", "Calculation"),
     ("model", "Model"),
+    ("lightgbm_model_version", "Model version"),
+    ("lightgbm_quantile_raw", "Modelled lead-time demand covered"),
+    ("horizon_months", "Lead-time horizon (months)"),
+    ("lightgbm_contrib_1", "Main driver 1 (feature: effect on the ROP)"),
+    ("lightgbm_contrib_2", "Main driver 2"),
+    ("lightgbm_contrib_3", "Main driver 3"),
     ("alpha", "Smoothing constant (alpha)"),
     ("forecast_monthly", "Forecast per month"),
     ("sigma_e", "Forecast error (RMSE)"),
@@ -95,7 +101,18 @@ def reason_text(row: Any, trace: dict[str, str]) -> str | None:
         cover = f" The reorder point covers {level} of lead-time demand." if level else ""
         text = f"Forecast {rate} ({name}, {basis}).{cover}"
     elif method == "oar_model" and row.sizing_model_type == "lightgbm":
-        text = "Model forecast from this material's own usage and the pooled model."
+        forecast = _number(trace.get("forecast_monthly"))
+        rate = f"about {forecast:.2g} units a month" if forecast is not None else "a monthly rate"
+        version = f", {row.sizing_model_version}" if getattr(row, "sizing_model_version", None) else ""
+        drivers = [
+            trace[key].split(":")[0].replace("_", " ")
+            for key in ("lightgbm_contrib_1", "lightgbm_contrib_2", "lightgbm_contrib_3")
+            if trace.get(key)
+        ]
+        cover = f" The reorder point covers {level} of lead-time demand." if level else ""
+        text = f"Forecast {rate} (LightGBM, a model trained across many materials{version}).{cover}"
+        if drivers:
+            text += f" What moved it most: {', '.join(drivers)}."
     else:
         usage = f"{issues} issues over {months} months" if issues and months else "its recorded usage"
         text = f"Based on this material's own usage: {usage}{pattern_text}{lead}{level_text}."

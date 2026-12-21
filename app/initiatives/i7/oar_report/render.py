@@ -26,7 +26,8 @@ BACKTEST_CAVEATS = (
     "One year is a small sample for a slow mover: a year with no stockout may be a year with no demand. Read the number of cases and cycles beside every rate.",
     "Working capital is average stock x the material-plant's unit price, in ZAR, for prices stated in ZAR or NAD above the placeholder floor; other materials "
     "are left out of that column (`priced_cases` says how many are in).",
-    "LightGBM is not in the backtest (parked until it imports).",
+    "LightGBM is not in the backtest on purpose: an artifact is trained on every month, so replaying months 13-24 with it would be in-sample. Its evidence is its own "
+    "held-out rolling-origin gate (`python -m app.initiatives.i7.oar_lightgbm train --dry-run`), against SES / SBA on the same rows.",
 )
 
 
@@ -127,7 +128,7 @@ def distribution_markdown(report: Mapping[str, Sequence[Mapping[str, Any]]], row
         ("History tier x criticality x eligibility", "tier_by_criticality"),
         ("Criticality review path", "review"),
         ("Review flag frequency (sized rows; slow movers = INTERMITTENT and LUMPY)", "flags"),
-        ("SBA and SES share", "sba_share"),
+        ("SBA, SES and LightGBM share", "sba_share"),
         ("Rows that change against the other approach", "versus_comparator"),
     )
     lines = [

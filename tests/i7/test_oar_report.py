@@ -272,6 +272,7 @@ def test_flag_frequency_includes_the_floor_and_slow_movers():
 def test_sba_share():
     table = {r["what"]: r for r in dist.sba_share(ROWS)}
     assert table["sized rows"]["rows"] == 4 and table["answered by SBA"]["rows"] == 1 and table["answered by SES"]["rows"] == 1
+    assert table["answered by LightGBM"]["rows"] == 0
     assert table["SBA stepped aside: fewer than the minimum expected events in the lead time"]["rows"] == 1
 
 
@@ -582,3 +583,10 @@ def test_the_command_fails_loudly_when_the_database_cannot_be_read(tmp_path, mon
     monkeypatch.setattr(cli, "configure_logging", lambda settings: None)
     assert cli.main(["distribution", "--out", str(tmp_path / "x")]) == 1
     assert not (tmp_path / "x" / "oar_sizing_report.md").exists()
+
+
+def test_a_lightgbm_row_is_counted_in_the_model_share():
+    rows = [rec("1"), rec("2", model_type="lightgbm"), rec("3", model_type="lightgbm"), rec("4", status="NOT_EVALUABLE", rop=None, max_stock=None)]
+    table = {r["what"]: r for r in dist.sba_share(rows)}
+    assert table["answered by LightGBM"]["rows"] == 2 and table["answered by LightGBM"]["share_of_sized"] == pytest.approx(2 / 3)
+    assert table["answered by SES"]["rows"] == 1

@@ -917,7 +917,7 @@ def _shadow_entries(row: Any, policy: PolicyDocument, context: Any) -> list[tupl
 
 
 def build_own_usage_recommendation(
-    row: Any, policy: PolicyDocument, monthly_qty: tuple[Decimal, ...] | None = None, decision: Any = None
+    row: Any, policy: PolicyDocument, monthly_qty: tuple[Decimal, ...] | None = None, decision: Any = None, lightgbm: Any = None
 ) -> BuiltRecommendation:
     """An OAR recommendation sized from the material's own usage (``oar_statistic`` or ``oar_model``).
 
@@ -932,6 +932,8 @@ def build_own_usage_recommendation(
     No donor is read: ``oar_run_id`` is ``None`` and the neighbour columns are empty. The conversion verdict is the unchanged
     rule (:func:`conversion_for`).
 
+    ``lightgbm`` is the loaded APPROVED LightGBM artifact (``oar_lightgbm.repository.load_approved``), or ``None``.
+
     ``decision`` is the active criticality-review decision for this material-plant, if any (``i7_criticality_review_decision``).
     While the material's criticality and history tier are what they were when it was made, a CRITICALITY_REVIEW result is NOT
     raised again: ``NORMAL`` gives a ``DOWNGRADE_RECOMMENDED`` row (the pending change stays visible), ``INSURANCE_MINIMUM`` a
@@ -941,7 +943,7 @@ def build_own_usage_recommendation(
     from app.initiatives.i7.oar.sizing import MaterialContext, SizingStatus, sizer_for_policy
 
     conversion = conversion_for(row, policy)
-    context = MaterialContext.from_feature(row, conversion=conversion, monthly_qty=monthly_qty)
+    context = MaterialContext.from_feature(row, conversion=conversion, monthly_qty=monthly_qty, lightgbm=lightgbm)
     result = sizer_for_policy(policy).size(context, policy)
     sized = result.status is SizingStatus.SIZED
 
@@ -1062,6 +1064,7 @@ def build_own_usage_recommendation(
         sizing_method_requested=result.method_requested,
         sizing_method_used=result.method_used,
         sizing_model_type=result.model_type,
+        sizing_model_version=result.model_version,
         sizing_fallback_reason=result.fallback_reason,
         sizing_history_tier=result.history_tier,
         sizing_demand_pattern=result.demand_pattern,

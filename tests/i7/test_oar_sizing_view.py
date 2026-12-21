@@ -68,3 +68,18 @@ def test_flags_and_the_review_block():
                                 criticality_review_by="alice"), review_comment="not a stopper")
     assert info["review_flags"] == ["MAX_ABOVE_12M_USAGE", "CRITICALITY_REVIEW"]
     assert info["criticality_review"] == {"choice": "NORMAL", "decided_by": "alice", "decided_at": None, "comment": "not a stopper"}
+
+
+def test_a_lightgbm_row_names_the_model_its_version_and_what_moved_it_most():
+    trace = ("service_level=0.95;forecast_monthly=9.9;lightgbm_model_version=oar-lgbm-1;lightgbm_quantile_raw=21.4;horizon_months=2;"
+             "lightgbm_contrib_1=months_since_last_demand:+3.1000;lightgbm_contrib_2=rolling_12_sum:-1.2000;lightgbm_contrib_3=log10_price:+0.4000;"
+             "lightgbm_contrib_4=month:+0.1000")
+    info = view.sizing_info(row(sizing_method_used="oar_model", sizing_model_type="lightgbm", sizing_model_version="oar-lgbm-1", calculation_trace=trace))
+    assert info["reason"] == (
+        "Forecast about 9.9 units a month (LightGBM, a model trained across many materials, oar-lgbm-1). "
+        "The reorder point covers 95% of lead-time demand. What moved it most: months since last demand, rolling 12 sum, log10 price."
+    )
+    assert info["model_type"] == "lightgbm" and info["model_version"] == "oar-lgbm-1"
+    shown = {kv["label"]: kv["value"] for kv in info["key_values"]}
+    assert shown["Model version"] == "oar-lgbm-1" and shown["Modelled lead-time demand covered"] == "21.4" and shown["Lead-time horizon (months)"] == "2"
+    assert shown["Main driver 1 (feature: effect on the ROP)"] == "months_since_last_demand:+3.1000" and "Main driver 4" not in shown

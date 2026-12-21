@@ -1287,6 +1287,8 @@ class Settings(BaseSettings):
     # OFF until the backtest passes, and blocked on the signed service-level matrix besides.
     i7_oar_lightgbm_enabled: bool = False
     i7_oar_lightgbm_retrain: bool = False
+    # Pin one i7_oar_lightgbm_model artifact (its version string). Blank: the latest artifact whose saved gate passed.
+    i7_oar_lightgbm_model_version: str = ""
     # Donor values shown, labelled as a reference, on CRITICALITY_REVIEW rows only.
     i7_oar_donor_fallback_enabled: bool = False
     i7_oar_order_cycle_months: int = 3

@@ -8,11 +8,12 @@ Portable constructs only: no ``JSONB``, no ``ARRAY``. Traces are short
 delimited strings, matching every earlier phase.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
+    Date,
     DateTime,
     Index,
     Integer,
@@ -304,3 +305,55 @@ class OarEmbedding(Base):
 
     def __repr__(self) -> str:
         return f"<OarEmbedding {self.cache_key[:12]} {self.model_name}@{self.model_version}>"
+
+
+class OarLightgbmModel(Base):
+    """A trained LightGBM artifact for sizing OAR materials (``oar_model``, feature version ``lead-time-demand-1``).
+
+    Written by the training entry point (``python -m app.initiatives.i7.oar_lightgbm train``), never by a pipeline run, and never
+    changed afterwards: a new training is a new row. The models are stored as text (``booster.model_to_string()``), so a
+    version scores identically wherever it is loaded.
+
+    **Approved** means ``gate_passed`` (at least one demand-pattern segment beat SES / SBA on held-out pinball loss with coverage
+    within the tolerance of the service-level target) AND ``I7_OAR_LIGHTGBM_ENABLED=true``. Only the segments listed in
+    ``segments_passed`` may use it; the metrics behind that are in ``metrics``.
+    """
+
+    __tablename__ = "i7_oar_lightgbm_model"
+    __table_args__ = (UniqueConstraint("version", name="uq_i7_oar_lightgbm_model_version"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    version: Mapped[str] = mapped_column(String(64))
+    """The text stamped on every recommendation row this artifact sizes (``sizing_model_version``)."""
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    feature_version: Mapped[str] = mapped_column(String(32))
+    feature_names: Mapped[str] = mapped_column(Text)
+    """JSON list, in column order."""
+    training_window_start: Mapped[date] = mapped_column(Date)
+    training_window_end: Mapped[date] = mapped_column(Date)
+    training_series: Mapped[int] = mapped_column(Integer)
+    training_rows: Mapped[int] = mapped_column(Integer)
+
+    quantile_levels: Mapped[str] = mapped_column(String(200))
+    """The distinct signed service levels, comma-separated: one quantile model each."""
+    model_count: Mapped[int] = mapped_column(Integer)
+    """Quantile models plus the Tweedie model."""
+    seed: Mapped[int] = mapped_column(Integer)
+    params: Mapped[str] = mapped_column(Text)
+    """JSON: the booster parameters and the folds the gate was measured on."""
+    policy_id: Mapped[str] = mapped_column(String(64))
+    policy_version: Mapped[int] = mapped_column(Integer)
+
+    metrics: Mapped[str] = mapped_column(Text)
+    """JSON: per demand-pattern segment, the held-out rolling-origin pinball loss, coverage against target, MAE and bias of F for
+    LightGBM and for the SES / SBA baseline on the same rows, and the gate verdict."""
+    segments_passed: Mapped[str] = mapped_column(String(200))
+    """Demand patterns, comma-separated, whose gate passed. Empty when none did."""
+    gate_passed: Mapped[bool] = mapped_column(Boolean)
+
+    models_text: Mapped[str] = mapped_column(Text)
+    """JSON of the boosters (``forecasting.lightgbm_model.models_to_json``)."""
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<OarLightgbmModel {self.version} gate_passed={self.gate_passed} segments={self.segments_passed!r}>"

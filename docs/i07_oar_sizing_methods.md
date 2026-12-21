@@ -26,7 +26,7 @@ demand-variability cover.
 | Where does lead time come from? | `planned_delivery_time_days` (MARC PLIFZ) is staged and read by every stage. `inventory/lead_time.py::analyse` uses PLIFZ **unconditionally**, `sigma_LT = 0.3 x planned` (`LeadTimePolicy.planned_delivery_variability_factor`), month = 30.44 days. PO lead times are staged (`i7_staged_purchase_order`: created_on, goods_receipt_date) and counted, but they do not drive the figure. OAR rows read `lead_time_days` from the feature row (`builder._oar_lead_time`). When PLIFZ is missing or 0 the row has no lead time. | `inventory/lead_time.py`, `features/lead_time_provider.py` |
 | How do `history_status` and `demand_class` work? | `history_status` (`features/classification.py::assess_history`): NO_HISTORY (no consumption rows), COLD_START (fewer than 5 non-zero months **or** fewer than 6 months), SUFFICIENT, MISSING_DATA (window unusable). Stored over the 24-month history window when `ConsumptionWindowPolicy.history_over_window` is on (the `features/builder.py` docstring still says whole extract for OAR; the code at the `stored_history` assignment is the later rule). **`demand_class` is set only when the gate passes**: COLD_START and NO_HISTORY rows are UNCLASSIFIED. For an OAR row the stored statistics (`total_periods`, means, standard deviations) are over the whole extract; only ADI, CV-squared and the class follow the window. `demand_class` (`classify_demand`): Syntetos-Boylan on ADI and CV-squared, cutoffs 1.32 and 0.49, compared with `<=`; UNCLASSIFIED if either is missing. | `policy/thresholds.py::HistoryGatePolicy`, `ClassificationPolicy` |
 | Does SES, SBA, LightGBM or ROP / SS code exist to reuse? | **Yes, all of it.** SES (`forecasting/ses.py`, grid 0.05 to 0.95), SBA (`forecasting/sba.py`, grid 0.05 to 0.20), TSB, Auto-ARIMA, LightGBM pooled quantile model (`forecasting/lightgbm_model.py`), rolling-origin backtest and champion/challenger selection, ROP (`inventory/rop.py`), normal and compound-Poisson safety stock (`inventory/safety_stock.py`), Monte Carlo for LUMPY (`inventory/monte_carlo.py`), service level and z (`inventory/service_level.py`). **Gap:** SES and SBA return only a final rate. Section C0 needs one-step-ahead in-sample forecasts, so small helper functions over the same recurrences are needed. | `forecasting/`, `inventory/` |
-| Are `lightgbm` and `shap` installed? | `lightgbm==4.7.0` is pinned in `requirements.txt` but **does not import on this machine**: `libomp.dylib` is missing (local environment; fix with `brew install libomp`). No code change. `shap` is not installed or pinned and **will not be added**: per-row contributions use LightGBM's `pred_contrib=True`. | `requirements.txt` |
+| Are `lightgbm` and `shap` installed? | `lightgbm==4.7.0` is pinned in `requirements.txt` but **did not import on the development Mac** (`libomp.dylib` missing, no Homebrew). Fixed in that virtualenv only, by placing an arm64 `libomp.dylib` beside `lib_lightgbm.dylib` and adding an `@loader_path` rpath (section 24); a fresh `pip install` on macOS needs `brew install libomp` (or the same step). Linux wheels use the system libgomp. No code change. `shap` is not installed or pinned and **will not be added**: per-row contributions use LightGBM's `pred_contrib=True`. | `requirements.txt` |
 
 Other findings that affect the design:
 
@@ -80,7 +80,11 @@ All are policy values in `PolicyDocument` (new `OarSizingPolicy`), read from `Se
 | `I7_OAR_MODEL_TYPE` | `auto`, `ses`, `sba`, `lightgbm` | `auto` | Used only for `oar_model`. |
 | `I7_OAR_SIZING_SHADOW` | `true`, `false` | `true` | Also computes the other methods into the trace only. A shadow failure never fails the row. |
 | `I7_OAR_LIGHTGBM_ENABLED` | `true`, `false` | `false` **[NEEDS SIGN-OFF]** | Also blocked on the service-level matrix. |
-| `I7_OAR_LIGHTGBM_RETRAIN` | `true`, `false` | `false` | Training is its own step, not part of each pipeline run. |
+| `I7_OAR_LIGHTGBM_RETRAIN` | `true`, `false` | `false` | **Not read by anything.** Training is its own entry point (section 24), never part of a pipeline run; the setting is left over from Phase 1. |
+| `I7_OAR_LIGHTGBM_MODEL_VERSION` | artifact version or blank | blank | Pins one `i7_oar_lightgbm_model` artifact. Blank: the latest whose saved gate passed. A pinned artifact whose gate failed is not used (never a silent substitute). |
+| `lightgbm_min_effective_months` | integer | 12 | The C3 data rule at scoring. |
+| `lightgbm_coverage_tolerance` | fraction | 0.02 **[NEEDS SIGN-OFF]** | Gate: coverage within this of the service-level target ("2 points"). |
+| `lightgbm_min_validation_rows` | integer | 200 **[NEEDS SIGN-OFF]** | Gate: a demand pattern needs this many held-out rows to pass. |
 | `I7_OAR_DONOR_FALLBACK_ENABLED` | `true`, `false` | `false` | Donor values only as a labelled reference on CRITICALITY_REVIEW rows. |
 | `I7_OAR_SAFETY_STOCK_ENABLED` | existing | `false` | Unchanged. Every OAR method sets `recommended_safety_stock = 0`. |
 | `own_history_months` | integer | 24 | Equals `ConsumptionWindowPolicy.window_months`. |
@@ -258,7 +262,7 @@ functions are rewritten on top of it), with a regression test that their final r
 
 ### C3. LightGBM
 
-**Decisions approved for Phase 4** (parked until `lightgbm` imports on the build machine: macOS needs `libomp`):
+**Decisions approved for Phase 4** (built; section 24):
 
 1. **Extend `forecasting/lightgbm_model.py`, do not alter it.** It trains next-month demand at the highest signed service level on demand-only features (`demand-only-1`) and feeds stock-item forecasting. C3 needs a different target (lead-time demand over `H = ceil(Lm)` months), a quantile per service level, a Tweedie point model and more features, so a second feature version `lead-time-demand-1` is added (it calls the existing `build_features` for its demand group and appends the rest), with a separate trainer and scorer. A regression test pins that the `demand-only-1` features and outputs do not change.
 2. **Artifacts live in a new table `i7_oar_lightgbm_model`** (nothing is saved today): version, training window, feature list, metrics, seed, gate result, model count, and the model text (`booster.model_to_string()`). Training is a separate entry point, not part of a pipeline run. An optional setting `I7_OAR_LIGHTGBM_MODEL_VERSION` pins a version; the default is the latest artifact whose gate passed.
@@ -279,7 +283,7 @@ with `NOT_EVALUABLE_SERVICE_LEVEL_UNSET` when it is unsigned). Planned extension
 - Reproducibility: fixed seed, saved artifact with version, training window, feature list and metrics; the model version is stamped on every row that uses it.
   If no approved artifact exists: fall back to SBA / SES and record why.
 - Data rule at scoring: at least 12 effective months.
-- Local note: LightGBM needs `libomp` on macOS (`brew install libomp`); this is an environment issue, not a code change.
+- Local note: LightGBM needs `libomp` on macOS; an environment issue, not a code change (section 24).
 
 ### C4. Guards
 
@@ -332,11 +336,15 @@ Any row where the service level or lead time is unavailable is NOT_EVALUABLE (`S
 
 | `fallback_reason` | When | Falls to |
 | --- | --- | --- |
-| `LIGHTGBM_NOT_AVAILABLE` | LightGBM asked for (`I7_OAR_MODEL_TYPE=lightgbm` or `I7_OAR_LIGHTGBM_ENABLED`) and no usable artifact | the model `auto` would pick |
+| `LIGHTGBM_NOT_AVAILABLE` | LightGBM asked for (`I7_OAR_MODEL_TYPE=lightgbm`, or `auto` with `I7_OAR_LIGHTGBM_ENABLED`) and no approved artifact is loaded (none trained, no gate passed, or the switch is off) | the model `auto` would pick |
+| `LIGHTGBM_NEEDS_12_MONTHS` | fewer effective months than `lightgbm_min_effective_months` | the model `auto` would pick |
+| `LIGHTGBM_NOT_VALIDATED_FOR_<pattern>` | the artifact's gate did not pass for this demand pattern | the model `auto` would pick |
+| `LIGHTGBM_NO_MODEL_FOR_SERVICE_LEVEL` | the signed matrix gives this material a level the artifact has no quantile model for (the matrix changed since training) | the model `auto` would pick |
+| `LIGHTGBM_SCORE_FAILED` | scoring raised (recorded, never propagated) | `oar_statistic` |
 | `PATTERN_UNCLASSIFIED` | RICH material with no demand pattern | `oar_statistic` |
 | `SES_NEEDS_12_MONTHS` | fewer effective months than `ses_min_effective_months` | `oar_statistic` |
 | `SPARSE_UNDER_2_DEMAND_MONTHS`, `SBA_NEEDS_2_DEMAND_MONTHS` | fewer demand months than `sba_min_demand_months` | `oar_statistic` |
-| `FEW_EXPECTED_EVENTS_IN_LEAD_TIME` | SBA, and fewer than `exact_tail_below_events` events expected in the lead time | `oar_statistic` (exact tail) |
+| `FEW_EXPECTED_EVENTS_IN_LEAD_TIME` | SBA or LightGBM, and fewer than `exact_tail_below_events` events expected in the lead time | `oar_statistic` (exact tail) |
 | `NO_MONTHLY_SERIES`, `SERIES_LENGTH_MISMATCH` | the series is not on the context, or is not the effective window | `oar_statistic` |
 | `TOO_FEW_ERROR_POINTS_n_OF_6` | fewer than `min_error_points` in-sample forecasts | `oar_statistic` |
 | `FORECAST_ZERO_WITH_RECENT_DEMAND` | the forecast is 0 (or negative or not finite, clamped to 0 and recorded) and the last 12 months had demand | `oar_statistic` |
@@ -370,6 +378,7 @@ Any row where the service level or lead time is unavailable is NOT_EVALUABLE (`S
    criticality it gets no value until the window reaches 6 months (section 8). Should such materials instead be sized from a short window (for example at least 3 months and at least 5 issues)?
 7. **Demand event basis for compound-Poisson:** non-zero months (proposed, no new data) or single issues (needs the Phase 1 table).
 8. **List visibility:** should SPARSE material-plants with a value be listed under the new methods, given today's rule hides COLD_START OAR rows?
+9c. **LightGBM gate values and the switch** (a business and data-science decision): `lightgbm_coverage_tolerance` (0.02) and `lightgbm_min_validation_rows` (200) are placeholders for the gate that decides which demand patterns may use LightGBM. Whether to turn `I7_OAR_LIGHTGBM_ENABLED` on at all is decided only after a `train --dry-run` on the real extract shows a pattern passing (section 24).
 9b. **Who may decide a criticality review** (a business question): the setting `I7_OAR_CRITICALITY_REVIEW_ROLES` / `OarSizingPolicy.criticality_review_roles` defaults to Inventory Controller and Engineering Head. The caller must hold the role they claim, and it must be on this list (403 `ROLE_NOT_ALLOWED` otherwise).
 9a. **Exact-tail threshold and SBA:** `exact_tail_below_events` = 1 is a placeholder. It decides which slow movers use the exact quantile and which may use SBA at all (section 16). Calibrate it on the real extract and the Phase 7 backtest.
 9. **Manual conversion requests:** a NOT_ELIGIBLE row without a ROP and Max cannot be requested, as today. Is that right for NONE and TOO_NEW rows? (Separately, approved manual requests are not adoption-tracked today.)
@@ -422,7 +431,7 @@ With the 30.44 day lead time used elsewhere, only 0.33 events would be expected,
 
 ### 13.5 `oar_model`, LightGBM
 
-No numeric example until a trained, approved artifact exists. The reason text will name the top contributions (for example "usage in the last 6 months, months since last issue, lead time"), taken from `pred_contrib=True`.
+No numeric example: it needs a trained artifact whose gate passed on the real extract. The tests check the arithmetic around the model, not learned numbers. The reason text will name the top contributions (for example "usage in the last 6 months, months since last issue, lead time"), taken from `pred_contrib=True`.
 
 ## 14. Phase 1 as built (shared inputs and settings, no sizer)
 
@@ -467,7 +476,7 @@ Decisions taken where the spec was silent, to confirm:
 | Series | `MaterialContext.monthly_qty` is the effective window's monthly series; `features.oar_window.monthly_series(rows, window)` builds it from the staged rows (zeros included, each month floored at 0). The pipeline loads it in Phase 5. |
 | Sizer | `oar/sizing/model.py::ModelSizer` (registered as `oar_model`): C0, C1, the fallback chain and the C4 guards. Shared with `oar_statistic` through `oar/sizing/common.py` (Section D, service level and lead time, Max and flags). |
 | Selection | As C1, using the existing alpha grids from the policy and the existing alpha criteria (SES: one-step absolute error; SBA: final rate against mean demand). `I7_OAR_MODEL_TYPE=ses` or `sba` forces a model where its data rule is met. |
-| LightGBM | Not built. Asked for (`model_type=lightgbm`) or enabled, the chain records `LIGHTGBM_NOT_AVAILABLE` and carries on with the model `auto` would pick. It never raises. |
+| LightGBM | Built in Phase 4 (section 24): answers first when asked for or enabled, from an APPROVED artifact only. Without one the chain records `LIGHTGBM_NOT_AVAILABLE` (or the more specific reason) and carries on with the model `auto` would pick. It never raises. |
 | Chain | SES or SBA, then `oar_statistic`, then Section D. Each step down is recorded, in order, in `fallback_reason` (for example `LIGHTGBM_NOT_AVAILABLE;SPARSE_UNDER_2_DEMAND_MONTHS`). A missing service level or lead time is a blocker, not a fallback. |
 | Guards | A negative or non-finite forecast is treated as 0 and recorded. A forecast of 0 falls to `oar_statistic` (`FORECAST_ZERO_WITH_RECENT_DEMAND`, or `FORECAST_ZERO` without demand in the last 12 months). A model ROP more than 3x, or under a third of, the statistic ROP (computed inside) is flagged `MODEL_DIVERGES_FROM_STATISTIC`, never overridden. |
 | Fallback reasons | `NO_MONTHLY_SERIES`, `SERIES_LENGTH_MISMATCH`, `SES_NEEDS_12_MONTHS`, `SBA_NEEDS_2_DEMAND_MONTHS`, `SPARSE_UNDER_2_DEMAND_MONTHS`, `PATTERN_UNCLASSIFIED`, `TOO_FEW_ERROR_POINTS_n_OF_6`, `FEW_EXPECTED_EVENTS_IN_LEAD_TIME`, `FORECAST_ZERO*`, `LIGHTGBM_NOT_AVAILABLE`. |
@@ -568,7 +577,7 @@ Deleting is never done. The only place rows change is `_resurface` in `recommend
 | 1 Shared features | `adapters/extract.py` (issue lines, ERSDA), `models/i7_staging.py`, `features/builder.py`, `policy/thresholds.py`, `policy/document.py`, `core/config.py`, one Alembic migration |
 | 2 Interface, similarity wrapper, statistic | new `oar/sizing/` package; wraps `oar/estimate.py` and `oar/service.py` without changing them |
 | 3 SES and SBA | `forecasting/ses.py`, `forecasting/sba.py` (in-sample helpers only), `oar/sizing/` |
-| 4 LightGBM | `forecasting/lightgbm_model.py`, training step |
+| 4 LightGBM | `forecasting/lightgbm_model.py` (appended, existing functions untouched), new `oar_lightgbm/` package, `oar/sizing/model.py`, `i7_oar_lightgbm_model` table and migration (section 24) |
 | 5 Integration | `recommendations/builder.py::history_gate_reason`, `recommendations/service.py`, `recommendations/types.py` (formula version), `api/i7/recommendations.py` (`history_visible`, `_actionable`), migration |
 | 6 API and UI | `schemas/i7/recommendations.py`, the review panel and export (`live-decision-panel.tsx`, `recommendation-review-panel.tsx`), stale 6-month and AND-rule comments |
 | 7 Backtest | new `app/initiatives/i7/oar_report/` package (section 22); no production file changed |
@@ -601,7 +610,7 @@ or below the ROP, demand that cannot be served is lost, the lead time is the mat
 on hand. Daily or weekly. Actual issues are the staged single issue lines where there are some for that month, else the month's quantity spread
 evenly.
 
-Methods: `similarity`, `oar_statistic`, `ses`, `sba`, `auto` (`oar_model`). LightGBM is not in it (parked).
+Methods: `similarity`, `oar_statistic`, `ses`, `sba`, `auto` (`oar_model`, LightGBM off). LightGBM is not in the backtest on purpose: an artifact is trained on every month, so replaying months 13-24 with it would be in-sample. Its evidence is its own held-out gate (section 24).
 
 Per method x demand pattern x criticality, on two bases (`sized`: whatever each method sized; `common`: only the material-plants every method sized, the fair
 comparison): stockout events, cases with a stockout, fill rate, average stock (units), working capital (ZAR, average stock x price, ZAR/NAD prices above the
@@ -642,3 +651,45 @@ database, and the command end to end including that it writes nothing. **Only on
 simulation per material, method and candidate: use `--max-cases` first, and `weekly`); whether enough material-plants have 24 months for the minimum-evidence rule to
 let a suggestion through; the real extract's ERSDA dates; and every number in the reports.
 
+## 24. Phase 4 as built: LightGBM for `oar_model`
+
+**What it is.** A second feature version, `lead-time-demand-1`, added to `forecasting/lightgbm_model.py` **without changing anything already there** (the file's
+original part is byte-identical, and tests pin the `demand-only-1` features and trainer). Stock-item forecasting is unaffected. The features are `demand-only-1`'s eleven
+(called as they are) plus `lead_time_months`, `horizon_months` (`H = ceil(Lm)`), a criticality code and `log10(price)`. A missing criticality or price is NaN, never imputed.
+Plant and material group are not used.
+
+**Models.** One quantile model per distinct signed service level, trained on the demand over the next `H` months (the quantile IS the service level, from the matrix), plus one
+Tweedie model on next-month demand (the rate F that Max is built from). With the matrix unsigned, training refuses (`NOT_EVALUABLE_SERVICE_LEVEL_UNSET`).
+
+**Scoring.** `ROP = max(ceil(quantile model output), 1)`: the model's lead-time demand covered at the service level, with a floor of 1 because there is demand. `variability_cover = ROP raw - F x Lm`
+is trace only. Max is the shared rule with F. Top 5 contributions go in the trace from `pred_contrib=True` (no `shap`). The few-events rule applies as for SBA, and
+the divergence guard against the statistic is unchanged. Safety stock is 0.
+
+**Training and the gate (`python -m app.initiatives.i7.oar_lightgbm`).** Time-based, never shuffled: three expanding folds on the calendar axis; a fold trains on rows whose targets end before
+its cutoff and validates on the origins after it. Each held-out row is scored at its own material's service level and compared, on the SAME rows, with SES (SMOOTH / ERRATIC) or SBA
+(INTERMITTENT / LUMPY) turned into a quantile by the production rule. **A demand pattern may use LightGBM only if** it has at least `lightgbm_min_validation_rows` held-out rows,
+LightGBM's pinball loss is lower than the baseline's, and its coverage is within `lightgbm_coverage_tolerance` of the target. Metrics (pinball, coverage, MAE and bias of F, for both) are saved with the artifact.
+
+**Artifacts.** Table `i7_oar_lightgbm_model` (migration `a4d7f1c82e35`): version, feature version and list, training window and size, quantile levels, model count, seed, parameters and folds,
+metrics, `segments_passed`, `gate_passed` and the models as text. A training is always a new row. **Approved = `gate_passed` AND `I7_OAR_LIGHTGBM_ENABLED=true`**, and only for the patterns in
+`segments_passed`. `I7_OAR_LIGHTGBM_MODEL_VERSION` pins a version; blank takes the latest artifact whose gate passed.
+
+**Identity.** A run loads the approved artifact once and pins its version into the run's policy, so a row's formula version (a hash of `oar_sizing`) names the exact artifact: a retrain is a
+new identity and is never silently reused. The version is stamped on every row it sizes (`sizing_model_version`) and in the trace.
+
+**Commands (non-production first).**
+
+```
+python -m app.initiatives.i7.oar_lightgbm train --dry-run   # validate, print the per-pattern gate, save nothing
+python -m app.initiatives.i7.oar_lightgbm train             # validate, train on every row, save a new artifact
+python -m app.initiatives.i7.oar_lightgbm list
+# then, only if a pattern passed and the business agrees: I7_OAR_LIGHTGBM_ENABLED=true  (optionally I7_OAR_LIGHTGBM_MODEL_VERSION=<version>)
+```
+
+**What this environment can and cannot show.** Checked here, with synthetic data: the features by hand, the rows and their targets, determinism, the text round trip, the objective's coverage in-sample,
+the additivity of `pred_contrib`, the gate arithmetic by hand, the sizer's use of an approved artifact against the model's own prediction, every fallback reason, the table and its migration, the loader's
+approval rules, the generation wiring and the command. **Only on non-prod:** whether any real demand pattern passes the gate (on synthetic seasonal data the pooled quantile models under-covered in some
+patterns and passed in one by a hair, which is exactly what the gate is for), how long training takes on the real corpus, and whether the real number of lead-time cycles is large enough for the gate's minimum rows.
+
+**Local note.** `lightgbm` needs OpenMP (`libomp`) on macOS. On the development Mac, which has no Homebrew, an arm64 `libomp.dylib` was placed in the virtualenv's `lightgbm/lib` and an `@loader_path` rpath
+added to `lib_lightgbm.dylib` (re-signed ad hoc); this is undone by reinstalling `lightgbm`. A machine with Homebrew needs only `brew install libomp`. `requirements.txt` cannot install it: it is a system library, not a Python package.

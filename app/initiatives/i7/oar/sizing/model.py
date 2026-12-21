@@ -24,8 +24,13 @@ SPARSE, fewer                           ``oar_statistic`` (reason recorded)
 SBA is used only when at least ``exact_tail_below_events`` demand events are expected in the lead time; below that its
 normal-error cover is not valid and ``oar_statistic`` (exact tail) answers, with ``FEW_EXPECTED_EVENTS_IN_LEAD_TIME`` recorded.
 
-``I7_OAR_MODEL_TYPE=ses`` or ``sba`` forces that model where its data rule is met. ``lightgbm`` (asked for, or enabled in the policy) is not
-built yet: the chain records ``LIGHTGBM_NOT_AVAILABLE`` and carries on with the model ``auto`` would pick -- it never raises.
+``I7_OAR_MODEL_TYPE=ses`` or ``sba`` forces that model where its data rule is met. **LightGBM** (``model_type`` ``lightgbm``, or ``auto`` with
+``I7_OAR_LIGHTGBM_ENABLED``) answers first, but only from an APPROVED artifact (its saved gate passed and the switch is on; the caller loads it
+into ``MaterialContext.lightgbm``), only for a demand pattern whose gate passed, with at least ``lightgbm_min_effective_months`` of history and
+a quantile model for the material's service level. The quantile model's output IS the lead-time demand covered at the service level, so it is
+the ROP (at least 1: there is demand); ``variability_cover = ROP - E[LTD]`` is trace only. The same few-events rule as SBA applies. When any of
+that is not met the chain records why (``LIGHTGBM_NOT_AVAILABLE``, ``LIGHTGBM_NEEDS_12_MONTHS``, ``LIGHTGBM_NOT_VALIDATED_FOR_<pattern>``,
+``LIGHTGBM_NO_MODEL_FOR_SERVICE_LEVEL``) and carries on with the model ``auto`` would pick -- it never raises.
 
 **The chain.** SES or SBA, then ``oar_statistic``, then Section D. Every step down is recorded, in order, in ``fallback_reason``.
 Section D and the blockers (service level, lead time) are decided first, so a missing input is never mistaken for a fallback.
@@ -41,6 +46,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 
 from app.initiatives.i7.features.oar_window import HistoryTier
+from app.initiatives.i7.forecasting import lightgbm_model as lgbm
 from app.initiatives.i7.forecasting import sba, ses
 from app.initiatives.i7.inventory import safety_stock
 from app.initiatives.i7.inventory.types import CalculationStatus
@@ -51,7 +57,7 @@ from app.initiatives.i7.oar.sizing.statistic import StatisticSizer
 
 LIGHTGBM_NOT_AVAILABLE = "LIGHTGBM_NOT_AVAILABLE"
 DIVERGES = "MODEL_DIVERGES_FROM_STATISTIC"
-MODEL_SES, MODEL_SBA = "ses", "sba"
+MODEL_SES, MODEL_SBA, MODEL_LIGHTGBM = "ses", "sba", "lightgbm"
 
 _FREQUENT = frozenset({"SMOOTH", "ERRATIC"})
 _SLOW = frozenset({"INTERMITTENT", "LUMPY"})
@@ -123,6 +129,10 @@ def _fit(model: str, values: list[Decimal], policy) -> Fit | str:
     return Fit(model, forecast, errors, info)
 
 
+fit_model = _fit
+"""SES or SBA fitted to a series (its forecast and in-sample errors): public for the LightGBM gate, which compares against them."""
+
+
 @register("oar_model")
 class ModelSizer(OarSizer):
     def size(self, context: MaterialContext, policy) -> SizingResult:
@@ -155,6 +165,29 @@ class ModelSizer(OarSizer):
                 trace={**stat.trace, "fallback_from": "oar_model", "fallback_chain": ";".join(steps), **{f"model_{k}": v for k, v in trace.items()}},
             )
 
+        def conclude(rop: int, max_stock: int, flags, action, model_type: str, model_version: str | None = None) -> SizingResult:
+            """C4, against the statistic: a model ROP far from the statistic's is FLAGGED, never overridden."""
+            flags = list(flags)
+            statistic = StatisticSizer().size(context, policy)
+            if statistic.is_sized:
+                trace["statistic_rop"] = str(statistic.rop)
+                ratio = Decimal(str(sizing.model_diverge_ratio))
+                if Decimal(rop) > ratio * statistic.rop or Decimal(rop) * ratio < statistic.rop:
+                    flags.append(DIVERGES)
+            else:
+                trace["statistic_rop"] = f"NOT_AVAILABLE ({statistic.blocking_reason})"
+            return make(
+                SizingStatus.SIZED,
+                rop=rop,
+                max_stock=max_stock,
+                safety_stock=0,
+                model_type=model_type,
+                model_version=model_version,
+                action=action,
+                review_flags=tuple(flags),
+                trace=trace,
+            )
+
         outcome = history_outcome(context, policy, make, trace)
         if outcome is not None:
             return outcome
@@ -163,8 +196,10 @@ class ModelSizer(OarSizer):
         if isinstance(inputs, Blocked):
             return make(SizingStatus.NOT_EVALUABLE, blocking_reason=inputs.reason, detail=inputs.detail, trace=trace)
 
-        if sizing.model_type == "lightgbm" or sizing.lightgbm_enabled:
-            steps.append(LIGHTGBM_NOT_AVAILABLE)
+        if sizing.model_type == MODEL_LIGHTGBM or (sizing.model_type == "auto" and sizing.lightgbm_enabled):
+            answered = self._lightgbm(context, policy, inputs, trace, steps, fall_back, conclude)
+            if answered is not None:
+                return answered
 
         model, why = _choose(context, policy)
         if model is None:
@@ -225,24 +260,70 @@ class ModelSizer(OarSizer):
         )
         max_stock, flags, action = max_and_flags(context, policy, rop, forecast, trace)
 
-        # --- C4: against the statistic --------------------------------------------------------------------------------
-        statistic = StatisticSizer().size(context, policy)
-        flags = list(flags)
-        if statistic.is_sized:
-            trace["statistic_rop"] = str(statistic.rop)
-            ratio = Decimal(str(sizing.model_diverge_ratio))
-            if Decimal(rop) > ratio * statistic.rop or Decimal(rop) * ratio < statistic.rop:
-                flags.append(DIVERGES)
-        else:
-            trace["statistic_rop"] = f"NOT_AVAILABLE ({statistic.blocking_reason})"
+        return conclude(rop, max_stock, flags, action, fit.model)
 
-        return make(
-            SizingStatus.SIZED,
-            rop=rop,
-            max_stock=max_stock,
-            safety_stock=0,
-            model_type=fit.model,
-            action=action,
-            review_flags=tuple(flags),
-            trace=trace,
+    def _lightgbm(self, context: MaterialContext, policy, inputs, trace, steps, fall_back, conclude) -> SizingResult | None:
+        """LightGBM's answer, or ``None`` after recording in ``steps`` why it cannot answer (the chain then carries on)."""
+        sizing = policy.oar_sizing
+        artifact = context.lightgbm
+        if artifact is None:
+            steps.append(LIGHTGBM_NOT_AVAILABLE)
+            return None
+        if (context.window_months or 0) < sizing.lightgbm_min_effective_months:
+            steps.append(f"LIGHTGBM_NEEDS_{sizing.lightgbm_min_effective_months}_MONTHS")
+            return None
+        pattern = context.demand_pattern or "UNCLASSIFIED"
+        if pattern not in artifact.segments_passed:
+            steps.append(f"LIGHTGBM_NOT_VALIDATED_FOR_{pattern}")
+            return None
+        level = lgbm.level_key(inputs.service_level)
+        if level not in artifact.models.quantile:
+            steps.append("LIGHTGBM_NO_MODEL_FOR_SERVICE_LEVEL")
+            return None
+        series = context.monthly_qty
+        if series is None or context.window_start is None or (context.window_months is not None and len(series) != context.window_months):
+            return None  # the chain's own series check records it, once
+
+        if context.demand_months:
+            events = inputs.lead_time_months * Decimal(context.demand_months) / Decimal(context.window_months or 1)
+            trace["expected_events_in_lead_time"] = str(events)
+            if events < Decimal(str(sizing.exact_tail_below_events)):
+                return fall_back("FEW_EXPECTED_EVENTS_IN_LEAD_TIME")
+
+        values = [max(Decimal(v), Decimal(0)) for v in series]
+        lm = inputs.lead_time_months
+        next_month = (context.window_start.month - 1 + len(values)) % 12 + 1
+        price = float(context.unit_price) if context.unit_price is not None else None
+        try:
+            features = lgbm.oar_features(values, next_month, float(lm), context.criticality, price)
+            score = lgbm.score_oar(artifact.models, features, level)
+        except Exception as exc:  # a scoring failure never fails the row
+            trace["lightgbm_error"] = type(exc).__name__
+            return fall_back("LIGHTGBM_SCORE_FAILED")
+
+        forecast = Decimal(str(round(score.rate, 6)))
+        trace["forecast_monthly"] = str(forecast)
+        if forecast == 0:
+            recent = any(v > 0 for v in values[-RECENT_MONTHS:])
+            return fall_back("FORECAST_ZERO_WITH_RECENT_DEMAND" if recent else "FORECAST_ZERO")
+
+        raw = Decimal(str(round(score.quantile, 6)))
+        rop = max(ceil_units(raw), 1)
+        expected_ltd = forecast * lm
+        trace.update(
+            path="LIGHTGBM_QUANTILE",
+            model="lightgbm",
+            lightgbm_service_level=level,
+            lightgbm_feature_version=artifact.models.feature_version,
+            lightgbm_model_version=artifact.version,
+            horizon_months=str(lgbm.horizon_months(float(lm))),
+            lightgbm_quantile_raw=str(raw),
+            expected_lead_time_demand=str(expected_ltd),
+            variability_cover=str(raw - expected_ltd),
+            rop_raw=str(raw),
+            rop_floor_applied="true" if rop != ceil_units(raw) else "false",
         )
+        for rank, (name, value) in enumerate(score.contributions, start=1):
+            trace[f"lightgbm_contrib_{rank}"] = f"{name}:{value:+.4f}"
+        max_stock, flags, action = max_and_flags(context, policy, rop, forecast, trace)
+        return conclude(rop, max_stock, flags, action, MODEL_LIGHTGBM, artifact.version)
