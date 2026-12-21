@@ -86,8 +86,9 @@ class MaterialContext:
     sigma_lead_time_days: Decimal | None = None
 
     monthly_qty: tuple[Decimal, ...] | None = None
-    """The window's monthly net quantities, zeros included, oldest first. Not read in Phase 2; the SES / SBA / LightGBM
-    sizers need the series itself, and the pipeline will load it when they are wired."""
+    """The EFFECTIVE window's monthly net quantities, zeros included, each floored at 0, oldest first: the series the
+    ``oar_*`` statistics were computed over (build it with ``features.oar_window.monthly_series``). ``oar_model`` fits it;
+    ``None`` means "not loaded", and that sizer then falls back and says so."""
 
     # --- Similar materials (similarity only) ---
     neighbours: "Sequence[Neighbour]" = ()

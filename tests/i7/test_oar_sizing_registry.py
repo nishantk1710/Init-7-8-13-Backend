@@ -9,6 +9,7 @@ import pytest
 
 from app.initiatives.i7.oar.sizing import (
     MaterialContext,
+    ModelSizer,
     OarSizer,
     SimilaritySizer,
     SizerNotAvailable,
@@ -26,23 +27,26 @@ from app.initiatives.i7.policy.thresholds import OarSizingPolicy
 
 
 def test_the_sizers_that_exist_are_registered():
-    assert registered_methods() == ("similarity", "oar_statistic")
+    assert registered_methods() == ("similarity", "oar_statistic", "oar_model")
     assert isinstance(sizer_for("similarity"), SimilaritySizer)
     assert isinstance(sizer_for("oar_statistic"), StatisticSizer)
+    assert isinstance(sizer_for("oar_model"), ModelSizer)
     assert all(isinstance(sizer_for(m), OarSizer) for m in registered_methods())
 
 
 def test_the_policy_picks_the_sizer():
-    for method, cls in (("similarity", SimilaritySizer), ("oar_statistic", StatisticSizer)):
+    for method, cls in (("similarity", SimilaritySizer), ("oar_statistic", StatisticSizer), ("oar_model", ModelSizer)):
         policy = PolicyDocument(oar_sizing=OarSizingPolicy(method=method))
         assert type(sizer_for_policy(policy)) is cls
 
 
-def test_oar_model_is_refused_loudly_until_it_exists_and_never_answered_by_another_method():
+def test_a_method_with_no_sizer_is_refused_loudly_and_never_answered_by_another_method(monkeypatch):
+    monkeypatch.delitem(registry._SIZERS, "oar_model")
     with pytest.raises(SizerNotAvailable, match="oar_model"):
         sizer_for("oar_model")
     with pytest.raises(SizerNotAvailable):
         sizer_for_policy(PolicyDocument(oar_sizing=OarSizingPolicy(method="oar_model")))
+    assert registered_methods() == ("similarity", "oar_statistic")
 
 
 def test_a_method_the_policy_does_not_allow_is_an_error():
@@ -59,7 +63,7 @@ def test_registering_under_an_unknown_name_or_twice_is_refused():
         registry.register("donors")(Other)
     with pytest.raises(ValueError, match="already registered"):
         registry.register("similarity")(Other)
-    assert registered_methods() == ("similarity", "oar_statistic")  # a refused registration changed nothing
+    assert registered_methods() == ("similarity", "oar_statistic", "oar_model")  # a refused registration changed nothing
 
 
 def test_a_sizer_cannot_be_built_without_a_size_method():

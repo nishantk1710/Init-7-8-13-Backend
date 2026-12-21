@@ -188,6 +188,42 @@ def test_the_po_median_uses_valid_orders_only():
     assert ow.median_po_lead_time([], LEAD) is None and ow.median_po_lead_time(None, LEAD) is None
 
 
+# --- the monthly series on the context ---------------------------------------------------------------------------------
+
+
+def test_the_monthly_series_is_the_effective_window_with_zeros_and_a_floor_at_zero():
+    window = ow.EffectiveWindow(m(2025, 11), m(2026, 3), 5, ow.AgeSource.ERSDA)
+    rows = [(m(2025, 12), Decimal(4), "EA"), (m(2026, 1), Decimal(-6), "EA"), (m(2026, 3), Decimal(2), "EA"), (m(2024, 1), Decimal(99), "EA")]
+    assert ow.monthly_series(rows, window) == (Decimal(0), Decimal(4), Decimal(0), Decimal(0), Decimal(2))  # Nov..Mar; the old row is outside
+    assert ow.monthly_series(None, window) == (Decimal(0),) * 5
+
+
+def test_a_zero_month_window_is_an_empty_series():
+    assert ow.monthly_series([(m(2026, 3), Decimal(2), "EA")], ow.EffectiveWindow(m(2026, 9), m(2026, 7), 0, ow.AgeSource.ERSDA)) == ()
+
+
+def test_the_series_and_the_oar_columns_describe_the_same_months():
+    from app.initiatives.i7.features.builder import _densify
+
+    rows = [(m(2025, 9), Decimal(3), "EA"), (m(2026, 1), Decimal(5), "EA"), (m(2026, 3), Decimal(-2), "EA")]
+    window = ow.EffectiveWindow(m(2025, 9), m(2026, 7), 11, ow.AgeSource.FIRST_MOVEMENT)
+    series = ow.monthly_series(rows, window)
+    dense = _densify(rows, KEY, (window.start, window.end))
+    assert series == tuple(o.quantity for o in dense.observations)
+    c = ow.oar_columns(window=window, series=dense, net_issue_events=2, single_issue_sizes=None, history_status="COLD_START",
+                       lead_time=ow.oar_lead_time(31, None, None, LEAD), gate=GATE, classification=CLASSIFICATION)
+    assert sum(series) == c["oar_total_qty"] and sum(1 for v in series if v) == c["oar_demand_months"]
+    assert len(series) == c["oar_window_months"]
+
+
+def test_a_context_carries_the_series_and_the_model_sizer_reads_it():
+    from app.initiatives.i7.oar.sizing import MaterialContext
+
+    series = (Decimal(1), Decimal(0))
+    context = MaterialContext.from_feature(SimpleNamespace(sap_material_number="M", sap_plant_code="P"), monthly_qty=series)
+    assert context.monthly_qty == series
+
+
 # --- the columns --------------------------------------------------------------------------------------------------
 
 

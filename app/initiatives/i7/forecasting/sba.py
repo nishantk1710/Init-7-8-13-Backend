@@ -46,35 +46,57 @@ Reference states the range, and a broader grid would be an unapproved change to
 a business-tuned parameter."""
 
 
+def states(values: list[Decimal], alpha: Decimal) -> list[tuple[Decimal, Decimal, int] | None]:
+    """The SBA state ``(z, p, events)`` after each period: ``states[t]`` has seen ``values[:t + 1]``.
+
+    ``None`` until a second demand event has arrived (an interval cannot be measured from one). The one place the
+    recurrence is written: :func:`smooth` is its last entry and :func:`one_step_forecasts` its shifted copy.
+
+    Updates happen only on demand events; zero months lengthen the gap ``q`` since the last one. The first event
+    initialises the size to its quantity and the interval to its position in the series.
+    """
+    out: list[tuple[Decimal, Decimal, int] | None] = []
+    gap = 0
+    events = 0
+    smoothed_size = Decimal(0)
+    smoothed_interval = Decimal(0)
+    for value in values:
+        gap += 1
+        if value > 0:
+            if events == 0:
+                smoothed_size, smoothed_interval = value, Decimal(gap)
+            else:
+                smoothed_interval = alpha * Decimal(gap) + (Decimal(1) - alpha) * smoothed_interval
+                smoothed_size = alpha * value + (Decimal(1) - alpha) * smoothed_size
+            events += 1
+            gap = 0
+        out.append((smoothed_size, smoothed_interval, events) if events >= MINIMUM_DEMAND_EVENTS else None)
+    return out
+
+
 def smooth(values: list[Decimal], alpha: Decimal) -> tuple[Decimal, Decimal, int] | None:
     """Run the SBA recurrence.
 
     Returns ``(z_final, p_final, event_count)``, or ``None`` when there are too
     few demand events to estimate an interval.
     """
-    events: list[tuple[int, Decimal]] = []
-    gap = 0
-    for value in values:
-        gap += 1
-        if value > 0:
-            events.append((gap, value))
-            gap = 0
+    return states(values, alpha)[-1] if values else None
 
-    if len(events) < MINIMUM_DEMAND_EVENTS:
-        return None
 
-    # Initialise from the first event: size is its quantity, interval its
-    # position. Updating from the second event onward gives every subsequent
-    # q_t a real predecessor to measure from.
-    _, first_size = events[0]
-    smoothed_size = first_size
-    smoothed_interval = Decimal(events[0][0])
+def rate_of(state: tuple[Decimal, Decimal, int], alpha: Decimal) -> Decimal:
+    """``(1 - alpha / 2) x z / p``: the per-period rate for a state, with the Syntetos-Boylan correction."""
+    size, interval, _ = state
+    return (Decimal(1) - alpha / Decimal(2)) * size / interval
 
-    for interval, size in events[1:]:
-        smoothed_interval = alpha * Decimal(interval) + (Decimal(1) - alpha) * smoothed_interval
-        smoothed_size = alpha * size + (Decimal(1) - alpha) * smoothed_size
 
-    return smoothed_size, smoothed_interval, len(events)
+def one_step_forecasts(values: list[Decimal], alpha: Decimal) -> list[Decimal | None]:
+    """The rate forecast BEFORE each period, from the periods before it.
+
+    ``result[t]`` predicts ``values[t]`` from ``values[:t]``: ``None`` until two demand events have been seen. The same
+    length as ``values``.
+    """
+    fitted = states(values, alpha)
+    return [None, *(rate_of(state, alpha) if state else None for state in fitted[:-1])] if values else []
 
 
 def _in_sample_error(values: list[Decimal], alpha: Decimal) -> Decimal | None:
@@ -90,7 +112,7 @@ def _in_sample_error(values: list[Decimal], alpha: Decimal) -> Decimal | None:
     size, interval, _ = fitted
     if interval == 0:
         return None
-    rate = (Decimal(1) - alpha / Decimal(2)) * size / interval
+    rate = rate_of(fitted, alpha)
     observed = sum(values, Decimal(0)) / Decimal(len(values))
     return abs(rate - observed)
 
@@ -145,7 +167,7 @@ def forecast(
             detail="smoothed interval collapsed to zero",
         )
 
-    rate = (Decimal(1) - chosen / Decimal(2)) * size / interval
+    rate = rate_of(fitted, chosen)
 
     return ForecastResult(
         model=ModelName.SBA,

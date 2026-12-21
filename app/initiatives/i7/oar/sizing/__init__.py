@@ -21,6 +21,8 @@ from app.initiatives.i7.oar.sizing.registry import (
 )
 from app.initiatives.i7.oar.sizing import similarity as _similarity  # noqa: F401  (registers "similarity")
 from app.initiatives.i7.oar.sizing import statistic as _statistic  # noqa: F401  (registers "oar_statistic")
+from app.initiatives.i7.oar.sizing import model as _model  # noqa: F401  (registers "oar_model")
+from app.initiatives.i7.oar.sizing.model import ModelSizer
 from app.initiatives.i7.oar.sizing.similarity import SimilaritySizer
 from app.initiatives.i7.oar.sizing.statistic import StatisticSizer
 
@@ -28,6 +30,7 @@ __all__ = [
     "CRITICALITY_REVIEW",
     "SERVICE_LEVEL_UNSET",
     "MaterialContext",
+    "ModelSizer",
     "OarSizer",
     "SimilaritySizer",
     "SizerNotAvailable",

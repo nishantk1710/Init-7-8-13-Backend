@@ -81,6 +81,7 @@ All are policy values in `PolicyDocument` (new `OarSizingPolicy`), read from `Se
 | `I7_OAR_DONOR_FALLBACK_ENABLED` | `true`, `false` | `false` | Donor values only as a labelled reference on CRITICALITY_REVIEW rows. |
 | `I7_OAR_SAFETY_STOCK_ENABLED` | existing | `false` | Unchanged. Every OAR method sets `recommended_safety_stock = 0`. |
 | `own_history_months` | integer | 24 | Equals `ConsumptionWindowPolicy.window_months`. |
+| `exact_tail_below_events` | number | 1.0 **[NEEDS SIGN-OFF]** | A slow mover expected to have fewer than this many demand events in its lead time gets the exact compound-Poisson quantile (section 6, B2) and SBA is not used for it (section 7, C1). |
 | `issue_line_history_months` | integer | 30 | Months of issue lines staged: the 24-month window plus 6 months of slack (section 5.2). |
 | `ersda_shared_date_threshold` | integer | 100 **[NEEDS SIGN-OFF]** | A MARA creation date shared by this many materials or more is a mass migration and is not used as an age (section 5.1). Calibrate on the real extract. |
 | `order_cycle_months` | integer | 3 **[NEEDS SIGN-OFF]** | Used in the Max rule. |
@@ -200,6 +201,12 @@ ROP = ceil( E[LTD] + variability_cover )
 ```
 
 A demand **event** is a non-zero month here, exactly as in the existing Path B. This is the one reading that needs no new data.
+
+**B2, few expected events (exact tail).** The normal cover is not valid when little demand is expected in the lead time, and rounding it up can overshoot by a whole unit. For the
+pump liner (0.17 events expected, 1 unit each, 98%) the raw ROP is 1.016, which rounds to 2, although P(0 events) = 0.844 and P(at most 1 event) = 0.987: one unit already covers 98.7% of
+lead times and two cover 99.93%. So when `lambda = Lm / p` is below `exact_tail_below_events` (1.0) the ROP is the smallest whole `q` with `P(D <= q) >= service level`, where
+`D` is the sum of `N ~ Poisson(lambda)` sizes of mean `mu_nz` and standard deviation `sigma_nz` (the sum of `n` sizes taken as normal; exact for steady sizes). `ROP >= 1` whenever there is any demand, as in every other
+path. The trace keeps the normal approximation beside it (`normal_approximation_rop_raw`, `normal_approximation_rop`) and `variability_cover` is `ROP - E[LTD]`. Code: `oar/sizing/tail.py`.
 Counting single issues as events is a possible refinement once issue lines exist (open question, section 12).
 
 **B3. LUMPY: Monte Carlo** (`monte_carlo.simulate`, 10,000 draws, seed derived from material, plant and formula version, sizes sampled only from observed non-zero
@@ -218,6 +225,9 @@ If it cannot run, B2 is used and the reason recorded.
 4. `ROP = ceil( F x Lm + variability_cover )`. Max per 5.6 with F.
 
 ### C1. `auto` selection
+
+SBA is used only when at least `exact_tail_below_events` demand events are expected in the lead time (`Lm x demand months / window months`). Below that its normal cover on the forecast error is not valid, so
+`oar_statistic` (exact tail) answers and `FEW_EXPECTED_EVENTS_IN_LEAD_TIME` is recorded. SES is not subject to this: it serves frequent demand.
 
 | Pattern and tier | Model |
 | --- | --- |
@@ -334,6 +344,7 @@ Any row where the service level or lead time is unavailable is NOT_EVALUABLE (`S
    criticality it gets no value until the window reaches 6 months (section 8). Should such materials instead be sized from a short window (for example at least 3 months and at least 5 issues)?
 7. **Demand event basis for compound-Poisson:** non-zero months (proposed, no new data) or single issues (needs the Phase 1 table).
 8. **List visibility:** should SPARSE material-plants with a value be listed under the new methods, given today's rule hides COLD_START OAR rows?
+9a. **Exact-tail threshold and SBA:** `exact_tail_below_events` = 1 is a placeholder. It decides which slow movers use the exact quantile and which may use SBA at all (section 16). Calibrate it on the real extract and the Phase 7 backtest.
 9. **Manual conversion requests:** a NOT_ELIGIBLE row without a ROP and Max cannot be requested, as today. Is that right for NONE and TOO_NEW rows? (Separately, approved manual requests are not adoption-tracked today.)
 
 ## 13. Worked examples
@@ -348,11 +359,25 @@ D = 10 units/month, sigma = 3, L = 45 days, illustrative 95% (z = 1.645).
 
 ### 13.2 `oar_statistic`, the LINER HS/CS suction side shell pump (B2)
 
-CRITICAL, 2 issues in 12 months, L = 31 days, price R 3,344. Assumed for the example: two non-zero months of 1 unit each in a 12-month effective window; illustrative 98% (z = 2.05).
-History tier SPARSE (existing status COLD_START; the stored `demand_class` would be UNCLASSIFIED, so the pattern is computed in Phase 1: ADI 6, so slow-moving). `Lm = 1.018`, `p = 12 / 2 = 6`, `lambda = 0.1697`, `mu_nz = 1`, `sigma_nz = 0`.
-`variability_cover = 2.05 x sqrt(0.1697 x 1) = 0.845`. `E[LTD] = 0.170`. **ROP = ceil(1.014) = 2.** `D = 2/12 = 0.167`, Max = 2 + max(ceil(0.5), ceil(1)) = **3**.
-Flags: `CRITICALITY_REVIEW` (CRITICAL with SPARSE history): the reviewer is asked to confirm it is a production stopper or lower its criticality; and `MAX_ABOVE_12M_USAGE`, because a Max of 3 is more than the 2 units used in a year (a flag, not a cap).
-The result is based only on this material's own usage; no donor values are involved. (Today's similarity result for this part was ROP 0 to 2, Max 0 to 2, 58% from five similar materials.)
+CRITICAL, 2 issues in 12 months, L = 31 days, price R 3,344. Assumed for the example: two non-zero months of 1 unit each in a 12-month effective window; illustrative 98% (z = 2.053749).
+History tier SPARSE (existing status COLD_START; the stored `demand_class` would be UNCLASSIFIED, so the pattern is computed in Phase 1: ADI 6, so slow-moving).
+
+| Step | Value |
+| --- | --- |
+| Net issues, window | 2 issues in 12 months (2 demand months) |
+| Lead time | 31 days: `Lm` = 1.0184 months, `sigma_Lm` = 0.3055 |
+| Interval, events expected in the lead time | `p` = 12 / 2 = 6; `lambda` = 0.1697 (under 1, so the exact tail is used) |
+| Issue size | `mu_nz` = 1, `sigma_nz` = 0 (mean issue size 1, from the monthly average) |
+| Service level, z | 98% (illustrative), z = 2.053749 |
+| Events needed, `k` | P(N=0) = 0.8439, P(N<=1) = 0.9871 >= 0.98, so `k` = 1 |
+| Normal approximation (for comparison) | cover 0.8461, `ROP_raw` = 0.1697 + 0.8461 = 1.0158, rounded up = 2 |
+| **ROP** | smallest `q` with P(D <= q) >= 0.98: `q` = 1 (covers 98.71%); raw 1, final **1** |
+| Max components | cycle term ceil(2/12 x 3) = 1, issue-size term ceil(1) = 1; Max = 1 + max(1, 1) = **2**; floor ROP not needed |
+| Safety stock | 0 (`variability_cover` = ROP - E[LTD] = 0.830, inside the ROP) |
+| Flags | `CRITICALITY_REVIEW` (CRITICAL with SPARSE history). `MAX_ABOVE_12M_USAGE` does not fire: Max 2 is not above the 2 units used in a year |
+
+An earlier version of this method gave ROP 2 and Max 3 here (and the usage flag): the normal approximation applied outside its range. The result is based only on this material's own usage; no donor
+values are involved. (Today's similarity result for this part was ROP 0 to 2, Max 0 to 2, 58% from five similar materials.)
 
 ### 13.3 `oar_model`, SES (C0, C2a)
 
@@ -362,10 +387,11 @@ Final level F = 9.23. One-step errors (11 points) give `sigma_e` (RMSE) = 1.81. 
 
 ### 13.4 `oar_model`, SBA (C0, C2b)
 
-Monthly series: 0, 3, 0, 0, 4, 0, 0, 0, 2, 0, 5, 0. Fixed alpha 0.1. Final size 3.19, interval 2.26, `F = (1 - 0.05) x 3.19 / 2.26 = 1.34` per month.
-In-sample one-step forecasts are available from month 6 (the second event) to month 12: 7 error points (at least 6), `sigma_e` = 1.84.
-L = 30.44 days, illustrative 95%. `variability_cover = 1.645 x sqrt(1.84^2 + 1.34^2 x 0.09) = 3.10`. **ROP = ceil(1.34 + 3.10) = 5.**
-Mean issue size 3.5, so Max = 5 + max(ceil(4.02), ceil(3.5)) = **10**.
+Monthly series: 0, 3, 0, 0, 4, 0, 0, 0, 2, 0, 5, 0 (4 demand months). Fixed alpha 0.1. Final size 3.191, interval 2.261, `F = 0.95 x 3.191 / 2.261 = 1.3408` per month.
+In-sample one-step forecasts exist from month 6 (after the second event) to month 12: 7 error points (at least 6), `sigma_e` = 1.8411.
+Lead time 120 days (`Lm` = 3.942, `sigma_Lm` = 1.183): `lambda` = 3.942 x 4 / 12 = 1.31 events expected, so SBA applies. Illustrative 95% (z = 1.644854).
+`variability_cover = 1.644854 x sqrt(3.942 x 1.8411^2 + 1.3408^2 x 1.183^2) = 6.554`; `E[LTD]` = 5.286; **ROP = ceil(11.840) = 12.** Mean issue size 3.5: Max = 12 + max(ceil(4.02) = 5, ceil(3.5) = 4) = **17**.
+With the 30.44 day lead time used elsewhere, only 0.33 events would be expected, SBA would not be used, and `oar_statistic` would answer (`FEW_EXPECTED_EVENTS_IN_LEAD_TIME`).
 
 ### 13.5 `oar_model`, LightGBM
 
@@ -406,7 +432,26 @@ Decisions taken where the spec was silent, to confirm:
 - "Critical" for Section D is the conversion policy's own tier set (`criticality_trigger_tiers`: CRITICAL, IMPACT, INSURANCE).
 - `SERVICE_LEVEL_UNSET` covers an unsigned matrix, a matrix silent on the tier, and an absent or unrecognised tier. Nothing is defaulted.
 
-## 16. What each phase touches (for planning)
+## 16. Phase 3 as built (`oar_model`: SES and SBA)
+
+| Area | What exists |
+| --- | --- |
+| Recurrence | `forecasting/ses.py` and `sba.py` are written on one recurrence each (`levels` / `states`); `fit_level`, `smooth`, `select_alpha` and `forecast` use it, and the new `one_step_forecasts` helpers return the fitted series from the same code. A regression test compares every old output with a verbatim copy of the old modules over about 600 seeded series (`tests/i7/test_forecasters_shared_recurrence.py`, `tests/i7/reference/`). |
+| Series | `MaterialContext.monthly_qty` is the effective window's monthly series; `features.oar_window.monthly_series(rows, window)` builds it from the staged rows (zeros included, each month floored at 0). The pipeline loads it in Phase 5. |
+| Sizer | `oar/sizing/model.py::ModelSizer` (registered as `oar_model`): C0, C1, the fallback chain and the C4 guards. Shared with `oar_statistic` through `oar/sizing/common.py` (Section D, service level and lead time, Max and flags). |
+| Selection | As C1, using the existing alpha grids from the policy and the existing alpha criteria (SES: one-step absolute error; SBA: final rate against mean demand). `I7_OAR_MODEL_TYPE=ses` or `sba` forces a model where its data rule is met. |
+| LightGBM | Not built. Asked for (`model_type=lightgbm`) or enabled, the chain records `LIGHTGBM_NOT_AVAILABLE` and carries on with the model `auto` would pick. It never raises. |
+| Chain | SES or SBA, then `oar_statistic`, then Section D. Each step down is recorded, in order, in `fallback_reason` (for example `LIGHTGBM_NOT_AVAILABLE;SPARSE_UNDER_2_DEMAND_MONTHS`). A missing service level or lead time is a blocker, not a fallback. |
+| Guards | A negative or non-finite forecast is treated as 0 and recorded. A forecast of 0 falls to `oar_statistic` (`FORECAST_ZERO_WITH_RECENT_DEMAND`, or `FORECAST_ZERO` without demand in the last 12 months). A model ROP more than 3x, or under a third of, the statistic ROP (computed inside) is flagged `MODEL_DIVERGES_FROM_STATISTIC`, never overridden. |
+| Fallback reasons | `NO_MONTHLY_SERIES`, `SERIES_LENGTH_MISMATCH`, `SES_NEEDS_12_MONTHS`, `SBA_NEEDS_2_DEMAND_MONTHS`, `SPARSE_UNDER_2_DEMAND_MONTHS`, `PATTERN_UNCLASSIFIED`, `TOO_FEW_ERROR_POINTS_n_OF_6`, `FEW_EXPECTED_EVENTS_IN_LEAD_TIME`, `FORECAST_ZERO*`, `LIGHTGBM_NOT_AVAILABLE`. |
+
+Decisions taken where the spec was silent, to confirm:
+
+- The cover is `z x sqrt(Lm x sigma_e^2 + F^2 x sigma_Lm^2)`, as C0 says; the plain `z x sigma_e x sqrt(Lm)` is kept in the trace as `demand_error_cover`.
+- A forecast of exactly 0 with no recent demand also falls to the statistic (the spec covers only the case with recent demand).
+- **SBA is limited to materials expecting at least one demand event in the lead time** (`exact_tail_below_events`). The effect is that for many real slow movers, whose lead time is shorter than their interval between demands, `oar_model` will answer through `oar_statistic`. The Phase 7 report should show how often. Without the limit the pump liner got ROP 2 / Max 4 from SBA when its two issues fell early in the year, and ROP 1 / Max 2 from the statistic when they fell late.
+
+## 17. What each phase touches (for planning)
 
 | Phase | Backend files likely touched |
 | --- | --- |

@@ -44,16 +44,34 @@ observations a finer search would be fitting noise.
 """
 
 
-def fit_level(values: list[Decimal], alpha: Decimal) -> Decimal:
-    """Run the SES recurrence and return the final level.
+def levels(values: list[Decimal], alpha: Decimal) -> list[Decimal]:
+    """The SES level after each observation: ``levels[i]`` has seen ``values[:i + 1]``.
 
-    Initialised at the first observation, the standard choice for a level-only
+    The one place the recurrence is written. :func:`fit_level` is its last entry, :func:`one_step_forecasts` its shifted
+    copy and :func:`_in_sample_error` reads the same forecasts, so the final rate and the in-sample fit can never come
+    from two slightly different recursions. Initialised at the first observation, the standard choice for a level-only
     model and the one that makes the first update well defined.
     """
     level = values[0]
+    out = [level]
     for value in values[1:]:
         level = alpha * value + (Decimal(1) - alpha) * level
-    return level
+        out.append(level)
+    return out
+
+
+def fit_level(values: list[Decimal], alpha: Decimal) -> Decimal:
+    """Run the SES recurrence and return the final level."""
+    return levels(values, alpha)[-1]
+
+
+def one_step_forecasts(values: list[Decimal], alpha: Decimal) -> list[Decimal | None]:
+    """The forecast made BEFORE each observation, from the observations before it.
+
+    ``result[i]`` predicts ``values[i]`` from ``values[:i]``: ``None`` for the first (nothing precedes it), the level
+    after ``values[i - 1]`` for every later one. The same length as ``values``.
+    """
+    return [None, *levels(values, alpha)[:-1]] if values else []
 
 
 def _in_sample_error(values: list[Decimal], alpha: Decimal) -> Decimal:
@@ -62,11 +80,10 @@ def _in_sample_error(values: list[Decimal], alpha: Decimal) -> Decimal:
     Only training data is touched -- the caller passes the window, and this walks
     it forward predicting each point from its predecessors.
     """
-    level = values[0]
     total = Decimal(0)
-    for value in values[1:]:
-        total += abs(value - level)
-        level = alpha * value + (Decimal(1) - alpha) * level
+    for value, predicted in zip(values, one_step_forecasts(values, alpha)):
+        if predicted is not None:
+            total += abs(value - predicted)
     return total
 
 

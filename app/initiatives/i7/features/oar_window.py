@@ -139,6 +139,22 @@ def effective_window(
     return EffectiveWindow(start=start, end=window_end, months=months_between(start, window_end), age_source=source)
 
 
+def monthly_series(rows: Sequence[tuple[date, Decimal, Any]] | None, window: EffectiveWindow) -> tuple[Decimal, ...]:
+    """The effective window's monthly net quantities, oldest first, zeros included, each floored at 0.
+
+    The series the statistics in :func:`oar_columns` are computed over, as plain numbers: what the SES and SBA sizers
+    fit. ``rows`` are the staged ``(month, net quantity, unit)`` rows of one material-plant; a month with no row is a zero.
+    A window of 0 months is an empty series.
+    """
+    by_month = {first_of_month(period): quantity for period, quantity, *_ in (rows or ())}
+    out: list[Decimal] = []
+    period = window.start
+    for _ in range(window.months):
+        out.append(max(by_month.get(period, Decimal(0)), Decimal(0)))
+        period = date(period.year + (period.month == 12), period.month % 12 + 1, 1)
+    return tuple(out)
+
+
 # --- History tier -------------------------------------------------------------------------------------------------
 
 

@@ -543,6 +543,11 @@ class OarSizingPolicy(BaseModel):
     """How many months of single-issue lines are staged, ending at the extract's latest staged month. The window is
     ``own_history_months``; the rest is slack, because the latest COMPLETE month can be earlier than the latest staged one."""
 
+    exact_tail_below_events: float = Field(default=1.0, gt=0)
+    """NEEDS SIGN-OFF. When a slow mover is expected to have fewer than this many demand events in its lead time, the
+    normal approximation behind the compound-Poisson cover is not valid (at 0.17 expected events it asks for 2 units where
+    1 already covers 98.7%), so the ROP is the exact service-level quantile of the compound Poisson instead."""
+
     ersda_shared_date_threshold: int = Field(default=100, ge=2)
     """NEEDS SIGN-OFF (calibrate on the real extract). A MARA creation date shared by at least this many materials is a
     mass migration or load, not the day a material was created, so it is not used as a material's age."""

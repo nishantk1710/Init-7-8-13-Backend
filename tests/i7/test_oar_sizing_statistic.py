@@ -77,48 +77,85 @@ def test_the_variability_cover_is_inside_the_rop_and_safety_stock_is_zero():
 # --- B2: compound-Poisson ------------------------------------------------------------------------------------------
 
 
+LINER = dict(
+    criticality="CRITICAL", history_status="COLD_START", history_tier="SPARSE", window_months=12, demand_months=2,
+    issue_events=2, total_qty=D(2), mean_monthly_qty=D(2) / 12, std_monthly_qty=D("0.3892494720807615"),
+    mean_nonzero_qty=D(1), std_nonzero_qty=D(0), adi=D(6), cv_squared=D(0), demand_pattern="INTERMITTENT",
+    mean_issue_size=D(1), issue_size_source="MONTHLY_AVERAGE", lead_time_days=D(31), sigma_lead_time_days=D("9.3"),
+)
+
+
 def test_b2_the_pump_liner_by_hand():
     """CRITICAL, 2 issues of 1 unit in a 12 month window, 31 day lead time, illustrative 98% (z = 2.053749).
-    Lm = 1.018397, p = 12 / 2 = 6, lambda = 0.169733, mu = 1, sigma = 0.
-    cover = z x sqrt(lambda x 1) = 0.84612; E[LTD] = 0.16973; ROP = ceil(1.01585) = 2.
-    Monthly mean 2/12: Max = 2 + max(ceil(0.5), ceil(1)) = 3. Max 3 is above 12 months of its own use (2): flagged."""
-    ctx = context(
-        criticality="CRITICAL", history_status="COLD_START", history_tier="SPARSE", window_months=12, demand_months=2,
-        issue_events=2, total_qty=D(2), mean_monthly_qty=D(2) / 12, std_monthly_qty=D("0.3892494720807615"),
-        mean_nonzero_qty=D(1), std_nonzero_qty=D(0), adi=D(6), cv_squared=D(0), demand_pattern="INTERMITTENT",
-        mean_issue_size=D(1), issue_size_source="MONTHLY_AVERAGE", lead_time_days=D(31), sigma_lead_time_days=D("9.3"),
-    )
-    result = size(ctx)
+    Lm = 31 / 30.44 = 1.018397, p = 12 / 2 = 6, lambda = Lm / p = 0.169733 demand events expected in the lead time, mu = 1, sigma = 0.
+    That is under 1 event, so the normal approximation is not used for the ROP: it would give raw 0.16973 + 0.84612 = 1.01585, rounded
+    up to 2, although P(N <= 1) = e^-0.169733 x (1 + 0.169733) = 0.98713 >= 0.98 (and P(N = 0) = 0.84392 is not). So k = 1 event,
+    each of 1 unit: ROP = 1 (it covers 98.7% of lead times; 2 would cover 99.93%).
+    Monthly mean 2/12: Max = 1 + max(ceil(0.5), ceil(1)) = 2, which is not above 12 months of its own use (2)."""
+    result = size(context(**LINER))
     assert result.status is SizingStatus.SIZED
-    assert (result.rop, result.max_stock, result.safety_stock) == (2, 3, 0)
-    assert cover(result) == pytest.approx(D("0.84612"), abs=D("0.00001"))
-    assert D(result.trace["expected_lead_time_demand"]) == pytest.approx(D("0.16973"), abs=D("0.00001"))
-    assert result.trace["path"] == "COMPOUND_POISSON" and D(result.trace["p_interval_months"]) == 6
-    assert D(result.trace["z_factor"]) == D("2.053749")
-    assert result.review_flags == ("MAX_ABOVE_12M_USAGE", "CRITICALITY_REVIEW")
-    assert result.action == "CRITICALITY_REVIEW"
+    assert (result.rop, result.max_stock, result.safety_stock) == (1, 2, 0)
+    t = result.trace
+    assert t["path"] == "COMPOUND_POISSON_EXACT_TAIL"
+    assert D(t["lambda_lead_time"]) == pytest.approx(D("0.169733"), abs=D("0.000001"))
+    assert (t["events_k"], t["tail_quantile"]) == ("1", "1")
+    assert D(t["tail_probability"]) == pytest.approx(D("0.987126"), abs=D("0.000001"))
+    assert D(t["z_factor"]) == D("2.053749") and t["service_level"] == "0.98"
+    # the normal approximation is kept beside it, so the artefact can be seen
+    assert D(t["normal_approximation_rop_raw"]) == pytest.approx(D("1.01585"), abs=D("0.00001"))
+    assert t["normal_approximation_rop"] == "2"
+    assert D(t["normal_approximation_cover"]) == pytest.approx(D("0.84612"), abs=D("0.00001"))
+    assert (t["order_cycle_term"], t["issue_size_term"]) == ("1", "1")
+    assert result.review_flags == ("CRITICALITY_REVIEW",) and result.action == "CRITICALITY_REVIEW"
     assert (result.history_tier, result.demand_pattern, result.issue_size_source) == ("SPARSE", "INTERMITTENT", "MONTHLY_AVERAGE")
 
 
+def test_the_exact_tail_is_only_used_below_the_policy_threshold():
+    """With the threshold under the liner's 0.17 events the old behaviour comes back: ROP 2, Max 3, flagged against its use."""
+    result = size(context(**LINER), policy(exact_tail_below_events=0.1))
+    assert result.trace["path"] == "COMPOUND_POISSON" and (result.rop, result.max_stock) == (2, 3)
+    assert result.review_flags == ("MAX_ABOVE_12M_USAGE", "CRITICALITY_REVIEW")
+
+
 def test_b2_intermittent_rich_by_hand():
-    """IMPACT at an illustrative 90% (z = 1.281552); 6 demand months in 24, mean 10, sigma 4; 60 day lead time.
-    Lm = 1.97109, p = 4, lambda = 0.492773; cover = z x sqrt(lambda x (16 + 100)) = 9.6892; E[LTD] = 4.9277;
-    ROP = ceil(14.6169) = 15. Monthly mean 2.5: Max = 15 + max(ceil(7.5), ceil(10)) = 25."""
+    """IMPACT at an illustrative 90%; 6 demand months in 24, mean 10, sigma 4; 60 day lead time.
+    Lm = 1.97109, p = 4, lambda = 0.492773 (under 1, so the exact tail). P(N=0..3) = 0.61100, 0.30108, 0.07419, 0.01219.
+    P(D <= 16) = 0.61100 + 0.30108 x F(1.5) + 0.07419 x F(-0.7071) + 0.01219 x F(-2.02) + ... = 0.9100 >= 0.90;
+    P(D <= 15) = 0.8945 < 0.90 (F is the standard normal CDF). ROP = 16.
+    Monthly mean 2.5: Max = 16 + max(ceil(7.5), ceil(10)) = 26."""
     ctx = context(
         criticality="IMPACT", demand_months=6, issue_events=6, total_qty=D(60), mean_monthly_qty=D("2.5"),
         std_monthly_qty=D("4.3"), mean_nonzero_qty=D(10), std_nonzero_qty=D(4), adi=D(4), cv_squared=D("0.16"),
         demand_pattern="INTERMITTENT", lead_time_days=D(60), sigma_lead_time_days=D(18),
     )
     result = size(ctx)
-    assert (result.rop, result.max_stock, result.safety_stock) == (15, 25, 0)
-    assert cover(result) == pytest.approx(D("9.6892"), abs=D("0.0001"))
-    assert result.trace["path"] == "COMPOUND_POISSON" and result.review_flags == ()
+    assert (result.rop, result.max_stock, result.safety_stock) == (16, 26, 0)
+    assert result.trace["path"] == "COMPOUND_POISSON_EXACT_TAIL" and result.review_flags == ()
+    assert D(result.trace["tail_probability"]) == pytest.approx(D("0.9099"), abs=D("0.0001"))
+    assert result.trace["normal_approximation_rop"] == "15"
+
+
+def test_b2_with_many_expected_events_keeps_the_normal_cover_by_hand():
+    """14 demand months in 24 (p = 24/14 = 1.7143), mean 10, sigma 4, 60 day lead time (Lm = 1.97109), IMPACT at 90% (z = 1.281552):
+    lambda = 1.97109 / 1.7143 = 1.1498, not under 1, so the normal cover stays: cover = z x sqrt(1.1498 x 116) = 14.80;
+    E[LTD] = 11.498; ROP = ceil(26.30) = 27."""
+    ctx = context(
+        criticality="IMPACT", demand_months=14, issue_events=14, total_qty=D(140), mean_monthly_qty=D("5.8333"),
+        std_monthly_qty=D("5.5"), mean_nonzero_qty=D(10), std_nonzero_qty=D(4), adi=D("1.7143"), cv_squared=D("0.16"),
+        demand_pattern="INTERMITTENT", lead_time_days=D(60), sigma_lead_time_days=D(18),
+    )
+    result = size(ctx)
+    assert result.trace["path"] == "COMPOUND_POISSON" and "tail_quantile" not in result.trace
+    assert D(result.trace["lambda_lead_time"]) == pytest.approx(D("1.149803"), abs=D("0.000001"))
+    assert D(result.trace["variability_cover"]) == pytest.approx(D("14.8"), abs=D("0.1"))
+    assert result.rop == 27
 
 
 def test_b2_one_demand_month_has_no_spread_and_says_so():
     """5 units in one month of 12; NORMAL at an illustrative 85% (z = 1.036433); 30.44 day lead time (Lm = 1).
-    p = 12, lambda = 1/12, mu = 5, sigma assumed 0: cover = z x sqrt(25/12) = 1.49596; E[LTD] = 0.41667; ROP = ceil(1.9126) = 2.
-    Monthly mean 5/12: Max = 2 + max(ceil(1.25), ceil(5)) = 7, above 12 months of use (5): flagged."""
+    p = 12, lambda = 1/12 = 0.0833, mu = 5, sigma assumed 0. P(N = 0) = e^-0.0833 = 0.92004 >= 0.85, so the exact quantile is 0 --
+    but a material with demand never has a ROP of 0 (every other path rounds a positive number up): ROP = 1, the floor, recorded.
+    Monthly mean 5/12: Max = 1 + max(ceil(1.25), ceil(5)) = 6, above 12 months of use (5): flagged."""
     ctx = context(
         criticality="NORMAL", history_tier="SPARSE", window_months=12, demand_months=1, issue_events=1, total_qty=D(5),
         mean_monthly_qty=D(5) / 12, std_monthly_qty=None, mean_nonzero_qty=D(5), std_nonzero_qty=None,
@@ -126,13 +163,14 @@ def test_b2_one_demand_month_has_no_spread_and_says_so():
         sigma_lead_time_days=D("9.132"),
     )
     result = size(ctx, policy({**LEVELS, "NORMAL": 0.85}))
-    assert (result.rop, result.max_stock, result.safety_stock) == (2, 7, 0)
+    assert (result.rop, result.max_stock, result.safety_stock) == (1, 6, 0)
     assert result.trace["sigma_nz_source"] == "ASSUMED_ZERO_SINGLE_DEMAND_MONTH"
+    assert (result.trace["tail_quantile"], result.trace["rop_floor_applied"]) == ("0", "true")
     assert result.review_flags == ("MAX_ABOVE_12M_USAGE",)  # NORMAL: no criticality review
 
 
 def test_lumpy_demand_takes_b2_and_says_monte_carlo_is_not_wired():
-    result = size(context(demand_pattern="LUMPY", demand_months=6, mean_nonzero_qty=D(10), std_nonzero_qty=D(4)))
+    result = size(context(demand_pattern="LUMPY", demand_months=20, mean_nonzero_qty=D(10), std_nonzero_qty=D(4)))
     assert result.trace["path"] == "COMPOUND_POISSON" and "Monte Carlo" in result.trace["lumpy_path"]
 
 
@@ -307,3 +345,24 @@ def test_every_threshold_is_the_policys_not_a_literal():
 
 def test_the_registry_reaches_it_from_the_policy():
     assert isinstance(sizer_for_policy(policy()), StatisticSizer)
+
+
+# --- the exact tail ------------------------------------------------------------------------------------------------
+
+
+def test_the_tail_rop_is_never_below_one_for_a_material_with_demand():
+    ctx = context(**{**LINER, "demand_months": 1, "mean_nonzero_qty": D("0.5"), "std_nonzero_qty": None, "mean_issue_size": D("0.5")})
+    result = size(ctx)
+    assert result.rop >= 1 and result.max_stock >= result.rop
+
+
+def test_a_higher_service_level_never_lowers_the_tail_rop():
+    rops = [size(context(**LINER), policy({**LEVELS, "CRITICAL": level})).rop for level in (0.5, 0.8, 0.95, 0.98, 0.999, 0.99999)]
+    assert rops == sorted(rops)
+    assert rops[0] == 1 and rops[-1] >= 2
+
+
+def test_the_threshold_is_the_policys_and_both_sides_of_it_are_exercised():
+    ctx = context(**LINER)  # lambda 0.169733
+    assert size(ctx, policy(exact_tail_below_events=0.17)).trace["path"] == "COMPOUND_POISSON_EXACT_TAIL"
+    assert size(ctx, policy(exact_tail_below_events=0.169)).trace["path"] == "COMPOUND_POISSON"
