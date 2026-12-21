@@ -67,6 +67,8 @@ class MaterialCountsResponse(BaseModel):
     total: int
     oar: int
     non_oar: int
+    #: False while the movement bands are still loading (the NM / SM / FM counts are 0 until then).
+    movement_ready: bool
     #: Rows per movement band.
     fast: int
     slow: int
@@ -130,12 +132,15 @@ def count_materials(
     criticality choices offer: each follows every filter but its own."""
     loaded = _loaded()
     totals = materials_list.counts(
-        loaded.rows, _filters(search, plant, classification, mrp_type, criticality, movement)
+        loaded.rows,
+        _filters(search, plant, classification, mrp_type, criticality, movement),
+        movement_ready=loaded.movement_ready,
     )
     return MaterialCountsResponse(
         total=totals.total,
         oar=totals.oar,
         non_oar=totals.non_oar,
+        movement_ready=totals.movement_ready,
         fast=totals.fast,
         slow=totals.slow,
         non_moving=totals.non_moving,

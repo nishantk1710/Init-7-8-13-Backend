@@ -61,7 +61,7 @@ import logging
 import threading
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import Enum
@@ -87,6 +87,11 @@ logger = logging.getLogger(__name__)
 
 #: How long a built list is served before it is read again.
 CACHE_SECONDS = 10 * 60
+
+#: A read still running after this long is taken as stuck (a query that never
+#: returns) and a new one is started; without it a hung read blocked every later
+#: one, and the page said "still loading" for good.
+STALE_READ_SECONDS = 30 * 60
 
 #: After a failed read, how long before a request may start another.
 RETRY_SECONDS = 60
@@ -142,6 +147,10 @@ class MaterialStock:
 class MaterialList:
     rows: tuple[MaterialStock, ...]
     loaded_at: datetime
+    #: Criticality and movement are read after the list is first served (see
+    #: :func:`_read`). ``False`` until the goods-movement history has landed:
+    #: every row's ``movement`` is ``None`` and there are no NM / SM / FM counts.
+    movement_ready: bool = False
 
 
 @dataclass(frozen=True)
@@ -159,6 +168,8 @@ class Counts:
     total: int
     oar: int
     non_oar: int
+    #: Whether the movement bands are loaded yet; the counts below are 0 until they are.
+    movement_ready: bool
     #: Rows per movement band (the FM / SM / NM choices).
     fast: int
     slow: int
@@ -190,11 +201,24 @@ _lock = threading.Lock()
 _cached: MaterialList | None = None
 _next_read_at = 0.0
 _reading: threading.Thread | None = None
+_reading_since = 0.0
+#: Counts reads started, so a read abandoned as stuck cannot clear a newer one's marker.
+_generation = 0
 _last_failed = False
+#: The base list (MARC, MARA, MARD) and the extras read after it. The served list is the
+#: base with the extras laid over it; a refresh keeps the last extras until new ones land.
+_base: MaterialList | None = None
+_tiers: dict[tuple[str, str], str] | None = None
+_bands: dict[tuple[str, str], str] | None = None
 
 
 def build(db: Session) -> MaterialList:
-    """Read MARC, MARA and MARD once and join them per material + plant."""
+    """Read MARC, MARA and MARD once and join them per material + plant.
+
+    Only those three: the list is served as soon as they are in. Criticality and
+    movement are read after it (:func:`_read`), so a slow one never keeps the
+    list from showing.
+    """
     started = time.monotonic()
     with statement_timeout(db, QUERY_TIMEOUT_SECONDS):
         marc = db.execute(text(_MARC_QUERY)).fetchall()
@@ -202,11 +226,7 @@ def build(db: Session) -> MaterialList:
         mara = _mara(db)
         read_mara = time.monotonic()
         stock = fetch_current_stock(db)
-        read_mard = time.monotonic()
-        tiers = _criticalities(db)
-        read_tiers = time.monotonic()
-        bands = _movement_bands(db)
-    read_bands = time.monotonic()
+    read_mard = time.monotonic()
 
     skip_deleted = exclude_deleted()
     rows: dict[tuple[str, str], MaterialStock] = {}
@@ -231,15 +251,11 @@ def build(db: Session) -> MaterialList:
             mrp_type=mrp_type.upper() or None,
             reorder_point=_quantity(r.reorder_point),
             maximum_stock=_quantity(r.maximum_stock_level),
-            criticality=tiers.get((material, plant)),
-            # Read fine but no issue ever posted at this plant: non-moving, as in I13.
-            movement=None if bands is None else bands.get((material, plant), AgingBand.NON_MOVING.value),
         )
     ordered = sorted(rows.values(), key=lambda r: (r.material, r.plant))
     logger.info(
-        "materials list: %d rows; MARC %.1fs (%d rows), MARA %.1fs (%d), MARD %.1fs, criticality %.1fs, movement %.1fs",
+        "materials list: %d rows; MARC %.1fs (%d rows), MARA %.1fs (%d), MARD %.1fs",
         len(ordered), read_marc - started, len(marc), read_mara - read_marc, len(mara), read_mard - read_mara,
-        read_tiers - read_mard, read_bands - read_tiers,
     )
     return MaterialList(rows=tuple(ordered), loaded_at=datetime.now(UTC))
 
@@ -250,13 +266,19 @@ def current() -> MaterialList:
 
     Raises :class:`NotLoaded` until the first read lands.
     """
-    global _reading
+    global _reading, _reading_since, _generation
     thread = None
     with _lock:
+        now = time.monotonic()
+        stuck = _reading is not None and now - _reading_since > STALE_READ_SECONDS
+        if stuck:
+            logger.error("materials list: a read has run %.0f min; abandoning it and starting another", (now - _reading_since) / 60)
         # _next_read_at is 0 before the first read, CACHE_SECONDS after a
         # good one and RETRY_SECONDS after a failed one.
-        if _reading is None and time.monotonic() >= _next_read_at:
-            thread = _reading = threading.Thread(target=_read, name="materials-list", daemon=True)
+        if (_reading is None and now >= _next_read_at) or stuck:
+            _generation += 1
+            thread = _reading = threading.Thread(target=_read, args=(_generation,), name="materials-list", daemon=True)
+            _reading_since = now
     if thread is not None:
         _start(thread)
     with _lock:
@@ -278,17 +300,26 @@ def _session() -> Session:
     return get_sessionmaker()()
 
 
-def _read() -> None:
-    global _cached, _next_read_at, _reading, _last_failed
+def _read(generation: int = 0) -> None:
+    """One read: the base list first, served as soon as it lands, then the extras.
+
+    Criticality (MARC's ABC indicator) and movement (Initiative 13's aging band,
+    from the goods-movement history) come after, each on its own session and
+    each guarded: a slow or failing one leaves its column empty (or last read's
+    values) instead of keeping the whole list from showing.
+    """
+    global _cached, _next_read_at, _reading, _last_failed, _base
     started = time.monotonic()
     try:
         with _session() as db:
             loaded = build(db)
         with _lock:
-            _cached = loaded
+            _base = loaded
+            _cached = _merged(loaded, _tiers, _bands)
             _next_read_at = time.monotonic() + CACHE_SECONDS
             _last_failed = False
-        logger.info("materials list: read in %.1fs", time.monotonic() - started)
+        logger.info("materials list: base list read in %.1fs", time.monotonic() - started)
+        _read_extras(loaded)
     except Exception:  # a failed read must never reach a request
         logger.exception("materials list: read failed after %.1fs", time.monotonic() - started)
         with _lock:
@@ -297,7 +328,48 @@ def _read() -> None:
             _last_failed = True
     finally:
         with _lock:
-            _reading = None
+            if _generation == generation:
+                _reading = None
+
+
+def _read_extras(base: MaterialList) -> None:
+    """Criticality, then movement; each published as soon as it lands."""
+    global _cached, _tiers, _bands
+    for name, read in (("criticality", _criticalities), ("movement", _movement_bands)):
+        started = time.monotonic()
+        try:
+            with _session() as db:
+                found = read(db)
+        except Exception:  # noqa: BLE001 -- an extra must not fail the list
+            logger.exception("materials list: %s could not be read", name)
+            continue
+        if found is None:  # unreadable: keep the last values
+            continue
+        with _lock:
+            if name == "criticality":
+                _tiers = found
+            else:
+                _bands = found
+            _cached = _merged(base, _tiers, _bands)
+        logger.info("materials list: %s read in %.1fs", name, time.monotonic() - started)
+
+
+def _merged(
+    base: MaterialList, tiers: dict[tuple[str, str], str] | None, bands: dict[tuple[str, str], str] | None
+) -> MaterialList:
+    """The base list with the criticality tiers and movement bands laid over it."""
+    if tiers is None and bands is None:
+        return base
+    rows = tuple(
+        replace(
+            r,
+            criticality=(tiers or {}).get((r.material, r.plant)),
+            # Read fine but no issue ever posted at this plant: non-moving, as in I13.
+            movement=None if bands is None else bands.get((r.material, r.plant), AgingBand.NON_MOVING.value),
+        )
+        for r in base.rows
+    )
+    return MaterialList(rows=rows, loaded_at=base.loaded_at, movement_ready=bands is not None)
 
 
 def wait_for_read(timeout: float | None = None) -> None:
@@ -310,12 +382,14 @@ def wait_for_read(timeout: float | None = None) -> None:
 
 def clear_cache() -> None:
     """Forget the list and any read in flight. For tests."""
-    global _cached, _next_read_at, _last_failed, _reading
+    global _cached, _next_read_at, _last_failed, _reading, _generation, _base, _tiers, _bands
     with _lock:
         _cached = None
+        _base = _tiers = _bands = None
         _next_read_at = 0.0
         _last_failed = False
         _reading = None
+        _generation += 1
 
 
 def descriptions(rows: Iterable[MaterialStock]) -> dict[str, str]:
@@ -348,7 +422,7 @@ def matching(rows: Iterable[MaterialStock], filters: Filters) -> list[MaterialSt
     return _searched(rows, filters.search)
 
 
-def counts(rows: Iterable[MaterialStock], filters: Filters) -> Counts:
+def counts(rows: Iterable[MaterialStock], filters: Filters, *, movement_ready: bool = True) -> Counts:
     """Totals for the choices. Each follows every filter but its own: the
     OAR / Non-OAR / NM / SM / FM choice (one dropdown) ignores classification
     and movement, the MRP types ignore the MRP type, the criticalities ignore
@@ -370,6 +444,7 @@ def counts(rows: Iterable[MaterialStock], filters: Filters) -> Counts:
         total=len(by_class),
         oar=oar,
         non_oar=len(by_class) - oar,
+        movement_ready=movement_ready,
         fast=bands.get(AgingBand.FAST.value, 0),
         slow=bands.get(AgingBand.SLOW.value, 0),
         non_moving=bands.get(AgingBand.NON_MOVING.value, 0),
@@ -414,9 +489,9 @@ def _movement_bands(db: Session) -> dict[tuple[str, str], str] | None:
     return {(m.material.strip(), m.plant.strip()): m.aging_band.value for m in metrics}
 
 
-def _criticalities(db: Session) -> dict[tuple[str, str], str]:
-    """``{(material, plant): tier}`` from MARC's ABC indicator. Empty when
-    MARC carries no criticality or the read fails: the list never fails for it."""
+def _criticalities(db: Session) -> dict[tuple[str, str], str] | None:
+    """``{(material, plant): tier}`` from MARC's ABC indicator. Empty when MARC
+    carries no criticality; ``None`` when the read fails (the last values stay)."""
     try:
         entries = marc_criticality.all_entries(db)
     except CriticalityNotLoadedError:
@@ -424,7 +499,8 @@ def _criticalities(db: Session) -> dict[tuple[str, str], str]:
         return {}
     except Exception:  # criticality is one column; the list must still load
         logger.exception("materials list: MARC criticality could not be read")
-        return {}
+        db.rollback()
+        return None
     return {
         (material.strip(), plant.strip()): entry.tier.value
         for (material, plant), entry in entries.items()
