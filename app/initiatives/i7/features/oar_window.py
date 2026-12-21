@@ -25,7 +25,7 @@ from datetime import date
 from decimal import Decimal
 from enum import StrEnum
 from statistics import median
-from typing import Any, Sequence
+from typing import Any, Iterable, Sequence
 
 from app.initiatives.i7.contracts import ConsumptionSeries, DemandPattern
 from app.initiatives.i7.features.classification import HistoryStatus, classify_demand
@@ -89,17 +89,33 @@ class EffectiveWindow:
     age_source: AgeSource
 
 
+def suspect_ersda_dates(created_dates: Iterable[tuple[str, date | None]], threshold: int) -> frozenset[date]:
+    """MARA creation dates shared by at least ``threshold`` DIFFERENT materials: a mass migration or load.
+
+    ``created_dates`` is ``(material, ERSDA)`` pairs (a material at several plants may appear more than once; it counts
+    once). Such a date says when a batch was loaded, not when each material came into existence, so it is not used as
+    an age (:func:`effective_window`). The threshold is ``OarSizingPolicy.ersda_shared_date_threshold``.
+    """
+    materials_by_date: dict[date, set[str]] = {}
+    for material, created in created_dates:
+        if created is not None:
+            materials_by_date.setdefault(created, set()).add(material)
+    return frozenset(day for day, materials in materials_by_date.items() if len(materials) >= threshold)
+
+
 def effective_window(
     demand_window: tuple[date, date],
     first_staged_month: date | None,
     created_on: date | None,
     first_movement: date | None,
+    suspect_dates: frozenset[date] = frozenset(),
 ) -> EffectiveWindow:
     """The window the material-plant's own usage is read over, and where its start came from.
 
     Order: the material's creation date (ERSDA), then the first goods movement, then "at least window-old".
 
     * A creation date before the window starts leaves the window whole (and is still the source: the age is known).
+    * A creation date in ``suspect_dates`` (shared by a batch of materials: a mass migration) is ignored, as if absent.
     * The first movement counts only when it is AFTER the extract's first staged month. At the extract start we
       cannot tell a new material from one whose earlier history was not delivered, so it is assumed window-old and
       the window is not shortened.
@@ -107,6 +123,9 @@ def effective_window(
     * A start after the window's end gives a window of 0 months.
     """
     window_start, window_end = demand_window
+    if created_on is not None and created_on in suspect_dates:
+        # A date shared by a batch of materials is a migration date: ignored, and the next source is tried.
+        created_on = None
     if created_on is not None:
         start, source = max(window_start, first_of_month(created_on)), AgeSource.ERSDA
     elif (

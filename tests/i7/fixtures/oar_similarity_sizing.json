@@ -1,0 +1,768 @@
+{
+ "note": "Captured from the similarity code as it stood on dev before the sizing interface existed (summarise_neighbours + history_gate_reason). Do not edit by hand.",
+ "cases": [
+  {
+   "name": "five donors, safety stock off",
+   "donors": [
+    {
+     "sim": "0.95",
+     "ss": 4,
+     "rop": 9,
+     "max": 20,
+     "eligible": true
+    },
+    {
+     "sim": "0.90",
+     "ss": 3,
+     "rop": 6,
+     "max": 12,
+     "eligible": true
+    },
+    {
+     "sim": "0.80",
+     "ss": 6,
+     "rop": 3,
+     "max": 5,
+     "eligible": true
+    },
+    {
+     "sim": "0.75",
+     "ss": 2,
+     "rop": 61,
+     "max": 70,
+     "eligible": true
+    },
+    {
+     "sim": "0.70",
+     "ss": 5,
+     "rop": 3,
+     "max": 9,
+     "eligible": true
+    }
+   ],
+   "safety_stock_enabled": false,
+   "service_level_signed": true,
+   "history_status": "SUFFICIENT",
+   "conversion": null,
+   "history_gate": true,
+   "expected": {
+    "status": "SIZED",
+    "rop": 6,
+    "max_stock": 12,
+    "safety_stock": null,
+    "blocking_reason": null,
+    "confidence": "HIGH"
+   }
+  },
+  {
+   "name": "five donors, safety stock on",
+   "donors": [
+    {
+     "sim": "0.95",
+     "ss": 4,
+     "rop": 9,
+     "max": 20,
+     "eligible": true
+    },
+    {
+     "sim": "0.90",
+     "ss": 3,
+     "rop": 6,
+     "max": 12,
+     "eligible": true
+    },
+    {
+     "sim": "0.80",
+     "ss": 6,
+     "rop": 3,
+     "max": 5,
+     "eligible": true
+    },
+    {
+     "sim": "0.75",
+     "ss": 2,
+     "rop": 61,
+     "max": 70,
+     "eligible": true
+    },
+    {
+     "sim": "0.70",
+     "ss": 5,
+     "rop": 3,
+     "max": 9,
+     "eligible": true
+    }
+   ],
+   "safety_stock_enabled": true,
+   "service_level_signed": true,
+   "history_status": "SUFFICIENT",
+   "conversion": null,
+   "history_gate": true,
+   "expected": {
+    "status": "SIZED",
+    "rop": 6,
+    "max_stock": 12,
+    "safety_stock": 4,
+    "blocking_reason": null,
+    "confidence": "HIGH"
+   }
+  },
+  {
+   "name": "five donors, one ineligible",
+   "donors": [
+    {
+     "sim": "0.95",
+     "ss": 4,
+     "rop": 9,
+     "max": 20,
+     "eligible": true
+    },
+    {
+     "sim": "0.90",
+     "ss": 3,
+     "rop": 6,
+     "max": 12,
+     "eligible": true
+    },
+    {
+     "sim": "0.80",
+     "ss": 6,
+     "rop": 3,
+     "max": 5,
+     "eligible": true
+    },
+    {
+     "sim": "0.75",
+     "ss": 2,
+     "rop": 61,
+     "max": 70,
+     "eligible": true
+    },
+    {
+     "sim": "0.70",
+     "ss": 5,
+     "rop": 3,
+     "max": 9,
+     "eligible": false
+    }
+   ],
+   "safety_stock_enabled": false,
+   "service_level_signed": true,
+   "history_status": "SUFFICIENT",
+   "conversion": null,
+   "history_gate": true,
+   "expected": {
+    "status": "SIZED",
+    "rop": 8,
+    "max_stock": 16,
+    "safety_stock": null,
+    "blocking_reason": null,
+    "confidence": "HIGH"
+   }
+  },
+  {
+   "name": "two donors, minimum",
+   "donors": [
+    {
+     "sim": "0.95",
+     "ss": 4,
+     "rop": 9,
+     "max": 20,
+     "eligible": true
+    },
+    {
+     "sim": "0.90",
+     "ss": 3,
+     "rop": 6,
+     "max": 12,
+     "eligible": true
+    }
+   ],
+   "safety_stock_enabled": false,
+   "service_level_signed": true,
+   "history_status": "SUFFICIENT",
+   "conversion": null,
+   "history_gate": true,
+   "expected": {
+    "status": "SIZED",
+    "rop": 9,
+    "max_stock": 20,
+    "safety_stock": null,
+    "blocking_reason": null,
+    "confidence": "LOW"
+   }
+  },
+  {
+   "name": "one donor, below the minimum",
+   "donors": [
+    {
+     "sim": "0.95",
+     "ss": 4,
+     "rop": 9,
+     "max": 20,
+     "eligible": true
+    }
+   ],
+   "safety_stock_enabled": false,
+   "service_level_signed": true,
+   "history_status": "SUFFICIENT",
+   "conversion": null,
+   "history_gate": true,
+   "expected": {
+    "status": "NOT_EVALUABLE",
+    "rop": null,
+    "max_stock": null,
+    "safety_stock": null,
+    "blocking_reason": "NOT_EVALUABLE_INSUFFICIENT_NEIGHBOURS",
+    "confidence": "LOW"
+   }
+  },
+  {
+   "name": "no donors",
+   "donors": [],
+   "safety_stock_enabled": false,
+   "service_level_signed": true,
+   "history_status": "SUFFICIENT",
+   "conversion": null,
+   "history_gate": true,
+   "expected": {
+    "status": "NOT_EVALUABLE",
+    "rop": null,
+    "max_stock": null,
+    "safety_stock": null,
+    "blocking_reason": "NOT_EVALUABLE_NO_NEIGHBORS",
+    "confidence": "LOW"
+   }
+  },
+  {
+   "name": "service level unsigned",
+   "donors": [
+    {
+     "sim": "0.95",
+     "ss": 4,
+     "rop": 9,
+     "max": 20,
+     "eligible": true
+    },
+    {
+     "sim": "0.90",
+     "ss": 3,
+     "rop": 6,
+     "max": 12,
+     "eligible": true
+    },
+    {
+     "sim": "0.80",
+     "ss": 6,
+     "rop": 3,
+     "max": 5,
+     "eligible": true
+    },
+    {
+     "sim": "0.75",
+     "ss": 2,
+     "rop": 61,
+     "max": 70,
+     "eligible": true
+    },
+    {
+     "sim": "0.70",
+     "ss": 5,
+     "rop": 3,
+     "max": 9,
+     "eligible": true
+    }
+   ],
+   "safety_stock_enabled": false,
+   "service_level_signed": false,
+   "history_status": "SUFFICIENT",
+   "conversion": null,
+   "history_gate": true,
+   "expected": {
+    "status": "SIZED",
+    "rop": 6,
+    "max_stock": 12,
+    "safety_stock": null,
+    "blocking_reason": null,
+    "confidence": "HIGH"
+   }
+  },
+  {
+   "name": "no donor has values",
+   "donors": [
+    {
+     "sim": "0.95",
+     "ss": 4,
+     "rop": 9,
+     "max": 20,
+     "eligible": false
+    },
+    {
+     "sim": "0.90",
+     "ss": 3,
+     "rop": 6,
+     "max": 12,
+     "eligible": false
+    },
+    {
+     "sim": "0.80",
+     "ss": 6,
+     "rop": 3,
+     "max": 5,
+     "eligible": false
+    },
+    {
+     "sim": "0.75",
+     "ss": 2,
+     "rop": 61,
+     "max": 70,
+     "eligible": false
+    },
+    {
+     "sim": "0.70",
+     "ss": 5,
+     "rop": 3,
+     "max": 9,
+     "eligible": false
+    }
+   ],
+   "safety_stock_enabled": false,
+   "service_level_signed": true,
+   "history_status": "SUFFICIENT",
+   "conversion": null,
+   "history_gate": true,
+   "expected": {
+    "status": "NOT_EVALUABLE",
+    "rop": null,
+    "max_stock": null,
+    "safety_stock": null,
+    "blocking_reason": "NOT_EVALUABLE_NEIGHBOR_INVENTORY",
+    "confidence": "HIGH"
+   }
+  },
+  {
+   "name": "no donor has values, service level unsigned",
+   "donors": [
+    {
+     "sim": "0.95",
+     "ss": 4,
+     "rop": 9,
+     "max": 20,
+     "eligible": false
+    },
+    {
+     "sim": "0.90",
+     "ss": 3,
+     "rop": 6,
+     "max": 12,
+     "eligible": false
+    },
+    {
+     "sim": "0.80",
+     "ss": 6,
+     "rop": 3,
+     "max": 5,
+     "eligible": false
+    },
+    {
+     "sim": "0.75",
+     "ss": 2,
+     "rop": 61,
+     "max": 70,
+     "eligible": false
+    },
+    {
+     "sim": "0.70",
+     "ss": 5,
+     "rop": 3,
+     "max": 9,
+     "eligible": false
+    }
+   ],
+   "safety_stock_enabled": false,
+   "service_level_signed": false,
+   "history_status": "SUFFICIENT",
+   "conversion": null,
+   "history_gate": true,
+   "expected": {
+    "status": "NOT_EVALUABLE",
+    "rop": null,
+    "max_stock": null,
+    "safety_stock": null,
+    "blocking_reason": "SERVICE_LEVEL_UNSET",
+    "confidence": "HIGH"
+   }
+  },
+  {
+   "name": "cold start is gated",
+   "donors": [
+    {
+     "sim": "0.95",
+     "ss": 4,
+     "rop": 9,
+     "max": 20,
+     "eligible": true
+    },
+    {
+     "sim": "0.90",
+     "ss": 3,
+     "rop": 6,
+     "max": 12,
+     "eligible": true
+    },
+    {
+     "sim": "0.80",
+     "ss": 6,
+     "rop": 3,
+     "max": 5,
+     "eligible": true
+    },
+    {
+     "sim": "0.75",
+     "ss": 2,
+     "rop": 61,
+     "max": 70,
+     "eligible": true
+    },
+    {
+     "sim": "0.70",
+     "ss": 5,
+     "rop": 3,
+     "max": 9,
+     "eligible": true
+    }
+   ],
+   "safety_stock_enabled": false,
+   "service_level_signed": true,
+   "history_status": "COLD_START",
+   "conversion": "ELIGIBLE",
+   "history_gate": true,
+   "expected": {
+    "status": "NOT_EVALUABLE",
+    "rop": null,
+    "max_stock": null,
+    "safety_stock": null,
+    "blocking_reason": "INSUFFICIENT_HISTORY",
+    "confidence": null
+   }
+  },
+  {
+   "name": "no history, eligible, is sized",
+   "donors": [
+    {
+     "sim": "0.95",
+     "ss": 4,
+     "rop": 9,
+     "max": 20,
+     "eligible": true
+    },
+    {
+     "sim": "0.90",
+     "ss": 3,
+     "rop": 6,
+     "max": 12,
+     "eligible": true
+    },
+    {
+     "sim": "0.80",
+     "ss": 6,
+     "rop": 3,
+     "max": 5,
+     "eligible": true
+    },
+    {
+     "sim": "0.75",
+     "ss": 2,
+     "rop": 61,
+     "max": 70,
+     "eligible": true
+    },
+    {
+     "sim": "0.70",
+     "ss": 5,
+     "rop": 3,
+     "max": 9,
+     "eligible": true
+    }
+   ],
+   "safety_stock_enabled": false,
+   "service_level_signed": true,
+   "history_status": "NO_HISTORY",
+   "conversion": "ELIGIBLE",
+   "history_gate": true,
+   "expected": {
+    "status": "SIZED",
+    "rop": 6,
+    "max_stock": 12,
+    "safety_stock": null,
+    "blocking_reason": null,
+    "confidence": "HIGH"
+   }
+  },
+  {
+   "name": "no history, not eligible, is gated",
+   "donors": [
+    {
+     "sim": "0.95",
+     "ss": 4,
+     "rop": 9,
+     "max": 20,
+     "eligible": true
+    },
+    {
+     "sim": "0.90",
+     "ss": 3,
+     "rop": 6,
+     "max": 12,
+     "eligible": true
+    },
+    {
+     "sim": "0.80",
+     "ss": 6,
+     "rop": 3,
+     "max": 5,
+     "eligible": true
+    },
+    {
+     "sim": "0.75",
+     "ss": 2,
+     "rop": 61,
+     "max": 70,
+     "eligible": true
+    },
+    {
+     "sim": "0.70",
+     "ss": 5,
+     "rop": 3,
+     "max": 9,
+     "eligible": true
+    }
+   ],
+   "safety_stock_enabled": false,
+   "service_level_signed": true,
+   "history_status": "NO_HISTORY",
+   "conversion": "NOT_ELIGIBLE",
+   "history_gate": true,
+   "expected": {
+    "status": "NOT_EVALUABLE",
+    "rop": null,
+    "max_stock": null,
+    "safety_stock": null,
+    "blocking_reason": "INSUFFICIENT_HISTORY",
+    "confidence": null
+   }
+  },
+  {
+   "name": "no history, no verdict, is gated",
+   "donors": [
+    {
+     "sim": "0.95",
+     "ss": 4,
+     "rop": 9,
+     "max": 20,
+     "eligible": true
+    },
+    {
+     "sim": "0.90",
+     "ss": 3,
+     "rop": 6,
+     "max": 12,
+     "eligible": true
+    },
+    {
+     "sim": "0.80",
+     "ss": 6,
+     "rop": 3,
+     "max": 5,
+     "eligible": true
+    },
+    {
+     "sim": "0.75",
+     "ss": 2,
+     "rop": 61,
+     "max": 70,
+     "eligible": true
+    },
+    {
+     "sim": "0.70",
+     "ss": 5,
+     "rop": 3,
+     "max": 9,
+     "eligible": true
+    }
+   ],
+   "safety_stock_enabled": false,
+   "service_level_signed": true,
+   "history_status": "NO_HISTORY",
+   "conversion": null,
+   "history_gate": true,
+   "expected": {
+    "status": "NOT_EVALUABLE",
+    "rop": null,
+    "max_stock": null,
+    "safety_stock": null,
+    "blocking_reason": "INSUFFICIENT_HISTORY",
+    "confidence": null
+   }
+  },
+  {
+   "name": "missing data is gated",
+   "donors": [
+    {
+     "sim": "0.95",
+     "ss": 4,
+     "rop": 9,
+     "max": 20,
+     "eligible": true
+    },
+    {
+     "sim": "0.90",
+     "ss": 3,
+     "rop": 6,
+     "max": 12,
+     "eligible": true
+    },
+    {
+     "sim": "0.80",
+     "ss": 6,
+     "rop": 3,
+     "max": 5,
+     "eligible": true
+    },
+    {
+     "sim": "0.75",
+     "ss": 2,
+     "rop": 61,
+     "max": 70,
+     "eligible": true
+    },
+    {
+     "sim": "0.70",
+     "ss": 5,
+     "rop": 3,
+     "max": 9,
+     "eligible": true
+    }
+   ],
+   "safety_stock_enabled": false,
+   "service_level_signed": true,
+   "history_status": "MISSING_DATA",
+   "conversion": "ELIGIBLE",
+   "history_gate": true,
+   "expected": {
+    "status": "NOT_EVALUABLE",
+    "rop": null,
+    "max_stock": null,
+    "safety_stock": null,
+    "blocking_reason": "INCOMPLETE_HISTORY_WINDOW",
+    "confidence": null
+   }
+  },
+  {
+   "name": "no status fails closed",
+   "donors": [
+    {
+     "sim": "0.95",
+     "ss": 4,
+     "rop": 9,
+     "max": 20,
+     "eligible": true
+    },
+    {
+     "sim": "0.90",
+     "ss": 3,
+     "rop": 6,
+     "max": 12,
+     "eligible": true
+    },
+    {
+     "sim": "0.80",
+     "ss": 6,
+     "rop": 3,
+     "max": 5,
+     "eligible": true
+    },
+    {
+     "sim": "0.75",
+     "ss": 2,
+     "rop": 61,
+     "max": 70,
+     "eligible": true
+    },
+    {
+     "sim": "0.70",
+     "ss": 5,
+     "rop": 3,
+     "max": 9,
+     "eligible": true
+    }
+   ],
+   "safety_stock_enabled": false,
+   "service_level_signed": true,
+   "history_status": null,
+   "conversion": "ELIGIBLE",
+   "history_gate": true,
+   "expected": {
+    "status": "NOT_EVALUABLE",
+    "rop": null,
+    "max_stock": null,
+    "safety_stock": null,
+    "blocking_reason": "HISTORY_STATUS_UNKNOWN",
+    "confidence": null
+   }
+  },
+  {
+   "name": "gate switched off",
+   "donors": [
+    {
+     "sim": "0.95",
+     "ss": 4,
+     "rop": 9,
+     "max": 20,
+     "eligible": true
+    },
+    {
+     "sim": "0.90",
+     "ss": 3,
+     "rop": 6,
+     "max": 12,
+     "eligible": true
+    },
+    {
+     "sim": "0.80",
+     "ss": 6,
+     "rop": 3,
+     "max": 5,
+     "eligible": true
+    },
+    {
+     "sim": "0.75",
+     "ss": 2,
+     "rop": 61,
+     "max": 70,
+     "eligible": true
+    },
+    {
+     "sim": "0.70",
+     "ss": 5,
+     "rop": 3,
+     "max": 9,
+     "eligible": true
+    }
+   ],
+   "safety_stock_enabled": false,
+   "service_level_signed": true,
+   "history_status": "COLD_START",
+   "conversion": null,
+   "history_gate": false,
+   "expected": {
+    "status": "SIZED",
+    "rop": 6,
+    "max_stock": 12,
+    "safety_stock": null,
+    "blocking_reason": null,
+    "confidence": "HIGH"
+   }
+  }
+ ]
+}

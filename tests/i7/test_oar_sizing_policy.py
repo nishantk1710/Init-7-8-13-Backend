@@ -17,13 +17,32 @@ ENV_EXAMPLE = Path(__file__).resolve().parents[2] / ".env.example"
 
 def test_defaults_are_the_specified_ones():
     p = OarSizingPolicy()
-    assert (p.method, p.model_type, p.shadow) == ("oar_statistic", "auto", True)
+    assert (p.method, p.model_type, p.shadow) == ("similarity", "auto", True)
     assert (p.lightgbm_enabled, p.donor_fallback_enabled) == (False, False)
     assert (p.own_history_months, p.order_cycle_months) == (24, 3)
     assert (p.insurance_min_rop, p.insurance_min_max) == (0, 1)
     assert p.lead_time_default_days is None
     assert (p.ses_min_effective_months, p.sba_min_demand_months, p.min_error_points) == (12, 2, 6)
     assert p.model_diverge_ratio == 3.0 and p.max_cover_flag_months == 12
+
+
+def test_merging_changes_nothing_the_default_method_is_similarity_everywhere():
+    assert OarSizingPolicy().method == "similarity"
+    assert Settings(_env_file=None).i7_oar_sizing_method == "similarity"
+    assert default_policy().oar_sizing.method == "similarity"
+    assert PolicyDocument().oar_sizing.method == "similarity"
+
+
+def test_the_example_env_does_not_switch_the_method_on():
+    lines = ENV_EXAMPLE.read_text().splitlines()
+    assert "# I7_OAR_SIZING_METHOD=oar_statistic" in lines
+    assert not [line for line in lines if line.startswith("I7_OAR_SIZING_METHOD")]
+
+
+def test_the_shared_creation_date_threshold_is_a_policy_value():
+    assert OarSizingPolicy().ersda_shared_date_threshold == 100
+    with pytest.raises(ValidationError):
+        OarSizingPolicy(ersda_shared_date_threshold=1)
 
 
 def test_the_alpha_grids_are_the_existing_ones():
@@ -103,8 +122,15 @@ def test_a_zero_lead_time_default_is_no_default():
     assert oar_sizing_policy(Settings(_env_file=None, i7_oar_lead_time_default_days=0)).lead_time_default_days is None
 
 
-def test_the_deployed_policy_carries_the_sizing_policy():
-    assert default_policy().oar_sizing.method == Settings(_env_file=None).i7_oar_sizing_method
+def test_the_deployed_policy_carries_the_sizing_policy(monkeypatch):
+    monkeypatch.setenv("I7_OAR_SIZING_METHOD", "oar_model")
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        assert default_policy().oar_sizing.method == "oar_model"
+    finally:
+        get_settings.cache_clear()
 
 
 def test_safety_stock_stays_off_for_oar():

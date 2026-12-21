@@ -521,8 +521,8 @@ class OarSizingPolicy(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    method: Literal["similarity", "oar_statistic", "oar_model"] = "oar_statistic"
-    """NEEDS SIGN-OFF."""
+    method: Literal["similarity", "oar_statistic", "oar_model"] = "similarity"
+    """``similarity`` until the business signs off on another: merging this changes nothing."""
 
     model_type: Literal["auto", "ses", "sba", "lightgbm"] = "auto"
     """Used only when ``method`` is ``oar_model``."""
@@ -542,6 +542,10 @@ class OarSizingPolicy(BaseModel):
     issue_line_history_months: int = Field(default=30, ge=6)
     """How many months of single-issue lines are staged, ending at the extract's latest staged month. The window is
     ``own_history_months``; the rest is slack, because the latest COMPLETE month can be earlier than the latest staged one."""
+
+    ersda_shared_date_threshold: int = Field(default=100, ge=2)
+    """NEEDS SIGN-OFF (calibrate on the real extract). A MARA creation date shared by at least this many materials is a
+    mass migration or load, not the day a material was created, so it is not used as a material's age."""
 
     order_cycle_months: int = Field(default=3, ge=1)
     """NEEDS SIGN-OFF. ``Max = ROP + max(ceil(monthly demand x order_cycle_months), ceil(issue size))``."""

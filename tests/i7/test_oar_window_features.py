@@ -70,6 +70,43 @@ def test_months_between_is_inclusive_and_never_negative():
     assert ow.months_between(m(2026, 8), m(2026, 7)) == 0
 
 
+# --- creation dates shared by a batch of materials (mass migration) ----------------------------------------------------
+
+
+def test_a_date_shared_by_enough_different_materials_is_suspect():
+    migration = date(2025, 6, 1)
+    pairs = [(f"M{i}", migration) for i in range(5)] + [("M9", date(2025, 7, 2)), ("M10", None)]
+    assert ow.suspect_ersda_dates(pairs, 5) == frozenset({migration})
+    assert ow.suspect_ersda_dates(pairs, 6) == frozenset()  # one short of the threshold
+
+
+def test_one_material_at_several_plants_counts_once():
+    day = date(2025, 6, 1)
+    assert ow.suspect_ersda_dates([("M1", day), ("M1", day), ("M1", day)], 2) == frozenset()
+
+
+def test_a_suspect_creation_date_is_ignored_and_the_next_source_is_used():
+    day = date(2026, 2, 20)
+    # no movement evidence either: assumed window-old, not shortened to the migration date
+    w = ow.effective_window(WINDOW, EXTRACT_START, day, None, frozenset({day}))
+    assert (w.months, w.age_source) == (24, ow.AgeSource.ASSUMED)
+    # a first movement after the extract start is still evidence
+    w = ow.effective_window(WINDOW, EXTRACT_START, day, date(2025, 11, 17), frozenset({day}))
+    assert (w.start, w.age_source) == (m(2025, 11), ow.AgeSource.FIRST_MOVEMENT)
+    # a date that is not suspect is used as before
+    w = ow.effective_window(WINDOW, EXTRACT_START, day, None, frozenset({date(2020, 1, 1)}))
+    assert (w.start, w.age_source) == (m(2026, 2), ow.AgeSource.ERSDA)
+
+
+def test_the_builder_passes_the_suspect_dates_through():
+    day = date(2026, 1, 15)
+    row = feature_row("ND", material_created_on=day)
+    kept = build(row, LINER_ROWS, LINER_EVENTS)
+    ignored = build(row, LINER_ROWS, LINER_EVENTS, suspect_ersda_dates=frozenset({day}))
+    assert kept["oar_age_source"] == "ERSDA" and kept["oar_window_months"] == 7
+    assert ignored["oar_age_source"] == "FIRST_MOVEMENT" and ignored["oar_window_months"] == 11
+
+
 # --- history tier -------------------------------------------------------------------------------------------------
 
 

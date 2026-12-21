@@ -702,6 +702,20 @@ def build_features(policy: PolicyDocument | None = None) -> FeatureBuildResult:
             attribute_rows = session.execute(
                 text(_ATTRIBUTE_SQL), {"not_deleted": False}
             ).all()
+            # A creation date shared by a batch of materials is a migration date, not an age (oar_window.effective_window).
+            suspect_ersda = oar_window.suspect_ersda_dates(
+                ((r.sap_material_number, r.material_created_on) for r in attribute_rows),
+                policy.oar_sizing.ersda_shared_date_threshold,
+            )
+            if suspect_ersda:
+                logger.warning(
+                    "feature run %d: %d MARA creation date(s) are shared by %d or more materials and are not used as an "
+                    "age: %s",
+                    run_id,
+                    len(suspect_ersda),
+                    policy.oar_sizing.ersda_shared_date_threshold,
+                    ", ".join(sorted(day.isoformat() for day in suspect_ersda)[:10]),
+                )
             for row in attribute_rows:
                 feature = _build_one(
                     row,
@@ -717,6 +731,7 @@ def build_features(policy: PolicyDocument | None = None) -> FeatureBuildResult:
                     consumption_window=consumption_window,
                     issue_lines=issue_lines,
                     po_lead_times=po_lead_times,
+                    suspect_ersda_dates=suspect_ersda,
                 )
                 batch.append(feature)
                 if len(batch) >= batch_size:
@@ -834,6 +849,7 @@ def _oar_own_usage(
     event_rows: list[tuple[date, int, int]] | None,
     single_issues: list[tuple[date, float]] | None,
     po_days: list[int] | None,
+    suspect_ersda_dates: frozenset[date] = frozenset(),
 ) -> dict[str, Any]:
     """The ``oar_*`` columns of one OAR material-plant (see :mod:`.oar_window`).
 
@@ -863,7 +879,11 @@ def _oar_own_usage(
 
     first_movement = rows[0][0] if rows else None
     effective = oar_window.effective_window(
-        demand_range, consumption_window.first_staged_month, getattr(row, "material_created_on", None), first_movement
+        demand_range,
+        consumption_window.first_staged_month,
+        getattr(row, "material_created_on", None),
+        first_movement,
+        suspect_ersda_dates,
     )
     if effective.months > 0:
         series = (
@@ -908,6 +928,7 @@ def _build_one(
     consumption_window: ConsumptionWindow | None = None,
     issue_lines: dict[tuple[str, str], list[tuple[date, float]]] | None = None,
     po_lead_times: dict[tuple[str, str], list[int]] | None = None,
+    suspect_ersda_dates: frozenset[date] = frozenset(),
 ) -> dict[str, Any]:
     """One material-plant's features.
 
@@ -1088,6 +1109,7 @@ def _build_one(
             event_rows,
             (issue_lines or {}).get((material, plant)),
             (po_lead_times or {}).get((material, plant)),
+            suspect_ersda_dates,
         )
 
     lead_time = resolve_lead_time(key, row.planned_delivery_time_days)

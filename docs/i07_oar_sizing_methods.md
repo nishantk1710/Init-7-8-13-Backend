@@ -73,7 +73,7 @@ All are policy values in `PolicyDocument` (new `OarSizingPolicy`), read from `Se
 
 | Setting | Values | Default | Notes |
 | --- | --- | --- | --- |
-| `I7_OAR_SIZING_METHOD` | `similarity`, `oar_statistic`, `oar_model` | `oar_statistic` **[NEEDS SIGN-OFF]** | `similarity` keeps today's behaviour exactly, including its history gate. |
+| `I7_OAR_SIZING_METHOD` | `similarity`, `oar_statistic`, `oar_model` | **`similarity`** | The code default, so merging changes nothing until the business signs off on another method (`.env.example` shows `oar_statistic` as a commented example only). `similarity` keeps today's behaviour exactly, including its history gate. |
 | `I7_OAR_MODEL_TYPE` | `auto`, `ses`, `sba`, `lightgbm` | `auto` | Used only for `oar_model`. |
 | `I7_OAR_SIZING_SHADOW` | `true`, `false` | `true` | Also computes the other methods into the trace only. A shadow failure never fails the row. |
 | `I7_OAR_LIGHTGBM_ENABLED` | `true`, `false` | `false` **[NEEDS SIGN-OFF]** | Also blocked on the service-level matrix. |
@@ -81,6 +81,8 @@ All are policy values in `PolicyDocument` (new `OarSizingPolicy`), read from `Se
 | `I7_OAR_DONOR_FALLBACK_ENABLED` | `true`, `false` | `false` | Donor values only as a labelled reference on CRITICALITY_REVIEW rows. |
 | `I7_OAR_SAFETY_STOCK_ENABLED` | existing | `false` | Unchanged. Every OAR method sets `recommended_safety_stock = 0`. |
 | `own_history_months` | integer | 24 | Equals `ConsumptionWindowPolicy.window_months`. |
+| `issue_line_history_months` | integer | 30 | Months of issue lines staged: the 24-month window plus 6 months of slack (section 5.2). |
+| `ersda_shared_date_threshold` | integer | 100 **[NEEDS SIGN-OFF]** | A MARA creation date shared by this many materials or more is a mass migration and is not used as an age (section 5.1). Calibrate on the real extract. |
 | `order_cycle_months` | integer | 3 **[NEEDS SIGN-OFF]** | Used in the Max rule. |
 | `insurance_min_rop`, `insurance_min_max` | integers | 0 and 1 **[NEEDS SIGN-OFF]** | A reviewer choice, never pre-selected. |
 | `lead_time_default_days` | days or unset | unset | Used only by the OAR lead-time fallback; unset means NOT_EVALUABLE. |
@@ -104,6 +106,10 @@ All are policy values in `PolicyDocument` (new `OarSizingPolicy`), read from `Se
   2. `FIRST_MOVEMENT`: the first goods movement in the extract, used only when it is **after** the extract's first staged month.
   3. `ASSUMED`: the first movement is at the extract start, or neither source exists. The material is treated as at least
      window-old and the window is not shortened.
+
+  **Mass-migration dates.** A creation date shared by at least `ersda_shared_date_threshold` different materials (default 100) is a batch load, not the day each material was created. The feature build counts
+  materials per ERSDA date once per run, logs the dates it distrusts, and ignores such a date as if the material had none; the next source is then tried (first movement, then `ASSUMED`). A date
+  that is not shared is used as before. The threshold is a placeholder to calibrate on the real extract.
 - Statistics: `demand_months`, `issue_events` (net issue transactions, existing definition), `total_qty`, `mean_monthly_qty`
   and `std_monthly_qty` (sample, zero months included, matching `variability.analyse`), `mean_nonzero_qty`,
   `std_nonzero_qty`, and the issue-size set below.
@@ -120,8 +126,9 @@ Two options were considered.
 **Decision: Option A**, restricted to OAR-scope material-plants and the 24-month window. The netting moves out of `oar/blend.py` into one shared function
 (`app/initiatives/i7/issue_lines.py`: `net_issues`, and `net_issue_sizes` built on it; same matching rule), used by `blend_path`, `oar/blend.py` (which re-exports it) and the staging step, so there is one definition of "a single issue". It sits outside the `oar/` package because importing that package pulls in the whole similarity engine, which staging must not.
 Indexes: `(sap_material_number, sap_plant_code, posting_date)` for the per-material read and `(staging_run_id)` for run-scoped rebuilds.
-Window: `OarSizingPolicy.issue_line_history_months` = 30 months ending at the extract's latest staged month (the 24-month window plus 6 months of slack, because the latest
-**complete** month can be earlier than the latest staged one); the feature build reads only the months of each material's own window.
+Window: `OarSizingPolicy.issue_line_history_months` = 30 months ending at the extract's latest staged month. The extra 6 months are slack for **trailing incomplete months**, not for the
+Phase 7 backtest: the demand window ends at the latest *complete* month, which can be earlier than the latest staged one, and its 24 months must still be covered. The feature build reads only the
+months of each material's own window. (The backtest fits months 1 to 12 and simulates 13 to 24 of the same 24-month window, so it needs nothing older.)
 Expected size: the extract holds about 848,000 movement rows for the two scoped plants across all materials, of which issue and reversal movements for OAR-scope material-plants
 inside 30 months are a small fraction. This is an estimate, not a measurement: no staging run has been made against the real extract from this branch, and the figure is to be
 read from `i7_staging_run.issue_lines_staged` after the first one and recorded here. Until it exists, or when a
@@ -321,7 +328,7 @@ Any row where the service level or lead time is unavailable is NOT_EVALUABLE (`S
 1. **Service-level matrix:** who signs it, and when? Until then these methods only produce values in dev.
 2. **Insurance minimum:** is ROP 0 and Max 1 right for a CRITICAL, IMPACT or INSURANCE part with no usage?
 3. **`order_cycle_months`:** is 3 right for Max?
-4. **Default `I7_OAR_SIZING_METHOD`:** `oar_statistic` is the proposed default. Switch only after the Phase 7 backtest?
+4. **Switching `I7_OAR_SIZING_METHOD`:** the default is `similarity`. Which method should it move to, and only after the Phase 7 backtest?
 5. ~~The existing blend~~: decided, deprecated and left as is (section 2). Delete after the Phase 7 backtest?
 6. **High-usage new materials:** a new material with 5 issues in 3 months is ELIGIBLE (usage above 4) but has an effective window under 6 months, so for non-qualifying
    criticality it gets no value until the window reaches 6 months (section 8). Should such materials instead be sized from a short window (for example at least 3 months and at least 5 issues)?
@@ -344,7 +351,7 @@ D = 10 units/month, sigma = 3, L = 45 days, illustrative 95% (z = 1.645).
 CRITICAL, 2 issues in 12 months, L = 31 days, price R 3,344. Assumed for the example: two non-zero months of 1 unit each in a 12-month effective window; illustrative 98% (z = 2.05).
 History tier SPARSE (existing status COLD_START; the stored `demand_class` would be UNCLASSIFIED, so the pattern is computed in Phase 1: ADI 6, so slow-moving). `Lm = 1.018`, `p = 12 / 2 = 6`, `lambda = 0.1697`, `mu_nz = 1`, `sigma_nz = 0`.
 `variability_cover = 2.05 x sqrt(0.1697 x 1) = 0.845`. `E[LTD] = 0.170`. **ROP = ceil(1.014) = 2.** `D = 2/12 = 0.167`, Max = 2 + max(ceil(0.5), ceil(1)) = **3**.
-Flag `CRITICALITY_REVIEW` (CRITICAL with SPARSE history): the reviewer is asked to confirm it is a production stopper or lower its criticality.
+Flags: `CRITICALITY_REVIEW` (CRITICAL with SPARSE history): the reviewer is asked to confirm it is a production stopper or lower its criticality; and `MAX_ABOVE_12M_USAGE`, because a Max of 3 is more than the 2 units used in a year (a flag, not a cap).
 The result is based only on this material's own usage; no donor values are involved. (Today's similarity result for this part was ROP 0 to 2, Max 0 to 2, 58% from five similar materials.)
 
 ### 13.3 `oar_model`, SES (C0, C2a)
@@ -376,7 +383,30 @@ No numeric example until a trained, approved artifact exists. The reason text wi
 
 Not done in Phase 1, on purpose: the SES and SBA in-sample helpers (Phase 3), any sizer, the `method` in row identity (Phase 5).
 
-## 15. What each phase touches (for planning)
+## 15. Phase 2 as built (interface, similarity wrapper, `oar_statistic`)
+
+All in `app/initiatives/i7/oar/sizing/`. Nothing in the pipeline calls it yet (Phase 5).
+
+| File | What it holds |
+| --- | --- |
+| `base.py` | `MaterialContext` (built from a feature row with `from_feature`), `SizingResult`, `SizingStatus` (`SIZED`, `NOT_EVALUABLE`, `CRITICALITY_REVIEW`) and the `OarSizer` interface: `size(context, policy) -> SizingResult`. |
+| `registry.py` | `register`, `sizer_for(method)`, `sizer_for_policy(policy)`. A method with no sizer (`oar_model` until Phase 3) raises `SizerNotAvailable`; it is never answered by another method. |
+| `similarity.py` | `SimilaritySizer`: calls `oar.service.summarise_neighbours` and `recommendations.builder.history_gate_reason`, the code that runs today. Checked against a saved fixture (`tests/i7/fixtures/oar_similarity_sizing.json`, 16 cases) and against the live functions. |
+| `statistic.py` | `StatisticSizer`: Section B and Section D. B1 uses `safety_stock.normal`, B2 uses `safety_stock.compound_poisson`; the variability cover is stored in the trace and is inside the ROP; safety stock is 0. |
+
+`SizingResult` carries the spec's fields plus `status`, `action`, `blocking_reason`, `detail`, `review_flags`, `age_source` and `issue_size_source`. Not in Phase 2:
+the LUMPY Monte Carlo path (B3; it needs the monthly series on the context, so LUMPY takes B2 and the trace says `lumpy_path = COMPOUND_POISSON (Monte Carlo is not wired yet)`),
+confidence grading for the own-usage methods (`confidence` is `None`), the fallback chain and the model sizers (Phase 3), shadow mode and the pipeline wiring (Phase 5).
+
+Decisions taken where the spec was silent, to confirm:
+
+- A material with one demand month has no spread, so `sigma_nz` is taken as 0 and the trace records `sigma_nz_source = ASSUMED_ZERO_SINGLE_DEMAND_MONTH`.
+- A missing lead-time spread falls back to the policy factor (0.3 x lead time) and says so; a missing lead time is `NOT_EVALUABLE_LEAD_TIME`.
+- RICH material with a frequent pattern but no standard deviation takes B2, not a guess.
+- "Critical" for Section D is the conversion policy's own tier set (`criticality_trigger_tiers`: CRITICAL, IMPACT, INSURANCE).
+- `SERVICE_LEVEL_UNSET` covers an unsigned matrix, a matrix silent on the tier, and an absent or unrecognised tier. Nothing is defaulted.
+
+## 16. What each phase touches (for planning)
 
 | Phase | Backend files likely touched |
 | --- | --- |
