@@ -1,0 +1,376 @@
+# I07 OAR to Min-Max: switchable ROP and Max sizing (logic specification)
+
+**Status: Phase 0, for sign-off. No code has been changed.** Branch `feat/kp/oar-sizing-methods`.
+Source request: business review Observation 9 of 19 ("the recommendation draws on other similar materials; limit
+recommendations to the material's own usage history").
+
+All service levels and z values in the worked examples are **illustrative only**. No percentage in this document is a
+business decision. The service-level matrix is unsigned (see section 11).
+
+## 1. What changes, in one paragraph
+
+Today an OAR material that qualifies for Min-Max gets its proposed reorder point (ROP) and max stock from up to five
+similar "donor" materials (`oar/` package, a similarity-weighted median). The change adds a switch,
+`I7_OAR_SIZING_METHOD`, with three values: `similarity` (today's logic, untouched), `oar_statistic` (derived from the
+material's own 24-month usage) and `oar_model` (SES, SBA or LightGBM on the material's own usage). Eligibility
+(`recommendations/conversion.py::evaluate`), the approval chain, protection of in-flight rows and adoption tracking do not change.
+**Safety stock is not recommended by any method**: `recommended_safety_stock = 0`, and the ROP itself carries the
+demand-variability cover.
+
+## 2. Phase 0 findings (what the code holds today)
+
+| Question | Answer | Where |
+| --- | --- | --- |
+| Does staging hold 24 months of MSEG quantities? | **Monthly net quantity: yes. Per-transaction detail: no.** `i7_staged_consumption` has one row per material-plant-month: net `quantity`, `issue_count`, `reversal_count`, `movement_count`. Zero months are not stored. The 24-month window and its completeness checks already exist (`ConsumptionWindowPolicy.window_months = 24`). | `models/i7_staging.py`, `adapters/extract.py::aggregate_consumption`, `features/consumption_window.py` |
+| Are single issue sizes available anywhere? | **Only on demand.** `recommendations/repository.py::load_issue_lines` reads `n_mseg` lines (material, plant, posting date, quantity, movement type, reservation) and `oar/blend.py::net_issue_sizes` nets reversals using the reservation number. Used by the optional blend only. | `recommendations/blend_path.py::_issue_sizes` |
+| Where does lead time come from? | `planned_delivery_time_days` (MARC PLIFZ) is staged and read by every stage. `inventory/lead_time.py::analyse` uses PLIFZ **unconditionally**, `sigma_LT = 0.3 x planned` (`LeadTimePolicy.planned_delivery_variability_factor`), month = 30.44 days. PO lead times are staged (`i7_staged_purchase_order`: created_on, goods_receipt_date) and counted, but they do not drive the figure. OAR rows read `lead_time_days` from the feature row (`builder._oar_lead_time`). When PLIFZ is missing or 0 the row has no lead time. | `inventory/lead_time.py`, `features/lead_time_provider.py` |
+| How do `history_status` and `demand_class` work? | `history_status` (`features/classification.py::assess_history`): NO_HISTORY (no consumption rows), COLD_START (fewer than 5 non-zero months **or** fewer than 6 months), SUFFICIENT, MISSING_DATA (window unusable). Stored over the 24-month history window when `ConsumptionWindowPolicy.history_over_window` is on (the `features/builder.py` docstring still says whole extract for OAR; the code at the `stored_history` assignment is the later rule). **`demand_class` is set only when the gate passes**: COLD_START and NO_HISTORY rows are UNCLASSIFIED. For an OAR row the stored statistics (`total_periods`, means, standard deviations) are over the whole extract; only ADI, CV-squared and the class follow the window. `demand_class` (`classify_demand`): Syntetos-Boylan on ADI and CV-squared, cutoffs 1.32 and 0.49, compared with `<=`; UNCLASSIFIED if either is missing. | `policy/thresholds.py::HistoryGatePolicy`, `ClassificationPolicy` |
+| Does SES, SBA, LightGBM or ROP / SS code exist to reuse? | **Yes, all of it.** SES (`forecasting/ses.py`, grid 0.05 to 0.95), SBA (`forecasting/sba.py`, grid 0.05 to 0.20), TSB, Auto-ARIMA, LightGBM pooled quantile model (`forecasting/lightgbm_model.py`), rolling-origin backtest and champion/challenger selection, ROP (`inventory/rop.py`), normal and compound-Poisson safety stock (`inventory/safety_stock.py`), Monte Carlo for LUMPY (`inventory/monte_carlo.py`), service level and z (`inventory/service_level.py`). **Gap:** SES and SBA return only a final rate. Section C0 needs one-step-ahead in-sample forecasts, so small helper functions over the same recurrences are needed. | `forecasting/`, `inventory/` |
+| Are `lightgbm` and `shap` installed? | `lightgbm==4.7.0` is pinned in `requirements.txt` but **does not import on this machine**: `libomp.dylib` is missing (local environment; fix with `brew install libomp`). No code change. `shap` is not installed or pinned and **will not be added**: per-row contributions use LightGBM's `pred_contrib=True`. | `requirements.txt` |
+
+Other findings that affect the design:
+
+- **An own-usage OAR path already exists, off by default.** `oar/blend.py` and `recommendations/blend_path.py`
+  (`I7_OAR_BLEND_ENABLED=false`) size an OAR material from its own bootstrapped lead-time demand at an 85% percentile and
+  blend it with scaled peer policies. It uses its own percentile, not the service-level matrix. **Decision: it is deprecated.**
+  Its code and flag (`I7_OAR_BLEND_ENABLED`) stay exactly as they are, so `similarity` behaves identically; it is not folded into the
+  new switch and is not a fourth method. Deletion is decided after the Phase 7 backtest.
+- **MARA.ERSDA** is already mapped in the SAP normaliser (`shared/sap_normalise.py`, `mara`: `created_on`), but it is not
+  staged: `i7_staged_material` has no creation-date column.
+- **Service level.** `inventory/service_level.py::resolve` returns `NOT_EVALUABLE_SERVICE_LEVEL_UNSET` when the matrix is
+  unsigned. The only matrix in the repo is a development mock (`config/dev/i7_service_level_matrix.yaml`, switched on by
+  `I7_DEV_MOCK_SERVICE_LEVEL=true` in the local `.env`). Its CRITICAL value of 0.98 is the source of the 98% / z = 2.05 in
+  the review example, and it is not a signed decision.
+- **Safety stock is already deactivated for OAR** (`I7_OAR_SAFETY_STOCK_ENABLED=false`): the similarity path's Max floor is
+  the ROP alone (`oar/estimate.py::apply_max_floor`).
+- **The list and counts hide OAR rows by history.** `api/i7/recommendations.py::history_visible` and `_not_cold_start`
+  hide COLD_START OAR rows that nobody has acted on, and `_actionable()` only counts ELIGIBLE rows that have a value.
+  These predicates must be revisited in Phase 5 for the new tiers.
+
+## 3. Where the request differs from the code (sign-off items)
+
+These are listed as items to confirm, not as changes already made. "Use" is what this specification proposes.
+
+| # | Request | Code today | Use in this specification |
+| --- | --- | --- | --- |
+| 1 | Per-issue sizes: mean, p75, max | Not staged; on-demand reader exists | Stage issue lines in Phase 1 (section 5.2). Until then: mean issue size = monthly net qty / `issue_count`, `issue_size_source = MONTHLY_AVERAGE`. |
+| 2 | Material age from first movement or creation | No creation date staged | MARA.ERSDA if it can be staged, else first movement in the extract, else assumed at least window-old. `age_source` recorded. |
+| 3 | Lead time: PLIFZ + WEBAZ, then PO median, then default | PLIFZ only, no fallback | Drop WEBAZ. `inventory/lead_time.py` untouched. OAR-only fallback when PLIFZ is missing or 0: median PO lead time, then policy default, else NOT_EVALUABLE. `sigma_LT = 0.3 x planned` kept. |
+| 4 | Month = 30.4 days | 30.44 (`LeadTimePolicy.days_per_month`, `DAYS_PER_MONTH`) | 30.44. |
+| 5 | Service level 98%, z = 2.05 | No default; blocked until signed | Read from the existing policy. SERVICE_LEVEL_UNSET / NOT_EVALUABLE when unset outside dev. |
+| 6 | History tiers RICH needs 12 months and 6 demand months | `history_status` needs 5 non-zero months and 6 months | Existing thresholds (section 5.3). |
+| 7 | SES alpha 0.05 to 0.50 by MSE; initial level = mean of first 6 months | Grid 0.05 to 0.95; chosen by one-step **absolute** error; initial level = first observation | Existing grid, criterion and initialisation. |
+| 8 | SBA alpha and beta separately, 0.05 to 0.30, by MSE | One alpha for size and interval, grid 0.05 to 0.20; chosen by the gap between the final rate and mean demand; interval initialised from the gap to the first event | Existing grid, criterion and initialisation. |
+| 9 | Poisson k x issue size for slow movers | Compound-Poisson (`safety_stock.compound_poisson`), Monte Carlo for LUMPY | Compound-Poisson, Monte Carlo for LUMPY (section 6). |
+| 10 | Safety stock inside the ROP and a Max floor of ROP + SS | SS deactivated; Max floor is ROP | SS = 0. The cover is stored as `variability_cover`. Max floor = ROP. |
+| 11 | SHAP for explanations | Not installed | LightGBM `pred_contrib=True`. |
+| 12 | New LightGBM training pipeline | `forecasting/lightgbm_model.py` exists (demand-only features, `FEATURE_VERSION = "demand-only-1"`, quantile from the service level) | Reuse and extend; no second pipeline. |
+| 13 | SES needs 12 effective months | SES needs 2 observations | Keep 12 as the OAR data rule for choosing SES (a policy value). |
+
+## 4. Settings
+
+All are policy values in `PolicyDocument` (new `OarSizingPolicy`), read from `Settings` and env. None is a literal in code.
+
+| Setting | Values | Default | Notes |
+| --- | --- | --- | --- |
+| `I7_OAR_SIZING_METHOD` | `similarity`, `oar_statistic`, `oar_model` | `oar_statistic` **[NEEDS SIGN-OFF]** | `similarity` keeps today's behaviour exactly, including its history gate. |
+| `I7_OAR_MODEL_TYPE` | `auto`, `ses`, `sba`, `lightgbm` | `auto` | Used only for `oar_model`. |
+| `I7_OAR_SIZING_SHADOW` | `true`, `false` | `true` | Also computes the other methods into the trace only. A shadow failure never fails the row. |
+| `I7_OAR_LIGHTGBM_ENABLED` | `true`, `false` | `false` **[NEEDS SIGN-OFF]** | Also blocked on the service-level matrix. |
+| `I7_OAR_LIGHTGBM_RETRAIN` | `true`, `false` | `false` | Training is its own step, not part of each pipeline run. |
+| `I7_OAR_DONOR_FALLBACK_ENABLED` | `true`, `false` | `false` | Donor values only as a labelled reference on CRITICALITY_REVIEW rows. |
+| `I7_OAR_SAFETY_STOCK_ENABLED` | existing | `false` | Unchanged. Every OAR method sets `recommended_safety_stock = 0`. |
+| `own_history_months` | integer | 24 | Equals `ConsumptionWindowPolicy.window_months`. |
+| `order_cycle_months` | integer | 3 **[NEEDS SIGN-OFF]** | Used in the Max rule. |
+| `insurance_min_rop`, `insurance_min_max` | integers | 0 and 1 **[NEEDS SIGN-OFF]** | A reviewer choice, never pre-selected. |
+| `lead_time_default_days` | days or unset | unset | Used only by the OAR lead-time fallback; unset means NOT_EVALUABLE. |
+| `model_diverge_ratio` | number | 3 | Review flag when the model ROP is above 3x or below 1/3 of the statistic ROP. |
+| `ses_min_effective_months` | integer | 12 | Data rule for SES. |
+| `sba_min_demand_months` | integer | 2 | Existing `MINIMUM_DEMAND_EVENTS`. |
+| `min_error_points` | integer | 6 | Needed to estimate the forecast error. |
+| SES and SBA alpha grids | existing | SES 0.05 to 0.95, SBA 0.05 to 0.20 | Existing constants move into policy. |
+
+## 5. Section A: shared inputs (built once per material-plant)
+
+### 5.1 Window and monthly series
+
+- Window: the trailing 24 calendar months ending at the latest verified complete month (existing
+  `consumption_window.py` rules; a month inside the window that fails the completeness check makes the window MISSING_DATA).
+- Monthly net quantity = units issued (201, 261) minus units reversed (202, 262), floored at 0 per month, zero months included.
+- Eligibility keeps its own 12-month **transaction** count (`consumption_count_12m`). Sizing uses **quantities**.
+- **Effective window** = months since the material-plant came into existence, capped at 24. Months before it existed are not zeros.
+  The start is taken in this order, and recorded as `age_source`:
+  1. `ERSDA`: MARA.ERSDA, if staged (Phase 1 adds the column).
+  2. `FIRST_MOVEMENT`: the first goods movement in the extract, used only when it is **after** the extract's first staged month.
+  3. `ASSUMED`: the first movement is at the extract start, or neither source exists. The material is treated as at least
+     window-old and the window is not shortened.
+- Statistics: `demand_months`, `issue_events` (net issue transactions, existing definition), `total_qty`, `mean_monthly_qty`
+  and `std_monthly_qty` (sample, zero months included, matching `variability.analyse`), `mean_nonzero_qty`,
+  `std_nonzero_qty`, and the issue-size set below.
+
+### 5.2 Issue sizes (proposal for Phase 1)
+
+Two options were considered.
+
+| Option | Holds | Gives p75? | Cost |
+| --- | --- | --- | --- |
+| A. Table `i7_staged_issue_line` | Material, plant, posting date, net quantity per issue (reversals netted by the existing `net_issue_sizes` rule) | **Yes** | Rows for OAR-scope material-plants within the window only; far fewer than the ~848k scoped movement rows. |
+| B. Per-month columns `issue_qty_sum`, `issue_qty_max` on `i7_staged_consumption` | Monthly sum and maximum | **No.** A percentile of issues cannot be rebuilt from per-month summaries. | Small, but incomplete. |
+
+**Decision: Option A**, restricted to OAR-scope material-plants and the 24-month window. The netting moves out of `oar/blend.py` into one shared function
+(`oar/issue_lines.py::net_issue_sizes`, same behaviour), used by both `blend_path` and the staging step, so there is one definition of "a single issue".
+Indexes: `(sap_material_number, sap_plant_code, posting_date)` for the per-material read and `(staging_run_id)` for run-scoped rebuilds.
+Expected size: the extract holds about 848,000 movement rows for the two scoped plants across all materials; OAR-scope issue lines inside 24 months are a small fraction of that
+(the figure will be measured on the first Phase 1 staging run and recorded here). Until it exists, or when a
+material-plant has no lines: `mean_issue_size = monthly net qty / issue_count`, `p75_issue_size` and `max_issue_size`
+are not available, and `issue_size_source = MONTHLY_AVERAGE` (otherwise `ISSUE_LINES`). Methods that need p75 use the mean
+and say so in the trace.
+
+### 5.3 History tier
+
+Existing `history_status` thresholds are kept (at least 5 non-zero months and at least 6 months of history for SUFFICIENT). The tier
+is a view of them plus the effective window:
+
+| Tier | Rule | Maps from `history_status` |
+| --- | --- | --- |
+| RICH | `SUFFICIENT` | SUFFICIENT |
+| SPARSE | At least 1 net issue in the effective window, not SUFFICIENT, effective window at least 6 months | COLD_START |
+| NONE | 0 net issues in the effective window | NO_HISTORY, or COLD_START with consumption that nets to 0 |
+| TOO_NEW | Effective window under 6 months (`HistoryGatePolicy.minimum_history_months`) | COLD_START |
+| MISSING_DATA | Window unusable | MISSING_DATA (NOT_EVALUABLE, fail closed) |
+
+### 5.4 Demand pattern
+
+Reuse `features/classification.py::classify_demand` (ADI and CV-squared, cutoffs 1.32 and 0.49, `<=`, UNCLASSIFIED when
+either is missing). SMOOTH and ERRATIC are frequent; INTERMITTENT and LUMPY are slow. **The stored `demand_class` cannot be read as is:** it is
+UNCLASSIFIED for every COLD_START and NO_HISTORY row, which is exactly the SPARSE and NONE population, and the stored OAR
+statistics are over the whole extract. Phase 1 therefore computes the window statistics (section 5.1) and the pattern for OAR rows itself, with
+`classify_demand`, and stores them as new columns; the existing columns keep their meaning. A SPARSE material-plant uses the slow-mover
+path whatever its class.
+
+### 5.5 Lead time and service level
+
+- Lead time `L` (days) and `sigma_L = 0.3 x L` come from `inventory/lead_time.py` as it is. For OAR **only**, when PLIFZ is
+  missing or 0: the median observed PO lead time (goods receipt date minus PO created date, valid POs only), then
+  `lead_time_default_days`, else NOT_EVALUABLE (`NOT_EVALUABLE_LEAD_TIME`). `lead_time_source` is one of `PLIFZ`,
+  `PO_MEDIAN`, `POLICY_DEFAULT`. `Lm = L / 30.44`, `sigma_Lm = sigma_L / 30.44`.
+- Service level and z come from `service_level.resolve` by the row's criticality. Unsigned outside dev: SERVICE_LEVEL_UNSET,
+  NOT_EVALUABLE, no value. Nothing defaults.
+
+### 5.6 Shared output rules
+
+- Whole units, rounded up once at the end. `recommended_safety_stock = 0` (shown as "not recommended", never as a value to approve).
+- `variability_cover` (the term that would have been safety stock) is stored in the trace and is **inside** the ROP.
+- `Max = ROP + max( ceil(monthly_estimate x order_cycle_months), ceil(issue_size) )`, with `issue_size` = mean issue size.
+  The monthly estimate is the mean for `oar_statistic` and the forecast F for `oar_model`. Floor: `Max >= ROP`.
+- Max above 12 months of own usage sets the review flag `MAX_ABOVE_12M_USAGE`. It is a flag, not a cap.
+
+## 6. Section B: `oar_statistic`
+
+All paths: `ROP = ceil( E[LTD] + variability_cover )`.
+
+**B1. SMOOTH and ERRATIC, normal approximation** (`safety_stock.normal` as it is):
+
+```text
+D = mean monthly qty,  sigma = std of monthly qty (zero months included)
+variability_cover = z x sqrt( Lm x sigma^2 + D^2 x sigma_Lm^2 )
+E[LTD] = D x Lm
+ROP = ceil( E[LTD] + variability_cover )
+```
+
+**B2. INTERMITTENT, SPARSE (and LUMPY without a usable simulation): compound-Poisson** (`safety_stock.compound_poisson` as it is):
+
+```text
+p = effective months / demand_months        (mean interval between demand months)
+lambda = Lm / p
+mu_nz, sigma_nz = mean and std of the non-zero monthly quantities
+variability_cover = z x sqrt( lambda x ( sigma_nz^2 + mu_nz^2 ) )
+E[LTD] = lambda x mu_nz
+ROP = ceil( E[LTD] + variability_cover )
+```
+
+A demand **event** is a non-zero month here, exactly as in the existing Path B. This is the one reading that needs no new data.
+Counting single issues as events is a possible refinement once issue lines exist (open question, section 12).
+
+**B3. LUMPY: Monte Carlo** (`monte_carlo.simulate`, 10,000 draws, seed derived from material, plant and formula version, sizes sampled only from observed non-zero
+months, at least 2 of them). Its result is the simulated quantile minus the simulated mean. `ROP = ceil( simulated mean + that value )`, and that value is stored as `variability_cover`.
+If it cannot run, B2 is used and the reason recorded.
+
+**B4. Max** follows 5.6. Every intermediate value goes in the trace.
+
+## 7. Section C: `oar_model`
+
+### C0. From a forecast to ROP and Max (SES and SBA)
+
+1. One-step-ahead in-sample forecasts over the effective window. Error `e_t = actual_t - forecast_t`.
+2. `sigma_e` = RMSE of the errors, at least `min_error_points` (6) points; otherwise fall back (section 9).
+3. `variability_cover = z x sqrt( Lm x sigma_e^2 + F^2 x sigma_Lm^2 )`. The `sigma_Lm` term is present because `sigma_L = 0.3 x L` is always positive under the PLIFZ rule.
+4. `ROP = ceil( F x Lm + variability_cover )`. Max per 5.6 with F.
+
+### C1. `auto` selection
+
+| Pattern and tier | Model |
+| --- | --- |
+| SMOOTH or ERRATIC, RICH, at least 12 effective months | SES |
+| INTERMITTENT or LUMPY, RICH | SBA |
+| SPARSE with at least 2 demand months | SBA |
+| SPARSE with fewer than 2 demand months | `oar_statistic` (B2) |
+| Any of the above when `I7_OAR_LIGHTGBM_ENABLED`, the C3 data rule is met, and LightGBM beat SES / SBA for that pattern in the latest backtest | LightGBM |
+| NONE, TOO_NEW | Section 8 |
+
+If `I7_OAR_MODEL_TYPE` names one model, it is used where its data rule is met, otherwise the fallback chain applies.
+
+### C2a. SES
+
+Existing `forecasting/ses.py`: `level_t = alpha x y_t + (1 - alpha) x level_(t-1)`, initialised at the first observation, alpha from the 0.05 to 0.95 grid
+by lowest one-step absolute error (ties to the smaller alpha). F = final level. Data rule: at least 12 effective months. The chosen alpha is stored.
+
+### C2b. SBA
+
+Existing `forecasting/sba.py`: after each demand, `interval <- alpha x q + (1 - alpha) x interval` and `size <- alpha x d + (1 - alpha) x size`,
+initialised from the first event; `F = (1 - alpha/2) x size / interval`; alpha from 0.05, 0.10, 0.15, 0.20 by the existing criterion. Data rule:
+at least 2 demand months. Errors for `sigma_e` use all months from the first month the state has two events, zero months included.
+The in-sample forecast helpers return the one-step forecasts from the same recurrence code the existing functions use (the existing `forecast`
+functions are rewritten on top of it), with a regression test that their final rates are unchanged (Phase 3).
+
+### C3. LightGBM
+
+Reuse `forecasting/lightgbm_model.py` (global pooled model, one training step, quantile from the service level, training refuses
+with `NOT_EVALUABLE_SERVICE_LEVEL_UNSET` when it is unsigned). Planned extensions, all behind `I7_OAR_LIGHTGBM_ENABLED=false`:
+
+- Target: demand over the next `ceil(Lm)` months; a quantile model at the service level gives the lead-time demand covered, which is the ROP
+  directly (`variability_cover = ROP - E[LTD]`, trace only). A point model on next-month demand gives F for Max.
+- Features: the existing demand features, plus lead time and its source, criticality, plant, material group and price band, added only if they are
+  available at training time. `FEATURE_VERSION` changes when they are.
+- Validation: time-based, rolling-origin, never shuffled; pinball loss, coverage against target, MAE and bias of F, compared with SES and SBA on the same splits.
+- Gate: a pattern segment uses LightGBM only if it beats SES / SBA on pinball loss and coverage is within 2 points of the target.
+- Per-row contributions: `pred_contrib=True`, top 5 in the trace. No `shap`.
+- Reproducibility: fixed seed, saved artifact with version, training window, feature list and metrics; the model version is stamped on every row that uses it.
+  If no approved artifact exists: fall back to SBA / SES and record why.
+- Data rule at scoring: at least 12 effective months.
+- Local note: LightGBM needs `libomp` on macOS (`brew install libomp`); this is an environment issue, not a code change.
+
+### C4. Guards
+
+- A negative or NaN forecast is treated as 0 and recorded. If F = 0 but the material had demand in the last 12 months, fall back to `oar_statistic` (B2).
+- If the model ROP is above `model_diverge_ratio` times, or below 1/ratio of, the `oar_statistic` ROP (from shadow mode), add `MODEL_DIVERGES_FROM_STATISTIC`. The value is not overridden.
+
+## 8. Section D: no or too little own history (both new methods)
+
+| Criticality | History tier | Result |
+| --- | --- | --- |
+| NORMAL, DORMANT, CAPITAL and other non-qualifying tiers | NONE or TOO_NEW | **No value, NOT_EVALUABLE**, blocking reason `INSUFFICIENT_HISTORY`: "insufficient history, re-evaluated automatically once the window reaches 6 months". The conversion verdict stays as computed (for example ELIGIBLE on 5 issues in 3 months). |
+| NORMAL, DORMANT, CAPITAL and other non-qualifying tiers | RICH, SPARSE | Sized by the method or its fallback. |
+| CRITICAL, IMPACT, INSURANCE | NONE or TOO_NEW | **No ROP or Max.** Action `CRITICALITY_REVIEW`: "No usage in the last N months. Confirm whether this part is a production stopper. If not, change its criticality to Normal and it stays on OAR. If it is, approve an insurance minimum." Insurance minimum (`insurance_min_rop`, `insurance_min_max`) offered as an explicit reviewer choice, not pre-selected. |
+| CRITICAL, IMPACT, INSURANCE | SPARSE | Sized normally (method or fallback) **and** flagged `CRITICALITY_REVIEW`. |
+| OBSOLETE | any | Never eligible, unchanged. |
+
+With `I7_OAR_DONOR_FALLBACK_ENABLED=true`, donor values appear only on `CRITICALITY_REVIEW` rows as "From similar materials, not this material's usage", and never become the recommended values.
+When the method is `similarity`, today's behaviour (including the history gate) is kept exactly.
+
+## 9. Fallback chain and decision table
+
+Chain (every step recorded in `fallback_reason`):
+
+```text
+LightGBM --> SBA or SES (by pattern) --> oar_statistic --> no-history handling (section 8)
+```
+
+`similarity` is never an automatic fallback for either new method. It runs only when selected (or as the labelled donor reference in section 8).
+
+| Selected method | Tier | Pattern | Criticality | Model used | Action |
+| --- | --- | --- | --- | --- | --- |
+| `similarity` | any | any | any | Existing donor logic | Existing history gate and behaviour |
+| `oar_statistic` | RICH | SMOOTH, ERRATIC | any | B1 normal | Size |
+| `oar_statistic` | RICH | INTERMITTENT | any | B2 compound-Poisson | Size |
+| `oar_statistic` | RICH | LUMPY | any | B3 Monte Carlo (else B2) | Size |
+| `oar_statistic` | SPARSE | any | non-qualifying | B2 | Size |
+| `oar_statistic` | SPARSE | any | CRITICAL / IMPACT / INSURANCE | B2 | Size + `CRITICALITY_REVIEW` flag |
+| `oar_statistic` or `oar_model` | NONE, TOO_NEW | any | CRITICAL / IMPACT / INSURANCE | none | `CRITICALITY_REVIEW`, no value |
+| `oar_statistic` or `oar_model` | NONE, TOO_NEW | any | non-qualifying | none | No value; stays OAR |
+| `oar_statistic` or `oar_model` | MISSING_DATA | any | any | none | NOT_EVALUABLE |
+| `oar_model` (auto) | RICH, 12+ months | SMOOTH, ERRATIC | any | SES | Size |
+| `oar_model` (auto) | RICH | INTERMITTENT, LUMPY | any | SBA | Size |
+| `oar_model` (auto) | SPARSE, 2+ demand months | any | any | SBA | Size |
+| `oar_model` (auto) | SPARSE, under 2 demand months | any | any | B2 | Size |
+| `oar_model` | any | any | any | Any model whose data rule fails | Fallback chain |
+
+Any row where the service level or lead time is unavailable is NOT_EVALUABLE (`SERVICE_LEVEL_UNSET`, `NOT_EVALUABLE_LEAD_TIME`) whatever the method.
+
+## 10. Row identity, shadow mode and outputs
+
+- `SizingResult`: `rop`, `max_stock`, `safety_stock` (always 0), `variability_cover`, `method_requested`, `method_used`, `model_type`, `fallback_reason`, `confidence`,
+  `history_tier`, `demand_pattern`, `lead_time_source`, `age_source`, `issue_size_source`, `review_flags`, `trace`.
+- `method_requested` and `method_used` are stored on every row. The requested method is part of the row identity through a `formula_version` suffix
+  (same mechanism as `+oar-no-ss` and `+oar-hist-gate`), and `RECOMMENDATION_FORMULA_VERSION` is bumped, so switching methods writes new rows and
+  never changes a row already in review. Protected rows (`PROTECTED_STATUSES`) are untouched, as now.
+- Shadow mode writes the other methods' ROP and Max into the trace only.
+- Confidence: for the new methods it reflects history tier and error points, not neighbour count and similarity. The grading rule is a Phase 5 sign-off item.
+
+## 11. Business blockers
+
+1. **The service-level matrix is unsigned.** `oar_statistic` and `oar_model` both need a service level per criticality. Outside dev they return
+   `SERVICE_LEVEL_UNSET` and no value until Vedanta signs it. LightGBM is additionally blocked because its quantile is the service level.
+2. Everything marked **[NEEDS SIGN-OFF]** in section 4.
+
+## 12. Open questions for the business
+
+1. **Service-level matrix:** who signs it, and when? Until then these methods only produce values in dev.
+2. **Insurance minimum:** is ROP 0 and Max 1 right for a CRITICAL, IMPACT or INSURANCE part with no usage?
+3. **`order_cycle_months`:** is 3 right for Max?
+4. **Default `I7_OAR_SIZING_METHOD`:** `oar_statistic` is the proposed default. Switch only after the Phase 7 backtest?
+5. ~~The existing blend~~: decided, deprecated and left as is (section 2). Delete after the Phase 7 backtest?
+6. **High-usage new materials:** a new material with 5 issues in 3 months is ELIGIBLE (usage above 4) but has an effective window under 6 months, so for non-qualifying
+   criticality it gets no value until the window reaches 6 months (section 8). Should such materials instead be sized from a short window (for example at least 3 months and at least 5 issues)?
+7. **Demand event basis for compound-Poisson:** non-zero months (proposed, no new data) or single issues (needs the Phase 1 table).
+8. **List visibility:** should SPARSE material-plants with a value be listed under the new methods, given today's rule hides COLD_START OAR rows?
+9. **Manual conversion requests:** a NOT_ELIGIBLE row without a ROP and Max cannot be requested, as today. Is that right for NONE and TOO_NEW rows? (Separately, approved manual requests are not adoption-tracked today.)
+
+## 13. Worked examples
+
+Illustrative inputs. Service levels are illustrative only. Month = 30.44 days, `sigma_L = 0.3 x L`, safety stock 0.
+
+### 13.1 `oar_statistic`, SMOOTH (B1)
+
+D = 10 units/month, sigma = 3, L = 45 days, illustrative 95% (z = 1.645).
+`Lm = 1.478`, `sigma_Lm = 0.443`. `variability_cover = 1.645 x sqrt(1.478 x 9 + 100 x 0.1967) = 9.45`. `E[LTD] = 14.78`.
+**ROP = ceil(24.23) = 25.** Max = 25 + max(ceil(10 x 3), ceil(10)) = **55**. Safety stock 0.
+
+### 13.2 `oar_statistic`, the LINER HS/CS suction side shell pump (B2)
+
+CRITICAL, 2 issues in 12 months, L = 31 days, price R 3,344. Assumed for the example: two non-zero months of 1 unit each in a 12-month effective window; illustrative 98% (z = 2.05).
+History tier SPARSE (existing status COLD_START; the stored `demand_class` would be UNCLASSIFIED, so the pattern is computed in Phase 1: ADI 6, so slow-moving). `Lm = 1.018`, `p = 12 / 2 = 6`, `lambda = 0.1697`, `mu_nz = 1`, `sigma_nz = 0`.
+`variability_cover = 2.05 x sqrt(0.1697 x 1) = 0.845`. `E[LTD] = 0.170`. **ROP = ceil(1.014) = 2.** `D = 2/12 = 0.167`, Max = 2 + max(ceil(0.5), ceil(1)) = **3**.
+Flag `CRITICALITY_REVIEW` (CRITICAL with SPARSE history): the reviewer is asked to confirm it is a production stopper or lower its criticality.
+The result is based only on this material's own usage; no donor values are involved. (Today's similarity result for this part was ROP 0 to 2, Max 0 to 2, 58% from five similar materials.)
+
+### 13.3 `oar_model`, SES (C0, C2a)
+
+Monthly series: 4, 6, 5, 7, 6, 8, 7, 9, 8, 10, 9, 11 (12 months). Fixed alpha 0.3 for the example (the real run chooses it from the grid).
+Final level F = 9.23. One-step errors (11 points) give `sigma_e` (RMSE) = 1.81. L = 30.44 days (`Lm = 1`), `sigma_Lm = 0.3`, illustrative 95% (z = 1.645).
+`variability_cover = 1.645 x sqrt(1 x 1.81^2 + 9.23^2 x 0.09) = 5.44`. **ROP = ceil(9.23 + 5.44) = 15.** Max = 15 + max(ceil(27.7), ceil(F)) = **43**.
+
+### 13.4 `oar_model`, SBA (C0, C2b)
+
+Monthly series: 0, 3, 0, 0, 4, 0, 0, 0, 2, 0, 5, 0. Fixed alpha 0.1. Final size 3.19, interval 2.26, `F = (1 - 0.05) x 3.19 / 2.26 = 1.34` per month.
+In-sample one-step forecasts are available from month 6 (the second event) to month 12: 7 error points (at least 6), `sigma_e` = 1.84.
+L = 30.44 days, illustrative 95%. `variability_cover = 1.645 x sqrt(1.84^2 + 1.34^2 x 0.09) = 3.10`. **ROP = ceil(1.34 + 3.10) = 5.**
+Mean issue size 3.5, so Max = 5 + max(ceil(4.02), ceil(3.5)) = **10**.
+
+### 13.5 `oar_model`, LightGBM
+
+No numeric example until a trained, approved artifact exists. The reason text will name the top contributions (for example "usage in the last 6 months, months since last issue, lead time"), taken from `pred_contrib=True`.
+
+## 14. What each phase touches (for planning)
+
+| Phase | Backend files likely touched |
+| --- | --- |
+| 1 Shared features | `adapters/extract.py` (issue lines, ERSDA), `models/i7_staging.py`, `features/builder.py`, `policy/thresholds.py`, `policy/document.py`, `core/config.py`, one Alembic migration |
+| 2 Interface, similarity wrapper, statistic | new `oar/sizing/` package; wraps `oar/estimate.py` and `oar/service.py` without changing them |
+| 3 SES and SBA | `forecasting/ses.py`, `forecasting/sba.py` (in-sample helpers only), `oar/sizing/` |
+| 4 LightGBM | `forecasting/lightgbm_model.py`, training step |
+| 5 Integration | `recommendations/builder.py::history_gate_reason`, `recommendations/service.py`, `recommendations/types.py` (formula version), `api/i7/recommendations.py` (`history_visible`, `_actionable`), migration |
+| 6 API and UI | `schemas/i7/recommendations.py`, the review panel and export (`live-decision-panel.tsx`, `recommendation-review-panel.tsx`), stale 6-month and AND-rule comments |
+| 7 Backtest | new report script and `docs/` report |
+
+Nothing is written to SAP at any phase.
