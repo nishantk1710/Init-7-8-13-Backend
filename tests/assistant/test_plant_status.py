@@ -72,7 +72,7 @@ def test_the_check_keeps_the_callers_open_transaction():
         assert db.execute(text("SELECT COUNT(*) FROM n_marc")).scalar_one() == 6
 
 
-def test_the_message_says_blocked_and_how_to_proceed():
-    message = blocked.blocked_message("1000000002", "1300", "01")
-    assert "blocked at plant 1300" in message and "status 01" in message
-    assert "unblocked in SAP" in message and "next data refresh" in message
+def test_the_message_says_blocked_and_to_unblock_first():
+    assert blocked.blocked_message("1000000002", "1300", "01") == (
+        "1000000002 at plant 1300: blocked in SAP (material status 01). To continue, unblock it in SAP first."
+    )

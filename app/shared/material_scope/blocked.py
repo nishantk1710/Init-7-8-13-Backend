@@ -110,11 +110,11 @@ def plant_status(db: Any, material: str, plant: str) -> str | None:
 
 
 def blocked_message(material: str, plant: str, status: str) -> str:
-    """What the assistant says about a blocked line, on the screen and on a refused submit."""
+    """What a refused submit says about a blocked line -- the screen's note
+    (wording agreed 23 Dec 2026), naming the material and plant."""
     return (
-        f"{material} is blocked at plant {plant} in SAP (material status {status}). "
-        "A reservation cannot be created through the assistant until it is unblocked in SAP; "
-        "once unblocked, it shows here after the next data refresh."
+        f"{material} at plant {plant}: blocked in SAP (material status {status}). "
+        "To continue, unblock it in SAP first."
     )
 
 

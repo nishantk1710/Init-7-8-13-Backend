@@ -516,8 +516,8 @@ class TestBlockedAtPlant:
             with pytest.raises(request_service.RequestError) as refused:
                 create(db, [oar(OAR_NORMAL, "8"), oar(OAR_ABOVE, "8")], settings)
             assert refused.value.line == 2
-            assert "blocked at plant 1300" in str(refused.value)
-            assert "unblocked in SAP" in str(refused.value)
+            assert "at plant 1300: blocked in SAP" in str(refused.value)
+            assert "To continue, unblock it in SAP first." in str(refused.value)
             assert count(db, AssistantRequest) == 0 and count(db, AssistantSession) == 0
 
     def test_submit_refuses_a_blocked_repairable_line(self, factory, settings, blocked) -> None:
@@ -855,7 +855,7 @@ class TestRoutes:
         )
         response = client.post("/api/assistant/requests", json=self._body(key="draft-blocked"))
         assert response.status_code == 422, response.text
-        assert "blocked at plant" in response.text
+        assert "blocked in SAP" in response.text
 
     def test_a_line_declaration_is_recorded_from_the_wire(self, client, factory) -> None:
         """A draft saved before 3-Nov-2026 still sends the description and a
