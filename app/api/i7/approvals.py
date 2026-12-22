@@ -89,6 +89,19 @@ def get_workflow_state(
     return _state_response(session, row, policy)
 
 
+def adjusted_values(body: ApprovalActionRequest, row) -> "ledger.AdjustedValues | None":
+    """The values of an ADJUST, or ``None`` for any other action or an incomplete adjustment.
+
+    Safety stock is optional: deactivated, so an adjustment gives a reorder point and a maximum, and the recommended safety stock is left as it
+    is. Given, it is validated as before (SS <= ROP <= Max). **An OAR recommendation carries no safety stock** (it stays 0, inside the reorder
+    point), so one sent for an OAR row is not applied.
+    """
+    if body.action is not ApprovalAction.ADJUST or None in (body.new_rop, body.new_max_stock):
+        return None
+    safety_stock = None if row.is_oar else body.new_safety_stock
+    return ledger.AdjustedValues(rop=body.new_rop, safety_stock=safety_stock, max_stock=body.new_max_stock)
+
+
 @router.post(
     "/recommendations/{recommendation_id}/submit",
     response_model=WorkflowStateResponse,
@@ -183,13 +196,7 @@ def apply_action(
     row = load_latest_recommendation(session, recommendation_id)
     policy = PolicyDocument()
     try:
-        adjusted = None
-        # Safety stock is optional: deactivated, so an adjustment gives a reorder point and a maximum, and the
-        # recommended safety stock is left as it is. Given, it is validated as before (SS <= ROP <= Max).
-        if body.action is ApprovalAction.ADJUST and None not in (body.new_rop, body.new_max_stock):
-            adjusted = ledger.AdjustedValues(
-                rop=body.new_rop, safety_stock=body.new_safety_stock, max_stock=body.new_max_stock
-            )
+        adjusted = adjusted_values(body, row)
         ledger.apply_approval_action(
             session, row, actor.id, body.actor_role, body.action, body.comment,
             policy=policy, adjusted=adjusted,

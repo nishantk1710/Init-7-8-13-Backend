@@ -294,7 +294,8 @@ def test_openai_compatible_provider_success_is_ai_generated():
 # --- OAR rationale includes OAR evidence, never eligibility itself --------
 
 
-def test_oar_rationale_uses_the_oar_prompt_and_context():
+def test_oar_rationale_uses_the_oar_prompt_and_the_deterministic_draft():
+    """The model is handed the template text and may only reword it; it never receives the raw evidence to write from."""
     built = _oar_built()
     captured = {}
 
@@ -310,10 +311,9 @@ def test_oar_rationale_uses_the_oar_prompt_and_context():
         result = rationale.generate_rationale(built)
 
     assert captured["prompt_id"] == "i07_oar_conversion_rationale"
-    assert captured["neighbour_count"] == "5"
-    assert captured["best_similarity"] == "0.72"
-    assert captured["consumption_count_12m"] == "7"
-    assert captured["demand_class"] == "UNCLASSIFIED"
+    assert set(captured) == {"prompt_id", "draft", "similarity_rule"}
+    assert "5 similar materials" in captured["draft"] and "7 times" in captured["draft"]
+    assert "you may say so" in captured["similarity_rule"]
     assert result.source == rationale.RATIONALE_SOURCE_AI
 
 
@@ -360,43 +360,42 @@ def test_rationale_result_carries_no_credentials():
 # --- The OAR explanation is told the real window, not an assumed 12 months --------
 
 
-def test_oar_context_carries_the_months_the_count_covers():
+def test_the_draft_carries_the_months_the_count_covers():
     built = _oar_built(
         conversion=_oar_built().conversion._replace(consumption_count_12m=5, consumption_count_months=6)
     )
 
-    context = rationale._oar_context(built)
+    draft = rationale._oar_context(built)["draft"]
 
-    assert context["consumption_count_months"] == "6"
-    assert context["consumption_count_12m"] == "5"
+    assert "5 times in the last 6 months" in draft
+    assert "12 months" not in draft
 
 
-def test_oar_prompt_names_the_window_and_never_a_fixed_twelve_months():
+def test_oar_prompt_renders_with_the_draft_and_is_a_polish_not_a_rewrite_from_evidence():
     from app.core.prompts import get_prompt
 
     prompt = get_prompt("i07_oar_conversion_rationale")
-    context = rationale._oar_context(
-        _oar_built(conversion=_oar_built().conversion._replace(consumption_count_12m=5, consumption_count_months=6))
-    )
+    context = rationale._oar_context(_oar_built())
 
     text = prompt.render(**context)
 
-    assert prompt.version >= 2
-    assert "Consumption count, trailing 6 months: 5" in text
-    assert "12 months" not in text
+    assert prompt.version >= 4 and prompt.placeholders == {"draft", "similarity_rule"}
+    assert context["draft"] in text
+    assert "Do not add any number" in text
 
 
-def test_oar_prompt_renders_when_the_window_is_not_recorded():
-    """A decision made before the window was recorded has no months; the prompt still renders."""
+def test_the_draft_renders_when_the_window_is_not_recorded():
+    """A decision made before the window was recorded has no months; the text still reads and names no period it does not know."""
     from app.core.prompts import get_prompt
 
     built = _oar_built(
         conversion=_oar_built().conversion._replace(consumption_count_12m=5, consumption_count_months=None)
     )
 
-    text = get_prompt("i07_oar_conversion_rationale").render(**rationale._oar_context(built))
+    context = rationale._oar_context(built)
 
-    assert "trailing unknown months" in text
+    assert "5 times in the recent past" in context["draft"]
+    get_prompt("i07_oar_conversion_rationale").render(**context)  # renders
 
 
 def test_the_persisted_row_carries_the_months_of_its_count():

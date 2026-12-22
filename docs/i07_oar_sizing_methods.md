@@ -697,3 +697,32 @@ added to `lib_lightgbm.dylib` (re-signed ad hoc); this is undone by reinstalling
 - **What the repositories show.** The backend deploys to Azure App Service by zip deploy, built by Oryx (`startup.sh`, `azure-pipelines.yml`, `.github/workflows/deploy.yml`). There is **no Dockerfile or image definition**, and no step in either repository installs `libgomp1` (the only `apt-get` in the workflows installs the SQL Server ODBC driver on the GitHub runner). So the repositories neither install nor verify it on the App Service host. Check it once per environment from the SSH console: `python -c "import lightgbm; print(lightgbm.__version__)"` (and, to see the library: `ldconfig -p | grep libgomp`).
 - **The local virtualenv patch is not part of the deployment** and is not to be relied on or copied.
 - **Each environment trains and gates its own artifact.** An artifact is trained on that environment's own OAR usage, signed service levels and policy, and its gate is measured on that environment's held-out months. Do not copy an artifact row from non-production to production: train there (`train --dry-run`, then `train`), read the gate, and only then decide on `I7_OAR_LIGHTGBM_ENABLED`. Backtest-only artifacts are an evaluation tool for the environment that holds the history; they are never deployed.
+
+## 25. The reason and the "i" walkthrough, as built
+
+**No safety stock on an OAR row.** The recommended safety stock stays 0 in the data, but it is not shown for any OAR row (all methods): not on the
+recommended-inventory cards, not on the approval and ADJUST screens (the adjust form has no safety-stock input, and the API ignores one sent for an OAR row),
+and the OAR Excel export has no such column. Stock-item rows are unchanged.
+
+**The reason in "Move from OAR to Min-Max ordering"** (`recommendations/oar_reason.py`) is built from a template filled from the row and its trace, in plain
+words for an inventory controller: no formulas, no statistics words (a test forbids a list of them). Four short parts, one per line:
+
+1. *Why it can move*: the real trigger ("This part is used often: 19 times in the last 12 months. A part needs more than 4 uses in that time to qualify." or "This part is marked Critical, so it qualifies even with little use.").
+2. *Why this reorder point*: how many months of use were read (the 24-month history), how often and how much is needed, the lead time in days, an unusually large month, and what the reorder point covers as "about 8.5 out of 10 cases" (to the nearest half; the exact-tail probability where there is one, else the service level).
+3. *Why this maximum*: the reorder point plus about N months of normal usage, or one usual order, whichever applied.
+4. *Please check*, only when something calls for it: a large one-off month, a maximum above a year of usage, a forecast far from the plain calculation.
+
+The reason ends, when the detail is read, with the stock value it ties up or releases (`Stock value tied up: R 2,236,020.`), from the Working Capital rule: only a price in ZAR or NAD above the placeholder floor
+(the currency is not known when the reason is written, so the sentence is added at read time). An AI may only smooth the wording: it is given the template, told not to add any number or fact, and its answer replaces the template only if it adds no number
+the template lacks, uses no technical word and (for an own-usage row) does not mention similar materials. Otherwise the template stands, labelled as built from the figures. **Similar materials are mentioned only for a `similarity` row**: the prompt is told which, and the
+checks enforce it. The window is shown both ways: the 12-month count (eligibility) in part 1 and the 24-month history (sizing) in part 2.
+
+An unusually large month: the largest month of the window against the median month with demand (at least 2x, and at least three months with demand); display only, nothing is capped. This needs the monthly series, so the own-usage methods now always read it.
+
+**The "i" walkthrough** (`recommendations/oar_calculation.py`, sent as `sizing.calculation`) is generated in the backend from the trace, never by AI: for each way a row was sized (normal approximation, compound-Poisson cover, exact tail, SES / SBA, LightGBM,
+similarity) a list of steps, each with a title, the formula, the numbers put in, the result, a note and, where useful, a small table (the chance of 0, 1, 2 demands while waiting). Figures to 2 decimals. The raw trace sits in a collapsed "Technical details".
+Worked example: DRIVE KEY 25" (19 uses, 32 issues over 24 months, demand about every 3 months, 40-day lead time, 85% service level): Lm = 40 / 30.44 = 1.31; p = 24 / 8 = 3; lambda = 1.31 / 3 = 0.44; expected usage 0.44 x 12.25 = 5.37;
+chance of 0 / 1 demands 64.5% / 28.3% (92.8% together); the smallest stock covering 85% is 15 (it covers 85.17%); Max = 15 + larger of (13, 4) = 28. (There is no insurance-minimum walkthrough: that option was removed.)
+
+**Chart subtitle.** The note under the consumption chart says "estimated from similar materials" only for a similarity row; an own-usage row says its values are worked out from its own usage.
+

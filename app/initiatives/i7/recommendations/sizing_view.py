@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.initiatives.i7.recommendations.oar_calculation import calculation
+
 SIMILARITY = "similarity"
 
 #: Trace entries worth showing a reviewer, in the order shown, with their labels.
@@ -55,6 +57,13 @@ def _percent(level: str | None) -> str | None:
     try:
         return f"{float(level) * 100:g}%"
     except (TypeError, ValueError):
+        return None
+
+
+def _whole(value: str | None) -> int | None:
+    try:
+        return int(value) if value is not None else None
+    except ValueError:
         return None
 
 
@@ -163,4 +172,6 @@ def sizing_info(row: Any) -> dict[str, Any] | None:
         "key_values": key_values(trace) if method_used != SIMILARITY else [],
         "shadow": shadow_results(trace),
         "show_donors": method_used == SIMILARITY,
+        "history_months": _whole(trace.get("usage_window_months")) if method_used != SIMILARITY else None,
+        "calculation": calculation(row, trace),
     }

@@ -390,7 +390,8 @@ def generate_recommendations(
                 # exactly as on the similarity path.
                 own_rows = [row for row in repository.load_own_usage_inputs(session, oar_run_id) if not is_held(row)]
                 uses_models = policy.oar_sizing.method == "oar_model" or policy.oar_sizing.shadow
-                series = repository.load_effective_series(session, own_rows) if uses_models else {}
+                # Always read: the model needs it, and the reason names an unusually large month from it.
+                series = repository.load_effective_series(session, own_rows)
                 # The approved LightGBM artifact (saved gate passed AND I7_OAR_LIGHTGBM_ENABLED), loaded once. Its version is pinned into the policy
                 # for the rest of the run: the row identity is a hash of the policy, so a retrain is a new identity, never a silent reuse.
                 from app.initiatives.i7.oar_lightgbm import repository as lightgbm_repository  # lazy: the sizers import this package

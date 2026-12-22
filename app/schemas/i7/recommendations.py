@@ -360,6 +360,35 @@ class SizingKeyValue(BaseModel):
     value: str
 
 
+class CalculationTable(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    headers: list[str]
+    rows: list[list[str]]
+
+
+class CalculationStep(BaseModel):
+    """One line of the step-by-step walkthrough: title, then (when there is one) formula, the numbers put in, the result, a note and a table."""
+
+    model_config = ConfigDict(frozen=True)
+
+    title: str
+    formula: str | None = None
+    numbers: str | None = None
+    result: str | None = None
+    note: str | None = None
+    table: CalculationTable | None = None
+
+
+class SizingCalculation(BaseModel):
+    """The deterministic walkthrough of a row's reorder point and max (built from its stored trace; never AI), plus the raw trace for "Technical details"."""
+
+    model_config = ConfigDict(frozen=True)
+
+    steps: list[CalculationStep]
+    technical: list[SizingKeyValue] = []
+
+
 class ShadowResult(BaseModel):
     """What a method that was not selected would have said (trace only; never a recommended value)."""
 
@@ -394,6 +423,9 @@ class SizingInfo(BaseModel):
     key_values: list[SizingKeyValue] = []
     shadow: list[ShadowResult] = []
     show_donors: bool = True
+    history_months: int | None = None
+    """The months of the material's own usage the sizing read (the 24-month window); ``None`` for a similarity row."""
+    calculation: SizingCalculation | None = None
 
 
 class RationaleInfo(BaseModel):
@@ -427,6 +459,20 @@ class ImpactInfo(BaseModel):
     safety_stock_delta: Decimal | None = None
     rop_delta: Decimal | None = None
     max_stock_delta: Decimal | None = None
+
+
+def _with_value_tied_up(row: RecommendationModel, currency: str | None) -> str | None:
+    """The stored reason, ending (for a sized OAR row whose figure can be stated) with the stock value it ties up or releases.
+
+    Added when the detail is read, not stored, because the price's currency is not known when the reason is written.
+    """
+    text = row.rationale_text
+    if not text or not row.is_oar or row.recommended_rop is None:
+        return text
+    from app.initiatives.i7.recommendations.oar_reason import tied_up_sentence
+
+    sentence = tied_up_sentence(row.unit_price, row.current_rop, row.recommended_rop, currency)
+    return f"{text}\n{sentence}" if sentence else text
 
 
 def working_capital_impact(row: RecommendationModel) -> Decimal | None:
@@ -932,7 +978,7 @@ class RecommendationDetail(BaseModel):
                 max_stock_delta=row.max_stock_delta,
             ),
             rationale=RationaleInfo(
-                text=row.rationale_text,
+                text=_with_value_tied_up(row, currency),
                 source=row.rationale_source,
             ),
             governance=GovernanceInfo(
