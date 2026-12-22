@@ -1199,14 +1199,54 @@ class TestPatternSuggestion:
         # Smooth is sized to the window too (30-Nov-2026), so nothing yet.
         assert filt.pattern["pattern"] == "SMOOTH" and filt.suggestion.quantity is None
 
+    def test_preview_sends_the_high_value_rule_and_open_po_lines(self, pfactory, psettings, monkeypatch) -> None:
+        from datetime import date as _date
+
+        from app.initiatives.i13.open_po_lines import OpenPoLine
+
+        found = [OpenPoLine("4500000001", "00010", Decimal("6"), _date(2027, 1, 15))]
+        monkeypatch.setattr(request_service, "_open_po_lines", lambda db, material, plant: found)
+        with pfactory() as db:
+            (line,) = request_service.preview(db, [(FILTER, PLANT)], today=TODAY, settings=psettings)
+        assert line.open_po_lines == found
+        assert line.high_value == {"item": Decimal("50000"), "procurement": Decimal("200000")}
+        off = psettings.model_copy(update={"i13_high_value_item_zar": None, "i13_high_value_pr_zar": None})
+        with pfactory() as db:
+            (line,) = request_service.preview(db, [(FILTER, PLANT)], today=TODAY, settings=off)
+        assert line.high_value is None
+
     def test_use_n_on_smooth_is_checked_against_the_window_and_saves(self, pfactory, psettings) -> None:
-        # 3 months: 9.67 x 3 + 9.2 buffer = 39, less 4 in stock = 35.
+        # 3 months: 9.67 x 3 + 9.2 buffer = 39 -- the plan before the 4 in stock
+        # (Dec 2026). The saving is in new PR: 50 needs 46, 39 needs 35.
         with pfactory() as db:
             price(db, FILTER, "100")
-            request_id = create(db, [self.line(FILTER, "50", "suggested", "35", seen="35")], psettings).request.id
+            request_id = create(db, [self.line(FILTER, "50", "suggested", "39", seen="39")], psettings).request.id
         with pfactory() as db:
             record = saving_of(db, request_id, FILTER)
-            assert (record.saving.suggested_quantity, record.saving.units_saved) == (35, 15)
+            assert (record.saving.suggested_quantity, record.saving.units_saved) == (39, 11)
+            assert record.saving.value_saved == 1100
+
+    def test_use_suggested_never_reserves_more_than_was_needed(self, pfactory, psettings) -> None:
+        """The plan (39) is above the need (20): "Use suggested" reserves 20."""
+        with pfactory() as db:
+            price(db, FILTER, "100")
+            request_id = create(db, [self.line(FILTER, "20", "suggested", "20", seen="39")], psettings).request.id
+            with pytest.raises(request_service.RequestError, match="not the suggested 20"):
+                create(db, [self.line(FILTER, "20", "suggested", "39", seen="39")], psettings, key="k2")
+        with pfactory() as db:
+            record = saving_of(db, request_id, FILTER)
+            assert (record.saving.suggested_quantity, record.saving.units_saved) == (39, 0)
+            assert record.plan.planned_quantity == 20
+
+    def test_below_the_plan_needs_no_reason(self, pfactory, psettings) -> None:
+        """Only a number above the plan needs a reason now -- the 3 Nov rule
+        for one below was about a net suggestion, which this no longer is."""
+        with pfactory() as db:
+            price(db, FILTER, "100")
+            request_id = create(db, [self.line(FILTER, "10", "own", seen="39")], psettings).request.id
+        with pfactory() as db:
+            record = saving_of(db, request_id, FILTER)
+            assert record.justification is None and record.saving.units_saved == 0
 
     def test_smooths_old_full_year_number_is_a_conflict(self, pfactory, psettings) -> None:
         with pfactory() as db, pytest.raises(request_service.RequestConflict):
@@ -1272,3 +1312,16 @@ class TestBalanceToBuy:
         assert savings.units_saved(Decimal("100000"), Decimal("0"), Decimal("0"), not_needed=True, held=held) == Decimal(
             "26850"
         )
+
+    def test_gross_saving_is_the_new_pr_avoided(self) -> None:
+        """The suggestion is a reservation before stock and open PO (Dec 2026):
+        the saving is your new PR less the suggestion's, never stock."""
+        held = Decimal("5")
+        # Need 25, plan 12: your PR 20, the suggestion's 7 -> 13 saved.
+        assert savings.units_saved(Decimal("25"), Decimal("12"), Decimal("12"), held=held, gross=True) == 13
+        # Need 4, all covered by stock: nothing bought either way.
+        assert savings.units_saved(Decimal("4"), Decimal("12"), Decimal("4"), held=held, gross=True) == 0
+        # Your own number: nothing saved.
+        assert savings.units_saved(Decimal("25"), Decimal("12"), Decimal("25"), held=held, gross=True) == 0
+        # The net rule (gross off) is unchanged.
+        assert savings.units_saved(Decimal("25"), Decimal("7"), Decimal("7"), held=held) == 18

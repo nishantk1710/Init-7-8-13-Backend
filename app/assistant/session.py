@@ -225,9 +225,15 @@ def _assessment_for(
         plant=routed.plant,
         metric=metric,
         pattern_history=pattern_history,
-        cross_plant_stock=PostgresCrossPlantStockProvider(
-            movement_repository
-        ).get_other_plant_stock(material=routed.material_id, exclude_plant=routed.plant),
+        # Only the assistant's own plants (user review, Dec 2026): stock at a
+        # plant outside 1300/1500 is not one the requester can draw on.
+        cross_plant_stock=[
+            info
+            for info in PostgresCrossPlantStockProvider(movement_repository).get_other_plant_stock(
+                material=routed.material_id, exclude_plant=routed.plant
+            )
+            if is_in_scope(info.plant)
+        ],
         requested_quantity=requested_quantity,
         figures_as_of=figures_as_of,
     )

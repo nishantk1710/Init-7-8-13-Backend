@@ -46,7 +46,8 @@ THREE = (date(2026, 11, 27), date(2027, 2, 27))
 TWELVE_FILTER = (
     "Last 24 months (Apr 2024 – Mar 2026): used steadily, 9.67 a month on average. For your 12-month window: "
     "9.67 × 12 = 116, plus 18.4 in case use runs higher ≈ 135 (about a 90% chance of being enough), "
-    "held to one year's use (116). Minus 4 in stock or on order = 112."
+    "held to one year's use (116). Suggested 116: the plan for your window, before stock and open PO. "
+    "Stock 4 and open PO 0 cover 4 of it, so a new PR for 112."
 )
 SIX = (date(2026, 11, 27), date(2027, 5, 27))
 
@@ -113,17 +114,18 @@ class TestSuggest:
 
     def test_smooth_is_the_windows_average_plus_a_buffer(self) -> None:
         # 24-month average 232 / 24 = 9.67, monthly sd 4.14.
-        # 3 months: 29 + 1.2816 x 4.14 x sqrt(3) = 9.2 -> 38.2 -> 39, less 4 = 35.
+        # 3 months: 29 + 1.2816 x 4.14 x sqrt(3) = 9.2 -> 38.2 -> 39. The plan
+        # before stock (Dec 2026): stock 4 is not taken off.
         three = suggest(FILTER, *THREE, stock=4)
-        assert (three.method, three.suggested, three.capped, three.reason_required) == (dp.AVERAGE, 35, False, True)
-        assert round(three.buffer, 1) == 9.2 and three.ceiling == 116
-        # 6 months: 58 + 13 -> 71, less 4 = 67.
-        assert suggest(FILTER, *SIX, stock=4).suggested == 67
+        assert (three.method, three.suggested, three.capped, three.reason_required) == (dp.AVERAGE, 39, False, True)
+        assert round(three.buffer, 1) == 9.2 and three.ceiling == 116 and three.held == 4
+        # 6 months: 58 + 13 -> 71.
+        assert suggest(FILTER, *SIX, stock=4).suggested == 71
 
     def test_smooth_and_erratic_are_held_to_one_years_use(self) -> None:
         twelve = suggest(FILTER, date(2026, 11, 27), date(2027, 11, 27), stock=4)
         # 116 + 1.2816 x 4.14 x sqrt(12) = 134.4 -> 135, held to 116.
-        assert (twelve.capped, twelve.target, twelve.suggested) == (True, 116, 112)
+        assert (twelve.capped, twelve.target, twelve.suggested) == (True, 116, 116)
 
     def test_erratic_gets_the_bigger_buffer(self) -> None:
         steady = [10.0] * 24
@@ -148,8 +150,18 @@ class TestSuggest:
         # More issue months planned for a year, held to 11.
         assert (twelve.suggested, twelve.capped) == (11, True)
 
-    def test_stock_is_taken_off_and_rounded_down(self) -> None:
-        assert suggest(SEAL, *THREE, stock="2.5").suggested == 4  # 7 - 2.5 = 4.5 -> 4
+    def test_stock_is_not_taken_off_but_said(self) -> None:
+        """User review, Dec 2026: the suggestion is the plan for the window,
+        before stock and open PO; the reason says what they cover."""
+        result = suggest(SEAL, *THREE, stock="2.5")
+        assert (result.suggested, result.held) == (7, 2.5)
+        assert result.reason.endswith(
+            "Suggested 7: the plan for your window, before stock and open PO. "
+            "Stock 2.5 and open PO 0 cover 2.5 of it, so a new PR for 4.5."
+        )
+        covered = suggest(SEAL, *THREE, stock="20")
+        assert covered.suggested == 7
+        assert covered.reason.endswith("Stock 20 and open PO 0 cover all of it, so no new PR.")
 
     def test_lumpy_is_a_guide_without_reason_or_saving(self) -> None:
         result = suggest(ROLLER, *SIX)
@@ -162,11 +174,11 @@ class TestSuggest:
 
     def test_reason_states_the_24_months_and_the_chance(self) -> None:
         """The same sentences as the screen (demand-pattern.test.ts)."""
-        assert suggest(FILTER, *THREE, stock=4).reason == 'Last 24 months (Apr 2024 – Mar 2026): used steadily, 9.67 a month on average. For your 3-month window: 9.67 × 3 = 29, plus 9.2 in case use runs higher ≈ 39 (about a 90% chance of being enough). Minus 4 in stock or on order = 35.'
+        assert suggest(FILTER, *THREE, stock=4).reason == 'Last 24 months (Apr 2024 – Mar 2026): used steadily, 9.67 a month on average. For your 3-month window: 9.67 × 3 = 29, plus 9.2 in case use runs higher ≈ 39 (about a 90% chance of being enough). Suggested 39: the plan for your window, before stock and open PO. Stock 4 and open PO 0 cover 4 of it, so a new PR for 35.'
         assert suggest(FILTER, date(2026, 11, 27), date(2027, 11, 27), stock=4).reason == TWELVE_FILTER
-        assert suggest(SEAL, *THREE).reason == 'Last 24 months (Apr 2024 – Mar 2026): used in 7 of 24 months (a 29% chance in any month), about 3.3 each time. For your 3-month window, planning for 2 months of use has a 97% chance of being enough (90% needed): 2 × 3.3 ≈ 7. Minus 0 in stock or on order = 7.'
-        assert suggest(SEAL, *SIX).reason == "Last 24 months (Apr 2024 – Mar 2026): used in 7 of 24 months (a 29% chance in any month), about 3.3 each time. For your 6-month window, planning for 3 months of use has a 93% chance of being enough (90% needed): 3 × 3.3 ≈ 10. Minus 0 in stock or on order = 10."
-        assert suggest(ROLLER, *SIX).reason == 'Last 24 months (Apr 2024 – Mar 2026): used in 11 of 24 months (a 46% chance in any month), usually 10 at a time but up to 37 in a month, so amounts are hard to predict. Rough guide for your 6-month window: 4 months of use (92% chance of being enough) × 10 = 40. Minus 0 in stock or on order = 40.'
+        assert suggest(SEAL, *THREE).reason == 'Last 24 months (Apr 2024 – Mar 2026): used in 7 of 24 months (a 29% chance in any month), about 3.3 each time. For your 3-month window, planning for 2 months of use has a 97% chance of being enough (90% needed): 2 × 3.3 ≈ 7. Suggested 7: the plan for your window, before stock and open PO. No stock or open PO, so all 7 would be a new PR.'
+        assert suggest(SEAL, *SIX).reason == "Last 24 months (Apr 2024 – Mar 2026): used in 7 of 24 months (a 29% chance in any month), about 3.3 each time. For your 6-month window, planning for 3 months of use has a 93% chance of being enough (90% needed): 3 × 3.3 ≈ 10. Suggested 10: the plan for your window, before stock and open PO. No stock or open PO, so all 10 would be a new PR."
+        assert suggest(ROLLER, *SIX).reason == 'Last 24 months (Apr 2024 – Mar 2026): used in 11 of 24 months (a 46% chance in any month), usually 10 at a time but up to 37 in a month, so amounts are hard to predict. Rough guide for your 6-month window: 4 months of use (92% chance of being enough) × 10 = 40. Guide 40: the plan for your window, before stock and open PO. No stock or open PO, so all 40 would be a new PR.'
         assert suggest(FIRST_AID, *SIX).reason == 'Last 24 months (Apr 2024 – Mar 2026): used in only 3 months. At least 5 are needed to see a pattern, so no quantity is suggested.'
 
     def test_a_lower_level_plans_for_fewer_months(self) -> None:
@@ -175,7 +187,7 @@ class TestSuggest:
         assert suggest(SEAL, *SIX, level=0.75).suggested == 7
         assert suggest(SEAL, *SIX, level=0.8).suggested == 10
         # A lower level is a smaller Smooth buffer too: z = 0.84 at 80%.
-        assert suggest(FILTER, *THREE, stock=4, level=0.8).suggested < 35
+        assert suggest(FILTER, *THREE, stock=4, level=0.8).suggested < 39
 
     def test_z_is_the_normal_quantile(self) -> None:
         assert round(dp.z_score(0.9), 4) == 1.2816 and round(dp.z_score(0.5), 4) == 0

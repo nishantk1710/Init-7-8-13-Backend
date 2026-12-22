@@ -13,7 +13,10 @@ instead of one rule for every part.
    ``features.classification``, the Syntetos-Boylan matrix with I07's policy
    cutoffs ADI 1.32 / CV² 0.49) after I07's history gate (5 issue months, 6
    months of history). Below the gate: not enough history.
-3. **Quantity**, less stock on hand and open PO, never below 0:
+3. **Quantity**: the plan for the window, **before** stock on hand and open PO
+   (user review, Dec 2026). A reservation is met from stock and open PO first,
+   so the suggestion is what the window needs, and the reason then says how
+   much of it stock and open PO cover and how much would be a new PR:
 
    Every type plans for the consumption window from the same history months,
    to the same safety level (90%), and never above one year's use (the
@@ -191,12 +194,16 @@ class PatternResult:
     monthly_use: float
     """The average over every history month (24), the basis of the one-year ceiling."""
     held: float
+    """Stock on hand + open PO. Not taken off the suggestion (Dec 2026): the
+    reason says how much of the plan it covers."""
     method: str
     needs_window: bool
     window_months: int | None
     level: float
     suggested: int | None
-    """The number the screen shows and "Use N" locks -- a Lumpy guide too."""
+    """The plan for the window, before stock and open PO -- the number the
+    screen shows; "Use N" locks the smaller of it and the quantity needed. A
+    Lumpy guide too."""
     advisory: bool
     reason: str
     chance: float | None = None
@@ -274,6 +281,20 @@ def _months(n: int) -> str:
     return "month" if n == 1 else "months"
 
 
+def _cover(plan: int, stock: float, open_po: float, *, guide: bool = False) -> str:
+    """The suggestion's last sentences: the plan is before stock and open PO,
+    and how much of it they cover -- the rest would be a new PR."""
+    label = "Guide" if guide else "Suggested"
+    head = f"{label} {plan}: the plan for your window, before stock and open PO."
+    held = stock + open_po
+    if held <= _EPS:
+        return f"{head} No stock or open PO, so all {plan} would be a new PR."
+    covered = min(held, float(plan))
+    pr = plan - held
+    tail = "all of it, so no new PR." if pr <= _EPS else f"{_fmt(covered)} of it, so a new PR for {_fmt(pr)}."
+    return f"{head} Stock {_fmt(stock)} and open PO {_fmt(open_po)} cover {tail}"
+
+
 def suggest(
     series: Sequence[MonthIssue],
     *,
@@ -288,7 +309,9 @@ def suggest(
     classification = classify(values)
     monthly_use = sum(values) / len(values) if values else 0.0
     ceiling = math.floor(monthly_use * COVER_CEILING_MONTHS + _EPS)
-    held = max(0.0, float(stock_on_hand or 0)) + max(0.0, float(open_po_quantity or 0))
+    stock = max(0.0, float(stock_on_hand or 0))
+    open_po = max(0.0, float(open_po_quantity or 0))
+    held = stock + open_po
     w = window_months(window_start, window_end)
     base: dict[str, Any] = {
         "classification": classification,
@@ -327,7 +350,7 @@ def suggest(
         plan = math.ceil(raw - _EPS)
         capped = plan > ceiling
         target = ceiling if capped else plan
-        suggested = max(0, math.floor(target - held + _EPS))
+        suggested = target
         return PatternResult(
             **base, method=AVERAGE, needs_window=False, suggested=suggested, advisory=False,
             raw=raw, ceiling=ceiling, capped=capped, target=target, spread=spread, buffer=buffer,
@@ -338,7 +361,7 @@ def suggest(
                 + (f", plus {_fmt(buffer, 1)} in case use runs higher" if buffer > _EPS else "")
                 + f" ≈ {plan} (about a {_pct(level)} chance of being enough)"
                 + (f", held to one year's use ({ceiling})" if capped else "")
-                + f". Minus {_fmt(held)} in stock or on order = {suggested}."
+                + ". " + _cover(target, stock, open_po)
             ),
         )
 
@@ -352,7 +375,7 @@ def suggest(
         plan = math.ceil(raw - _EPS)
         capped = plan > ceiling
         target = ceiling if capped else plan
-        suggested = max(0, math.floor(target - held + _EPS))
+        suggested = target
         return PatternResult(
             **base, method=ISSUE_MONTHS, needs_window=False, suggested=suggested,
             advisory=False, chance=chance, plan_months=k, typical_size=typical, raw=raw, ceiling=ceiling,
@@ -363,7 +386,7 @@ def suggest(
                 f"of use has a {_pct_down(table[k].cumulative)} chance of being enough ({_pct(level)} needed): "
                 f"{k} × {_fmt(typical, 1)} ≈ {plan}"
                 + (f", held to one year's use ({ceiling})" if capped else "")
-                + f". Minus {_fmt(held)} in stock or on order = {suggested}."
+                + ". " + _cover(target, stock, open_po)
             ),
         )
 
@@ -371,7 +394,7 @@ def suggest(
     largest = max(classification.sizes)
     raw = k * typical
     target = math.ceil(raw - _EPS)
-    suggested = max(0, math.floor(target - held + _EPS))
+    suggested = target
     return PatternResult(
         **base, method=ADVISORY, needs_window=False, suggested=suggested,
         advisory=True, chance=chance, plan_months=k, typical_size=typical, largest_month=largest, raw=raw,
@@ -381,7 +404,7 @@ def suggest(
             f"{_fmt(typical)} at a time but up to {_fmt(largest)} in a month, so amounts are hard to predict. "
             f"Rough guide for your {w}-month window: {k} {_months(k)} of use "
             f"({_pct_down(table[k].cumulative)} chance of being enough) × {_fmt(typical)} = {target}. "
-            f"Minus {_fmt(held)} in stock or on order = {suggested}."
+            + _cover(target, stock, open_po, guide=True)
         ),
     )
 

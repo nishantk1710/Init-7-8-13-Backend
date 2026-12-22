@@ -72,6 +72,7 @@ from app.core.config import Settings, get_settings
 from app.core.logging import get_logger
 from app.initiatives.i13 import demand_pattern
 from app.initiatives.i13.config import get_i13_config
+from app.initiatives.i13.open_po_lines import OpenPoLine, open_po_lines
 from app.initiatives.i13.quantity import QuantitySuggestion, build_quantity_config, suggest
 from app.initiatives.i8.material_number import normalise
 from app.shared.plant_scope import IN_SCOPE_PLANTS, is_in_scope
@@ -153,6 +154,31 @@ class PreviewLine:
     pattern: dict[str, Any] | None = None
     """I13 with I13_QTY_PATTERN_ENABLED: the demand pattern and the months it
     was told from, so the screen sizes the suggestion as the window changes."""
+    open_po_lines: list[OpenPoLine] | None = None
+    """I13 only: every open PO line with its expected date (Dec 2026)."""
+    high_value: dict[str, Decimal | None] | None = None
+    """I13 only: the high-value thresholds the screen flags against --
+    ``item`` (one unit) and ``procurement`` (quantity x unit price), in ZAR."""
+
+
+def high_value_rule(settings: Settings) -> dict[str, Decimal | None] | None:
+    """The two high-value thresholds, or ``None`` when both are off."""
+    item, procurement = settings.i13_high_value_item_zar, settings.i13_high_value_pr_zar
+    if item is None and procurement is None:
+        return None
+    return {"item": item, "procurement": procurement}
+
+
+def _open_po_lines(db: DbSession, material: str, plant: str) -> list[OpenPoLine]:
+    """From the served snapshot -- the same one the assessment read."""
+    from app.initiatives.i13.snapshot import serving_snapshot
+
+    try:
+        snapshot = serving_snapshot(db)
+    except Exception:  # noqa: BLE001 -- information only: the line still previews
+        logger.exception("No snapshot for the open PO lines of %s at %s", material, plant)
+        return []
+    return [] if snapshot is None else open_po_lines(snapshot, material, plant)
 
 
 def pattern_result(assessment, window_start: Any, window_end: Any, settings: Settings):
@@ -255,6 +281,8 @@ def preview(
                     pattern=demand_pattern.as_payload(
                         history.series, history.last_month, settings.i13_qty_pattern_service_level
                     ),
+                    open_po_lines=_open_po_lines(db, routed.material_id, plant),
+                    high_value=high_value_rule(settings),
                 )
             )
             continue
@@ -274,6 +302,8 @@ def preview(
                     window_months=window[2] if window else None,
                 ),
                 price=savings.unit_price(db, routed.material_id, plant),
+                open_po_lines=_open_po_lines(db, routed.material_id, plant),
+                high_value=high_value_rule(settings),
             )
         )
     return lines
@@ -342,6 +372,9 @@ class _Prepared:
     offered: Decimal | None = None
     """The suggestion as the screen showed it (uncapped), fresh -- what a saving
     is measured from. ``None`` against a Lumpy guide: nothing is counted."""
+    gross: bool = False
+    """The suggestion is the plan before stock and open PO (demand pattern,
+    Dec 2026): the saving is in new PR, and no reason is asked below it."""
 
 
 def _decimal(value: str | None, what: str, line_no: int, *, positive: bool = False) -> Decimal:
@@ -355,7 +388,7 @@ def _decimal(value: str | None, what: str, line_no: int, *, positive: bool = Fal
 
 
 def _check_choice(
-    line: LineAnswers, offered: Decimal | None, line_no: int, *, reason_below: bool = True
+    line: LineAnswers, offered: Decimal | None, line_no: int, *, reason_below: bool = True, gross: bool = False
 ) -> Decimal | None:
     """The required quantity, once the lock agrees with it. ``None``: the
     screen sent no required quantity, so there is nothing to measure from.
@@ -363,7 +396,12 @@ def _check_choice(
     "Use suggested" locks the suggestion the screen showed; "Use mine" locks
     the required quantity. Keeping one's own number below the suggestion needs
     a reason, as keeping it above does (the conversation asks that one) --
-    except against a Lumpy guide (``reason_below`` False)."""
+    except against a Lumpy guide (``reason_below`` False).
+
+    ``gross`` (the plan before stock and open PO, Dec 2026): "Use suggested"
+    reserves the smaller of the plan and the quantity needed -- never more than
+    was asked for -- and a number below the plan needs no reason: only one
+    above it does."""
     if line.required_quantity is None or str(line.required_quantity).strip() == "":
         if line.quantity_choice is not None:
             raise RequestError(f"{line.material_id}: enter the quantity you need.", line=line_no)
@@ -384,15 +422,16 @@ def _check_choice(
                 + (" -- mark the line not needed instead." if offered is not None else "."),
                 line=line_no,
             )
-        if final != offered:
+        expected = min(offered, required) if gross else offered
+        if final != expected:
             raise RequestError(
-                f"{line.material_id}: the quantity {final} is not the suggested {offered}.", line=line_no
+                f"{line.material_id}: the quantity {final} is not the suggested {expected}.", line=line_no
             )
     elif final != required:
         raise RequestError(
             f"{line.material_id}: the quantity {final} is not the {required} you entered.", line=line_no
         )
-    elif reason_below and offered is not None and required < offered:
+    elif reason_below and not gross and offered is not None and required < offered:
         if not (line.reason_category and (line.free_text or "").strip()):
             raise RequestError(
                 f"A reason is needed: why {required} rather than the suggested {offered}?", line=line_no
@@ -566,6 +605,7 @@ def create(
         required = offered = None
         saving_basis: Decimal | None = None
         reason_below = True
+        gross = False
         if routed.flow is Flow.I13:
             result = pattern_result(assessment, line.window_start, line.window_end, settings)
             if result is None:
@@ -576,6 +616,7 @@ def create(
                 offered = None if result.suggested is None else Decimal(result.suggested)
                 saving_basis = offered if result.counts_saving else None
                 reason_below = result.reason_required
+                gross = True
             # The lock is checked against the suggestion the screen showed --
             # whether that is still the fresh one is the conflict check below.
             seen = offered
@@ -586,7 +627,7 @@ def create(
                     seen = offered
             elif line.check_seen:
                 seen = None
-            required = _check_choice(line, seen, submitted, reason_below=reason_below)
+            required = _check_choice(line, seen, submitted, reason_below=reason_below, gross=gross)
             if (
                 required is not None
                 and line.reason_category
@@ -603,7 +644,10 @@ def create(
                     }
                 )
         prepared.append(
-            _Prepared(len(prepared) + 1, submitted, line, routed, assessment, required=required, offered=saving_basis)
+            _Prepared(
+                len(prepared) + 1, submitted, line, routed, assessment,
+                required=required, offered=saving_basis, gross=gross,
+            )
         )
 
     if changed:
@@ -724,6 +768,7 @@ def _record_saving(
 
     if (
         not not_needed
+        and not item.gross
         and line.quantity_choice == savings.CHOICE_OWN
         and offered is not None
         and required < offered
@@ -742,7 +787,9 @@ def _record_saving(
         )
 
     price = savings.unit_price(db, session.material_id, session.plant)
-    units = savings.units_saved(required, offered, final, not_needed=not_needed, held=_held(item.assessment))
+    units = savings.units_saved(
+        required, offered, final, not_needed=not_needed, held=_held(item.assessment), gross=item.gross
+    )
     record = QuantitySavingRecord(
         session_id=session.id,
         request_id=request.id,
@@ -907,5 +954,6 @@ __all__ = [
     "preview",
     "recent",
     "suggested_window",
+    "high_value_rule",
     "uncapped_suggestion",
 ]
