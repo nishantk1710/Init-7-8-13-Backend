@@ -162,6 +162,7 @@ def preview(body: PreviewRequest, db: DbDep, settings: SettingsDep) -> PreviewRe
                         **{k: None if v is None else str(v) for k, v in line.high_value.items()}
                     )
                 ),
+                plant_status=line.plant_status,
             )
             for line in lines
         ],

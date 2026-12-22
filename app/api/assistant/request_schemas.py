@@ -85,6 +85,9 @@ class PreviewLineModel(AssistantModel):
     """OAR lines only: every open PO line, earliest expected first."""
     high_value: HighValueModel | None = None
     """OAR lines only: the high-value thresholds; null when both are off."""
+    plant_status: str | None = None
+    """OAR / repairable lines: MARC-MMSTA when set (e.g. "01") -- the material
+    is blocked at this plant and submit refuses the line. Null: not blocked."""
 
 
 class ReasonCategoryModel(AssistantModel):

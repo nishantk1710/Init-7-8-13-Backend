@@ -75,6 +75,7 @@ from app.initiatives.i13.config import get_i13_config
 from app.initiatives.i13.open_po_lines import OpenPoLine, open_po_lines
 from app.initiatives.i13.quantity import QuantitySuggestion, build_quantity_config, suggest
 from app.initiatives.i8.material_number import normalise
+from app.shared.material_scope.blocked import blocked_message, plant_status
 from app.shared.plant_scope import IN_SCOPE_PLANTS, is_in_scope
 
 logger = get_logger(__name__)
@@ -159,6 +160,10 @@ class PreviewLine:
     high_value: dict[str, Decimal | None] | None = None
     """I13 only: the high-value thresholds the screen flags against --
     ``item`` (one unit) and ``procurement`` (quantity x unit price), in ZAR."""
+    plant_status: str | None = None
+    """``i13`` / ``i08``: MARC-MMSTA when set (e.g. ``01``). The material is
+    blocked at this plant: the screen says so and submit refuses the line
+    (app.shared.material_scope.blocked). ``None``: not blocked."""
 
 
 def high_value_rule(settings: Settings) -> dict[str, Decimal | None] | None:
@@ -244,6 +249,8 @@ def preview(
         if not routed.in_scope:
             lines.append(PreviewLine(routed.material_id, plant, "out_of_scope", routed.reason))
             continue
+        # Still OAR / repairable and still assessed; only the reservation is refused.
+        status = plant_status(db, routed.material_id, plant)
 
         try:
             assessment = _assessment_for(
@@ -260,6 +267,7 @@ def preview(
                 PreviewLine(
                     routed.material_id, plant, "i08", routed.reason,
                     facts=facts, unit_exists=assessment.verdict.exists, also_matched=also,
+                    plant_status=status,
                 )
             )
             continue
@@ -283,6 +291,7 @@ def preview(
                     ),
                     open_po_lines=_open_po_lines(db, routed.material_id, plant),
                     high_value=high_value_rule(settings),
+                    plant_status=status,
                 )
             )
             continue
@@ -304,6 +313,7 @@ def preview(
                 price=savings.unit_price(db, routed.material_id, plant),
                 open_po_lines=_open_po_lines(db, routed.material_id, plant),
                 high_value=high_value_rule(settings),
+                plant_status=status,
             )
         )
     return lines
@@ -594,6 +604,11 @@ def create(
         if not routed.in_scope:
             skipped.append({"materialId": routed.material_id, "plant": plant, "kind": "out_of_scope", "reason": routed.reason})
             continue
+        # A material blocked at the plant (MARC-MMSTA) gets no reservation
+        # through the assistant, from any origin, until SAP unblocks it.
+        status = plant_status(db, routed.material_id, plant)
+        if status is not None:
+            raise RequestError(blocked_message(routed.material_id, plant, status), line=submitted)
         try:
             assessment = _assessment_for(
                 db, routed, requested_quantity=None, today=today, settings=settings, i13_config=i13_config
