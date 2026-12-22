@@ -1,9 +1,7 @@
 """OAR identification policy.
 
-**Two conditions (22 Dec 2026).** A material-plant is OAR when its MRP type
-(``MARC.DISMM``) is in the configured list -- ``ND`` and ``PD`` by default -- AND
-its plant material status (``MARC.MMSTA``) is blank. (Until 22 Dec only the first
-held; 21 Nov 2026 dropped the MRP-controller condition.) The
+**One condition (21 Nov 2026).** A material-plant is OAR when its MRP type
+(``MARC.DISMM``) is in the configured list -- ``ND`` and ``PD`` by default. The
 MRP controller (``MARC.DISPO``) plays no part in the rule any more, and a blank
 or missing MRP type is **not** OAR (``blank_means_out_of_scope``), like any code
 not in the list.
@@ -61,8 +59,6 @@ class PredicateField(StrEnum):
     MRP_CONTROLLER = "mrp_controller"
     MATERIAL_STATUS = "material_status"
     MATERIAL_GROUP = "material_group"
-    PLANT_MATERIAL_STATUS = "plant_material_status"
-    """MARC.MMSTA, the plant-specific material status."""
 
 
 class PredicateOperator(StrEnum):
@@ -71,8 +67,6 @@ class PredicateOperator(StrEnum):
     EQUALS = "eq"
     NOT_EQUALS = "ne"
     STARTS_WITH = "starts_with"
-    IS_BLANK = "is_blank"
-    """The field holds nothing (``None`` or only spaces). Takes no values."""
 
 
 class RollupPolicy(StrEnum):
@@ -126,10 +120,6 @@ class ScopePredicate(BaseModel):
             raise ValueError(
                 f"predicate on {self.field} cannot treat blank as both in and out of scope"
             )
-        if self.operator is PredicateOperator.IS_BLANK:
-            if self.values:
-                raise ValueError(f"operator {self.operator} takes no values")
-            return self
         if not self.values:
             raise ValueError(f"predicate on {self.field} needs at least one value")
         single = {PredicateOperator.EQUALS, PredicateOperator.NOT_EQUALS, PredicateOperator.STARTS_WITH}
@@ -140,10 +130,6 @@ class ScopePredicate(BaseModel):
     def evaluate(self, attributes: MaterialAttributes) -> ScopeDecision:
         """Apply this predicate to one material-plant."""
         raw = getattr(attributes, self.field.value)
-        if self.operator is PredicateOperator.IS_BLANK:
-            # Blank is the answer being asked for, so it is decided here and never UNKNOWN.
-            blank = raw is None or not raw.strip()
-            return ScopeDecision.IN_SCOPE if blank else ScopeDecision.OUT_OF_SCOPE
         if self.blank_means_out_of_scope and (raw is None or not raw.strip()):
             return ScopeDecision.OUT_OF_SCOPE
         if raw is None:
@@ -233,15 +219,12 @@ def current_oar_policy() -> OarPolicy:
                 values=tuple(sorted(get_settings().i7_oar_mrp_type_set)),
                 blank_means_out_of_scope=True,
             ),
-            # 2026-12-22: and the plant's material status (MARC.MMSTA) must be blank.
-            ScopePredicate(field=PredicateField.PLANT_MATERIAL_STATUS, operator=PredicateOperator.IS_BLANK),
         ),
         rollup=None,
         confirmed=False,
         notes=(
-            "MRP type (DISMM) in the configured list (ND, PD) AND plant material status "
-            "(MMSTA) blank is OAR -- the I13 ruling of 2026-11-21 for the MRP type, applied "
-            "to I07 through its own setting, plus the MMSTA check added 2026-12-22. A blank "
+            "MRP type (DISMM) in the configured list (ND, PD) is OAR -- the I13 "
+            "ruling of 2026-11-21, applied to I07 through its own setting. A blank "
             "MRP type is not OAR; DISPO is not read. Roll-up policy still pending "
             "team-lead confirmation."
         ),

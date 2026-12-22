@@ -156,7 +156,7 @@ class TestOdataFill:
         assert extract._marc_gaps(session=None) == list(extract.MRP_FIELDS_FROM_ODATA)
 
     def test_a_workbook_marc_takes_nothing_from_odata(self, monkeypatch) -> None:
-        workbook = ["material", "plant", "mrp_type", "plant_material_status", "planned_deliv_time", "reorder_point",
+        workbook = ["material", "plant", "mrp_type", "planned_deliv_time", "reorder_point",
                     "safety_stock", "maximum_stock_level", "df_at_plant_level"]
         monkeypatch.setattr(extract, "_columns", lambda session, table: workbook)
 

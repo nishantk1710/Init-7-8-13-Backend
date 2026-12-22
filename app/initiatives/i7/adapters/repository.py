@@ -111,7 +111,6 @@ def _build_attributes(
             material_row.description if material_row else None,
         ),
         mrp_type=plant_row.mrp_type,
-        plant_material_status=plant_row.plant_material_status,
         mrp_controller=plant_row.mrp_controller,
         material_status=material_row.material_status if material_row else None,
         external_material_group=(

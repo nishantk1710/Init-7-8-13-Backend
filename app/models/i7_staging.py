@@ -189,8 +189,6 @@ class StagedMaterialPlant(Base):
     app_plant_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     mrp_type: Mapped[str | None] = mapped_column(String(8), nullable=True, index=True)
-    plant_material_status: Mapped[str | None] = mapped_column(String(8), nullable=True)
-    """MARC.MMSTA. NULL means blank (the OAR rule needs it blank) -- also what a row staged before this column existed holds."""
     """DISMM. Blank means "not maintained" -- unknown, not "not OAR"."""
 
     mrp_controller: Mapped[str | None] = mapped_column(String(8), nullable=True)

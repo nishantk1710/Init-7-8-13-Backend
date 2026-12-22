@@ -71,7 +71,7 @@ as if it had passed it."""
 
 OAR_ELIGIBILITY_AND_MARK = "a"
 """Appended straight after the base version of every OAR row (``i07-recommendation-8a``): from 2026-12-22 conversion eligibility
-needs usage AND criticality (it was an OR) and the OAR scope also needs MMSTA blank, so a row stored under the old rules is never
+needs usage AND criticality (it was an OR), so a row stored under the old rules is never
 reused as if made under the new ones. One character, because ``formula_version`` is 64 wide and the longest identity
 (no safety stock + a sizing method) is 63 with it. Stock-item rows are untouched."""
 

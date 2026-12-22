@@ -176,7 +176,7 @@ Separate from OAR identification. The rule in force (formula version
 `i07-recommendation-5`, rule change of 2026-10-19):
 
 ```
-ConversionEligible = OarMaterialPlant                 -- Stage 1: MARC.DISMM in {ND, PD} AND MARC.MMSTA blank
+ConversionEligible = OarMaterialPlant                 -- Stage 1: MARC.DISMM in {ND, PD}
                  AND NOT Obsolete                     -- OBSOLETE is never eligible
                  AND ConsumptionCount12M > 4          -- 5 or more net issue transactions
                  AND Criticality in {CRITICAL, IMPACT, INSURANCE}
@@ -184,7 +184,7 @@ ConversionEligible = OarMaterialPlant                 -- Stage 1: MARC.DISMM in 
 
 **Both conditions are needed (rule change of 2026-12-22).** It was an OR from 2026-10-19 (usage alone, or a qualifying criticality alone), and
 an AND before that (`i07-recommendation-4`, which produced zero eligible OAR materials on the October extract); the usage window is now 12 months.
-The OAR scope also needs the plant material status (`MARC.MMSTA`) blank, as well as the MRP type. OAR rows carry an `a` after the base formula version
+OAR rows carry an `a` after the base formula version
 (`i07-recommendation-8a`) so a row stored under the old rules is never reused; stock-item rows are untouched.
 
 **Every Stage 1 OAR material-plant is evaluated, on both paths.** History

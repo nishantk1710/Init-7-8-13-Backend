@@ -511,8 +511,7 @@ def test_the_migrations_create_exactly_the_model_table_and_are_the_only_head():
     assert script.get_revision("a4d7f1c82e35").down_revision == "f3c9e5a71b24"
     assert script.get_revision("b5e8a2d93f46").down_revision == "a4d7f1c82e35"
     (head,) = script.get_heads()
-    assert script.get_revision("c6f9b3a1d742").down_revision == "b5e8a2d93f46"
-    assert head == "c6f9b3a1d742"
+    assert head == "b5e8a2d93f46"
 
 
 def test_an_existing_artifact_row_gets_backtest_only_false_from_the_migration():
