@@ -93,7 +93,7 @@ def listed(engine, **filters):
 
 
 def test_an_eligible_material_that_cannot_be_sized_is_listed_as_not_evaluable_with_its_reason(engine, gen):
-    eligible = feature_row(sap_material_number="ELIGIBLE", criticality="NORMAL", history_status="COLD_START", oar_history_tier="TOO_NEW",
+    eligible = feature_row(sap_material_number="ELIGIBLE", criticality="CRITICAL", history_status="COLD_START", oar_history_tier="TOO_NEW",
                            oar_window_months=3, consumption_count_12m=9)
     hidden = feature_row(sap_material_number="NOT_ELIGIBLE", criticality="NORMAL", history_status="COLD_START", oar_history_tier="TOO_NEW",
                          oar_window_months=3, consumption_count_12m=1)
@@ -127,30 +127,6 @@ def test_a_critical_part_with_no_or_too_little_history_gets_no_value_and_no_revi
             assert (row.status, row.blocking_reason) == ("NOT_EVALUABLE", "INSUFFICIENT_HISTORY"), (method, material)
             assert row.recommended_rop is None and row.recommended_max_stock is None
             assert row.sizing_method_used == method
-
-
-def test_the_eligible_no_history_filter_finds_exactly_the_eligible_parts_with_no_consumption_history(engine, gen):
-    """CRIT_NONE: eligible (critical) and no consumption history at all.  CRIT_NEW: eligible but it has some history (too new).
-    NORMAL_RICH: eligible and sized.  The filter is ELIGIBLE and history status NO_HISTORY: nothing else."""
-    rows = [
-        critical_no_history(),
-        critical_no_history("CRIT_NEW", history_status="COLD_START", oar_history_tier="TOO_NEW", oar_window_months=3, consumption_count_12m=2),
-        feature_row(sap_material_number="NORMAL_RICH", criticality="NORMAL", consumption_count_12m=9),
-    ]
-    gen(policy(), rows)
-    assert set(listed(engine)) == {"CRIT_NONE", "CRIT_NEW", "NORMAL_RICH"}
-    assert set(listed(engine, conversion_eligibility="ELIGIBLE")) == {"CRIT_NONE", "CRIT_NEW", "NORMAL_RICH"}
-    assert set(listed(engine, conversion_eligibility="ELIGIBLE_NO_HISTORY")) == {"CRIT_NONE"}
-    assert set(listed(engine, conversion_eligibility="NOT_ELIGIBLE")) == set()
-
-
-def test_under_similarity_an_eligible_part_with_no_history_is_sized_from_similar_materials_and_the_filter_finds_it(engine, gen):
-    """The similarity path is unchanged: the business wants critical parts with no usage sized from similar materials."""
-    row = oar_row("NO_HISTORY", sap_material_number="4000000001", feature_run_id=11, oar_run_id=7)
-    gen(policy("similarity"), [], oar_rows=[row])
-    shown = listed(engine, conversion_eligibility="ELIGIBLE_NO_HISTORY")
-    item = shown.get("4000000001")
-    assert item is not None and item.conversion_eligibility == "ELIGIBLE" and item.status != "NOT_EVALUABLE"
 
 
 # --- switching the method -----------------------------------------------------------------------------------------------

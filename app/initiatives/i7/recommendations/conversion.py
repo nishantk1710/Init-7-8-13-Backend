@@ -5,11 +5,11 @@ The rule in force::
     ConversionEligible =
         OarMaterialPlant                      -- Stage 1: MARC.DISMM in {ND, PD}
     AND NOT Obsolete                          -- OBSOLETE is never eligible
-    AND (    ConsumptionCount6M > 4
-          OR Criticality in {CRITICAL, IMPACT, INSURANCE} )
+    AND ConsumptionCount12M > 4               -- net issue transactions, 5 or more
+    AND Criticality in {CRITICAL, IMPACT, INSURANCE}
 
-Either trigger on its own is enough; the scope and OBSOLETE checks are gates
-that always apply.
+Both the usage condition and the criticality condition must hold (it was an OR
+until 2026-12-22); the scope and OBSOLETE checks are gates that always apply.
 
 Identification and conversion are separate decisions. This module never
 re-derives OAR status: it reads the Stage 1 verdict (``MaterialFeature.oar_scope``).
@@ -19,9 +19,10 @@ builder does not call this for it.
 
 **Three-valued logic.** Each condition answers True, False or ``None`` (cannot
 be determined). A gate that definitely fails makes the verdict NOT_ELIGIBLE
-whatever else is missing. Otherwise one trigger that definitely holds is
-enough; only when no trigger holds and one of them could not be determined is
-the verdict UNKNOWN -- missing data is never read as "does not qualify".
+whatever else is missing, and so does either condition that definitely fails.
+ELIGIBLE needs both conditions to definitely hold; if neither fails but one
+could not be determined the verdict is UNKNOWN -- missing data is never read
+as "does not qualify".
 
 **What is counted.** ``ConsumptionCount`` (trailing ``consumption_count_months``: 12 at present; 6 from 2026-10-22 to 2026-11-09) is a transaction-level count --
 MSEG issue movements (201/261) minus reversal movements (202/262), trailing 12
@@ -137,7 +138,7 @@ def evaluate(
     policy: ConversionTriggerPolicy,
     oar_scope: str | None,
 ) -> ConversionDecision:
-    """The scope and OBSOLETE gates, then the OR of usage and criticality.
+    """The scope and OBSOLETE gates, then the AND of usage and criticality.
 
     ``oar_scope`` is Stage 1's stored verdict (a ``ScopeDecision`` value).
     ``consumption_count_12m`` must be the MSEG transaction count (see the
@@ -169,23 +170,22 @@ def evaluate(
             ConversionEligibility.NOT_ELIGIBLE, ConversionTrigger.NONE, " ".join(failed_gates)
         )
 
-    if count_met is False and tier_met is False:
-        return decision(
-            ConversionEligibility.NOT_ELIGIBLE,
-            ConversionTrigger.NONE,
-            f"{count_detail} {tier_detail}",
-        )
+    # AND: one definite failure is enough to say no, whatever the other says.
+    failed = [
+        detail for met, detail in ((count_met, count_detail), (tier_met, tier_detail)) if met is False
+    ]
+    if failed:
+        if len(failed) == 1:
+            failed.append("It needs both enough usage and a qualifying criticality level.")
+        return decision(ConversionEligibility.NOT_ELIGIBLE, ConversionTrigger.NONE, " ".join(failed))
 
     undetermined_gates = [detail for met, detail in gates if met is None]
-    fired = [detail for met, detail in ((count_met, count_detail), (tier_met, tier_detail)) if met]
-    if fired and not undetermined_gates:
-        if count_met and tier_met:
-            trigger = ConversionTrigger.CONSUMPTION_AND_CRITICALITY
-        elif count_met:
-            trigger = ConversionTrigger.CONSUMPTION_FREQUENCY
-        else:
-            trigger = ConversionTrigger.PRODUCTION_IMPACT
-        return decision(ConversionEligibility.ELIGIBLE, trigger, " ".join(fired))
+    if count_met and tier_met and not undetermined_gates:
+        return decision(
+            ConversionEligibility.ELIGIBLE,
+            ConversionTrigger.CONSUMPTION_AND_CRITICALITY,
+            f"{count_detail} {tier_detail}",
+        )
 
     undetermined = undetermined_gates + [
         detail

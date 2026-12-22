@@ -416,6 +416,7 @@ _ATTRIBUTE_SQL = """
     SELECT u.sap_material_number,
            u.sap_plant_code,
            p.mrp_type,
+           p.plant_material_status,
            p.mrp_controller,
            p.current_safety_stock,
            p.current_reorder_point,
@@ -1007,6 +1008,7 @@ def _build_one(
     attributes = MaterialAttributes(
         key=key,
         mrp_type=row.mrp_type,
+        plant_material_status=getattr(row, "plant_material_status", None),
         mrp_controller=row.mrp_controller,
         material_status=row.material_status,
     )

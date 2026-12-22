@@ -611,7 +611,7 @@ def _mara_created_on_available(session: Session) -> bool:
 # stock comparison wrong for exactly the materials somebody had bothered to
 # maintain. A blank or unreadable value still stages as NULL, never 0.
 _MATERIAL_PLANT_SQL = """
-    SELECT material, plant, mrp_type, mrp_controller, planned_deliv_time,
+    SELECT material, plant, mrp_type, plant_material_status, mrp_controller, planned_deliv_time,
            reorder_point, safety_stock, maximum_stock_level, df_at_plant_level
       FROM n_marc
 """
@@ -620,6 +620,7 @@ _MATERIAL_PLANT_SQL = """
 # property that carries each. Used only for a label raw_marc does not have.
 MRP_FIELDS_FROM_ODATA: dict[str, str] = {
     "mrp_type": "Dismm",
+    "plant_material_status": "Mmsta",
     "planned_deliv_time": "Plifz",
     "reorder_point": "Minbe",
     "maximum_stock_level": "Mabst",
@@ -726,6 +727,9 @@ def _stage_material_plants(
 ) -> int:
     gaps = _marc_gaps(session)
     from_odata = _odata_mrp_fields(session, gaps)
+    if "plant_material_status" in gaps and not any(v.get("plant_material_status") for v in from_odata.values()):
+        # Not an error (it may truly be blank everywhere), but worth saying: with no MMSTA at all the OAR rule's blank check passes for every part.
+        logger.warning("MMSTA (plant material status) is not in raw_marc and OData supplies none: every material-plant stages it blank.")
     source_table = f"n_marc+{ODATA_MATERIAL_PLANT}" if from_odata else "n_marc"
     scope = policy.plant_scope
     skipped_out_of_scope = [0]
@@ -791,6 +795,8 @@ def _stage_material_plants(
                 # real state, and the OAR policy -- not the adapter -- decides
                 # what it means.
                 "mrp_type": clean(values["mrp_type"]),
+                # MMSTA, as found; blank stays NULL. The OAR rule needs it blank.
+                "plant_material_status": _upper(clean(values["plant_material_status"])),
                 # DISPO, upper-cased so the OAR predicate matches the way I13's
                 # classify_material_scope does (trim + upper). Blank stays NULL.
                 "mrp_controller": _upper(clean(values["mrp_controller"])),
@@ -1062,7 +1068,7 @@ def _months_before(month: date, months: int) -> date:
 
 
 def _oar_material_plants(session: Session) -> set[tuple[str, str]]:
-    """The staged material-plants the OAR rule puts in scope (MRP type in ``I7_OAR_MRP_TYPES``; blank is not OAR).
+    """The staged material-plants the OAR rule puts in scope (MRP type in ``I7_OAR_MRP_TYPES`` and MMSTA blank).
 
     The rule is the one the feature build applies (``policy.oar.current_oar_policy`` through ``oar_flags.is_oar``), read
     from the MRP type this run has just staged.
@@ -1072,11 +1078,11 @@ def _oar_material_plants(session: Session) -> set[tuple[str, str]]:
 
     policy = current_oar_policy()
     found: set[tuple[str, str]] = set()
-    for material, plant, mrp_type in _read(
+    for material, plant, mrp_type, mmsta in _read(
         session,
-        "SELECT sap_material_number, sap_plant_code, mrp_type FROM i7_staged_material_plant WHERE is_active = 1",
+        "SELECT sap_material_number, sap_plant_code, mrp_type, plant_material_status FROM i7_staged_material_plant WHERE is_active = 1",
     ):
-        if is_oar(policy, mrp_type):
+        if is_oar(policy, mrp_type, mmsta):
             found.add((material, plant))
     return found
 

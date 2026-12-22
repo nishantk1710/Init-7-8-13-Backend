@@ -69,6 +69,12 @@ OAR_HISTORY_GATE_SUFFIX = "+oar-hist-gate"
 stored before the gate (which may carry similarity values for a COLD_START / NO_HISTORY material) is never reused
 as if it had passed it."""
 
+OAR_ELIGIBILITY_AND_MARK = "a"
+"""Appended straight after the base version of every OAR row (``i07-recommendation-8a``): from 2026-12-22 conversion eligibility
+needs usage AND criticality (it was an OR) and the OAR scope also needs MMSTA blank, so a row stored under the old rules is never
+reused as if made under the new ones. One character, because ``formula_version`` is 64 wide and the longest identity
+(no safety stock + a sizing method) is 63 with it. Stock-item rows are untouched."""
+
 OAR_SIZING_SUFFIX = "+oar-size:"
 """Starts the identity suffix of an OAR row sized by ``oar_statistic`` or ``oar_model`` (see :func:`sizing_identity`)."""
 
@@ -110,11 +116,8 @@ def recommendation_formula_version_for(is_oar: bool | None, policy) -> str:
     ``RECOMMENDATION_FORMULA_VERSION``; deactivated, it carries a suffix, so a row made under one setting is never
     reused under the other and old rows keep the label they were written with."""
     if is_oar:
-        version = (
-            RECOMMENDATION_FORMULA_VERSION
-            if policy.safety_stock.oar_enabled
-            else RECOMMENDATION_FORMULA_VERSION + OAR_NO_SAFETY_STOCK_SUFFIX
-        )
+        base = RECOMMENDATION_FORMULA_VERSION + OAR_ELIGIBILITY_AND_MARK
+        version = base if policy.safety_stock.oar_enabled else base + OAR_NO_SAFETY_STOCK_SUFFIX
         sizing = sizing_identity(policy)
         if sizing:
             # Own-usage sizing has no history gate (it has Section D), so the gate suffix does not apply.

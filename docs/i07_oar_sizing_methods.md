@@ -300,11 +300,10 @@ similar materials, exactly as it does today.
 | MISSING_DATA | NOT_EVALUABLE, `INCOMPLETE_HISTORY_WINDOW` (a data problem to show). |
 | OBSOLETE | Never eligible, unchanged. |
 
-**How the team finds these parts.** On the Recommendations page, the Min-Max conversion filter has a value **"Eligible, no consumption history"**
-(`conversion_eligibility=ELIGIBLE_NO_HISTORY` on the list and its Excel export): conversion verdict ELIGIBLE and history status `NO_HISTORY` (no consumption rows at all). Such a part
-is listed even though it has no value (an ELIGIBLE row is never hidden), so the filter shows exactly the parts the own-usage methods leave without a value. Under `similarity` the same filter
-shows the parts that were sized from similar materials. "Too new" parts (some, but too little, history) are eligible and listed but are not "no consumption history", so the filter does not
-include them; they re-evaluate on their own.
+**Parts with no usable history.** Since 2026-12-22 a part is eligible only with usage above the threshold **and** a qualifying criticality, so a part with no consumption at all
+is not eligible; "too new" parts (some, but too little, history) can still be eligible and are listed with no value and `INSUFFICIENT_HISTORY`, and re-evaluate on their own.
+The Min-Max conversion filter on the Recommendations page offers only **Eligible** and **Not eligible** (the earlier "Eligible, no consumption history" value is gone; the API
+rejects `ELIGIBLE_NO_HISTORY`).
 
 When the method is `similarity`, today's behaviour (including the history gate) is kept exactly.
 
@@ -325,7 +324,7 @@ LightGBM --> SBA or SES (by pattern) --> oar_statistic --> no-history handling (
 | `oar_statistic` | RICH | INTERMITTENT | any | B2 compound-Poisson | Size |
 | `oar_statistic` | RICH | LUMPY | any | B3 Monte Carlo (else B2) | Size |
 | `oar_statistic` | SPARSE | any | any | B2 | Size |
-| `oar_statistic` or `oar_model` | NONE, TOO_NEW | any | any | none | No value, `INSUFFICIENT_HISTORY`; stays OAR; found with the "Eligible, no consumption history" filter |
+| `oar_statistic` or `oar_model` | NONE, TOO_NEW | any | any | none | No value, `INSUFFICIENT_HISTORY`; stays OAR |
 | `oar_statistic` or `oar_model` | MISSING_DATA | any | any | none | NOT_EVALUABLE |
 | `oar_model` (auto) | RICH, 12+ months | SMOOTH, ERRATIC | any | SES | Size |
 | `oar_model` (auto) | RICH | INTERMITTENT, LUMPY | any | SBA | Size |
@@ -518,7 +517,7 @@ Decisions taken where the spec was silent, to confirm:
 **Removed after Phase 6 (decision, 2026-12).** Phase 6 first built a criticality review: a `CRITICALITY_REVIEW` row, a reviewer's choice of Normal or an insurance minimum, a
 `DOWNGRADE_RECOMMENDED` ("Closed") status, a decisions table, a roles setting and a list and Excel export of criticality changes for SAP. All of it has been taken out, from the code, the
 tables, the migrations, the API and the app, and the open pull requests were updated instead of adding a second migration. What replaces it is in section 8: the own-usage methods do not size a part
-with no usable history, and the Min-Max conversion filter **"Eligible, no consumption history"** finds those parts. `similarity` still sizes them from similar materials.
+with no usable history, `similarity` still sizes them from similar materials. (The "Eligible, no consumption history" filter added here was removed on 2026-12-22.)
 
 ### Visibility and switching
 
@@ -530,18 +529,17 @@ with no usable history, and the Min-Max conversion filter **"Eligible, no consum
 | Endpoint | What it does |
 | --- | --- |
 | `GET /recommendations/{id}` | New `sizing` block (OAR rows): method requested and used, model, fallback chain, tier, pattern, lead-time source, flags, the reason in plain words by method, key trace values, shadow results, and `show_donors` (true for similarity only). Also `sizing_method_used` and `sizing_review_flags` on the list items and the detail. |
-| `GET /recommendations` and `/recommendations/export` | `conversion_eligibility` accepts a new value, `ELIGIBLE_NO_HISTORY`: verdict ELIGIBLE and history status `NO_HISTORY`. |
+| `GET /recommendations` and `/recommendations/export` | `conversion_eligibility` takes `ELIGIBLE`, `NOT_ELIGIBLE` or `UNKNOWN` (the `ELIGIBLE_NO_HISTORY` value added earlier was removed on 2026-12-22). |
 | `GET /sizing-method` | Admin only: the method and its switches in force. |
 | `GET /recommendations/export` | The OAR layout (`OAR_COLUMNS`) adds eight columns after the existing ones: Sizing Method, Sizing Method Requested, Sizing Model, Sizing Fallback, History Tier, Demand Pattern, Lead Time Source, Review Flags. The Stock item layout, and the Min-Max to OAR export (which shares `CONVERSION_COLUMNS`), are unchanged. |
 
 ### App (`Frontend/Init-7-8-13-Frontend`, `src/features/initiative-7`)
 
 The review panel gains a "How this was sized" card (method and model, the backend's reason for non-similarity rows, the fallback chain, flag badges with their plain meaning, key values, the shadow comparison); the similar-materials list shows only when `sizing.show_donors`.
-The Min-Max conversion filter gains "Eligible, no consumption history". An Admin sees a read-only line with the active sizing method.
+The Min-Max conversion filter keeps Eligible and Not eligible. An Admin sees a read-only line with the active sizing method.
 
 ### To confirm
 
-- The "no consumption history" filter means history status `NO_HISTORY` (no consumption rows at all). A part with some history but too little (TOO_NEW) is eligible and listed but is not matched by it.
 - Under `oar_statistic` or `oar_model` these parts have no value until they have usage; whether the business wants a default for them (an insurance minimum, for example) is open question 2.
 
 

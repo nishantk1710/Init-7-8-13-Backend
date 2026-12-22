@@ -111,22 +111,27 @@ def _part_why_it_can_move(built: "BuiltRecommendation") -> str:
     word = _criticality_word(built.criticality)
     sentences: list[str] = []
     if getattr(c.eligibility, "value", str(c.eligibility)) == "ELIGIBLE":
-        if trigger in ("CONSUMPTION_FREQUENCY", "CONSUMPTION_AND_CRITICALITY") and uses is not None:
+        # Both must hold (usage AND criticality), so an eligible part states both.
+        if uses is not None:
             needs = f" A part needs more than {threshold} uses in that time to qualify." if threshold is not None else ""
             sentences.append(f"This part is used often: {uses} times in {period}.{needs}")
-        if trigger in ("PRODUCTION_IMPACT", "CONSUMPTION_AND_CRITICALITY"):
-            sentences.append(
-                f"This part is marked {word}, so it qualifies even with little use." if word
-                else "Its criticality qualifies it even with little use."
-            )
+        sentences.append(
+            f"It is also marked {word}, which is a level that qualifies." if word
+            else "Its criticality is also a level that qualifies."
+        )
         if not sentences:
             sentences.append(c.detail)
         return " ".join(sentences)
     if uses is not None and threshold is not None:
-        return (
-            f"This part does not qualify for Min-Max ordering at the moment: it was used {uses} times in {period} "
-            f"(more than {threshold} are needed) and its criticality does not qualify it on its own."
-        )
+        crit = f"marked {word}" if word else "not marked with a qualifying level"
+        short = uses <= threshold
+        if c.production_impact is False and short:
+            why = f"it was used {uses} times in {period} (more than {threshold} are needed) and it is {crit}, which does not qualify"
+        elif short:
+            why = f"it was used only {uses} times in {period} (more than {threshold} are needed)"
+        else:
+            why = f"it is {crit}, which is not a level that qualifies, even though it was used {uses} times in {period}"
+        return f"This part does not qualify for Min-Max ordering at the moment: it needs both enough use and a qualifying criticality level, and {why}."
     return c.detail
 
 

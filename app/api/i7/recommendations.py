@@ -216,9 +216,6 @@ def _not_smooth():
 PRE_WORKFLOW_STATUSES = ("NOT_EVALUABLE", "READY_FOR_REVIEW")
 """Statuses of a recommendation nobody has acted on. A row in any other status is in (or through) the approval chain."""
 
-ELIGIBLE_NO_HISTORY = "ELIGIBLE_NO_HISTORY"
-"""A ``conversion_eligibility`` filter value that is not a stored verdict: ELIGIBLE and ``history_status`` NO_HISTORY."""
-
 HISTORY_VISIBLE_STATUSES = ("SUFFICIENT", "NO_HISTORY", "MISSING_DATA")
 """``history_status`` values whose OAR rows the application lists. COLD_START is not one of them. MISSING_DATA (the history
 window is unusable) is listed, as NOT_EVALUABLE with its reason: hiding it would hide a data problem that blocks every row."""
@@ -362,13 +359,7 @@ def _apply_filters(
         statement = statement.where(Recommendation.is_oar == is_oar)
     if confidence is not None:
         statement = statement.where(Recommendation.confidence == confidence)
-    if conversion_eligibility == ELIGIBLE_NO_HISTORY:
-        # Eligible for Min-Max conversion (by the rule) but with no consumption history at all: no sized values to show, and nothing to size
-        # from. Found here so the team can look at exactly these materials. ``similarity`` can still give them values from similar materials.
-        statement = statement.where(
-            Recommendation.conversion_eligibility == "ELIGIBLE", Recommendation.history_status == "NO_HISTORY"
-        )
-    elif conversion_eligibility is not None:
+    if conversion_eligibility is not None:
         statement = statement.where(Recommendation.conversion_eligibility == conversion_eligibility)
     if actionable:
         statement = statement.where(_actionable())
@@ -791,11 +782,8 @@ def list_recommendations(
         ),
     ] = None,
     conversion_eligibility: Annotated[
-        Literal["ELIGIBLE", "NOT_ELIGIBLE", "UNKNOWN", "ELIGIBLE_NO_HISTORY"] | None,
-        Query(
-            description="The OAR -> Min-Max conversion decision. A recommendation with no decision (not OAR) matches none. "
-            "ELIGIBLE_NO_HISTORY: eligible for conversion but with no consumption history (history status NO_HISTORY)."
-        ),
+        Literal["ELIGIBLE", "NOT_ELIGIBLE", "UNKNOWN"] | None,
+        Query(description="The OAR -> Min-Max conversion decision. A recommendation with no decision (not OAR) matches none."),
     ] = None,
     consumption_above_threshold: Annotated[
         bool | None,
@@ -963,7 +951,7 @@ def export_recommendations(
     status_group: Literal["Pending Review", "In Approval", "Returned", "Approved", "Rejected", "Implemented"] | None = None,
     risk: Literal["critical", "high", "medium", "low"] | None = None,
     demand_type: Annotated[Literal["oar", "declining", "normal", "stock_item"] | None, Query(alias="type")] = None,
-    conversion_eligibility: Literal["ELIGIBLE", "NOT_ELIGIBLE", "UNKNOWN", "ELIGIBLE_NO_HISTORY"] | None = None,
+    conversion_eligibility: Literal["ELIGIBLE", "NOT_ELIGIBLE", "UNKNOWN"] | None = None,
     consumption_above_threshold: bool | None = None,
     actionable: bool | None = None,
     has_recommended: bool | None = None,

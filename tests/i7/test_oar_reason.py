@@ -48,7 +48,7 @@ def drive_key_row(series=SERIES, **overrides) -> SimpleNamespace:
     values = [float(v) for v in series if v > 0]
     total = sum(series)
     base = dict(
-        sap_material_number="5000012345", sap_plant_code="1300", history_status="SUFFICIENT", criticality="NORMAL",
+        sap_material_number="5000012345", sap_plant_code="1300", history_status="SUFFICIENT", criticality="CRITICAL",
         non_zero_periods=len(values), consumption_count_12m=19, demand_class="INTERMITTENT", feature_run_id=11, oar_scope="IN_SCOPE",
         current_safety_stock=D(0), current_reorder_point=D(0), current_maximum_stock=D(0), unit_price=D(149068),
         lead_time_days=D(40), planned_delivery_time_days=40,
@@ -73,7 +73,7 @@ def drive_key(pol=None, series=SERIES, **overrides) -> BuiltRecommendation:
 
 
 DRIVE_KEY_REASON = (
-    "This part is used often: 19 times in the last 12 months. A part needs more than 4 uses in that time to qualify.\n"
+    "This part is used often: 19 times in the last 12 months. A part needs more than 4 uses in that time to qualify. It is also marked Critical, which is a level that qualifies.\n"
     "We worked this out from its last 24 months of use: it was needed in 8 of those months (32 issues), about every 3 months, about 12 units "
     "at a time. Lead time is 40 days. One month was unusually large (24 units in Aug 2025). A reorder point of 15 should cover about 8.5 out "
     "of 10 cases while waiting for a delivery.\n"
@@ -163,12 +163,17 @@ def test_why_it_can_move_names_the_real_trigger():
         built = drive_key()
         return oar_reason._part_why_it_can_move(dataclasses.replace(built, conversion=ConversionDecision(**base)))
 
-    assert part_one() == "This part is used often: 19 times in the last 12 months. A part needs more than 4 uses in that time to qualify."
-    assert part_one(trigger=ConversionTrigger.PRODUCTION_IMPACT, consumption_count_12m=1) == "This part is marked Normal, so it qualifies even with little use."
+    assert part_one() == (
+        "This part is used often: 19 times in the last 12 months. A part needs more than 4 uses in that time to qualify. "
+        "It is also marked Critical, which is a level that qualifies."
+    )
     both = part_one(trigger=ConversionTrigger.CONSUMPTION_AND_CRITICALITY)
-    assert both.startswith("This part is used often: 19 times") and both.endswith("so it qualifies even with little use.")
-    refused = part_one(eligibility=ConversionEligibility.NOT_ELIGIBLE, trigger=ConversionTrigger.NONE, consumption_count_12m=2)
-    assert refused.startswith("This part does not qualify for Min-Max ordering at the moment: it was used 2 times in the last 12 months (more than 4 are needed)")
+    assert both.startswith("This part is used often: 19 times") and both.endswith("which is a level that qualifies.")
+    too_little = part_one(eligibility=ConversionEligibility.NOT_ELIGIBLE, trigger=ConversionTrigger.NONE, consumption_count_12m=2, production_impact=True)
+    assert too_little.startswith("This part does not qualify for Min-Max ordering at the moment: it needs both enough use and a qualifying criticality level")
+    assert "used only 2 times in the last 12 months (more than 4 are needed)" in too_little
+    wrong_tier = part_one(eligibility=ConversionEligibility.NOT_ELIGIBLE, trigger=ConversionTrigger.NONE, production_impact=False)
+    assert "which is not a level that qualifies, even though it was used 19 times" in wrong_tier
 
 
 def test_the_maximum_says_one_usual_order_when_that_is_what_set_it():

@@ -44,6 +44,10 @@ class MaterialAttributes(BaseModel):
     material-plant, which is *not* OAR. Like ``mrp_type`` this reports what SAP
     holds -- the meaning belongs to the policy."""
 
+    plant_material_status: str | None = None
+    """MARC.MMSTA, the plant-specific material status. The OAR rule needs it blank (``None`` or spaces);
+    any code in it takes the material-plant out of OAR. Not MARA.MSTAE (``material_status`` below)."""
+
     material_status: str | None = None
     """MARA.MSTAE. ``'01'`` marks an obsolete material and excludes it from OAR
     under the current rule; that comparison lives in the policy, not here."""

@@ -69,9 +69,45 @@ def test_mrp_type_alone_determines_oar_regardless_of_material_status():
     assert decision is ScopeDecision.IN_SCOPE
 
 
-def test_the_active_rule_is_the_mrp_type_predicate_only():
+def test_the_active_rule_is_the_mrp_type_and_the_plant_material_status():
     policy = current_oar_policy()
-    assert [p.field for p in policy.predicates] == [PredicateField.MRP_TYPE]
+    assert [p.field for p in policy.predicates] == [PredicateField.MRP_TYPE, PredicateField.PLANT_MATERIAL_STATUS]
+
+
+@pytest.mark.parametrize("mmsta", [None, "", "  "])
+def test_a_blank_plant_material_status_keeps_an_nd_or_pd_part_in_oar(mmsta):
+    policy = current_oar_policy()
+    for mrp in ("ND", "PD"):
+        assert policy.evaluate(attributes(mrp_type=mrp, plant_material_status=mmsta)) is ScopeDecision.IN_SCOPE
+
+
+@pytest.mark.parametrize("mmsta", ["Z1", "01", "X"])
+def test_any_plant_material_status_takes_the_part_out_of_oar(mmsta):
+    policy = current_oar_policy()
+    assert policy.evaluate(attributes(mrp_type="ND", plant_material_status=mmsta)) is ScopeDecision.OUT_OF_SCOPE
+
+
+def test_a_blank_plant_material_status_does_not_make_a_non_nd_pd_part_oar():
+    policy = current_oar_policy()
+    assert policy.evaluate(attributes(mrp_type="VB", plant_material_status=None)) is ScopeDecision.OUT_OF_SCOPE
+    assert policy.evaluate(attributes(mrp_type=None, plant_material_status=None)) is ScopeDecision.OUT_OF_SCOPE
+
+
+def test_an_is_blank_predicate_takes_no_values():
+    from app.initiatives.i7.policy.oar import PredicateOperator, ScopePredicate
+
+    with pytest.raises(ValueError):
+        ScopePredicate(field=PredicateField.PLANT_MATERIAL_STATUS, operator=PredicateOperator.IS_BLANK, values=("X",))
+
+
+def test_the_staging_flag_helper_applies_the_same_rule():
+    from app.initiatives.i7.oar_flags import is_oar
+
+    policy = current_oar_policy()
+    assert is_oar(policy, "ND", None) is True
+    assert is_oar(policy, "pd", " ") is True
+    assert is_oar(policy, "ND", "Z1") is False
+    assert is_oar(policy, "VB", None) is False
 
 
 # --- The MRP controller (DISPO) plays no part -------------------------
