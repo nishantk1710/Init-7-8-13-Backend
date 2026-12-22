@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -48,7 +48,7 @@ from app.initiatives.i7.recommendations.types import (
     recommendation_formula_version_for,
 )
 from app.initiatives.i7.policy import PolicyDocument
-from app.models.i7_recommendation import Recommendation
+from app.models.i7_recommendation import SUPERSEDED_STATUS, Recommendation, not_superseded
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +68,95 @@ class RecommendationRunResult:
     """Only on a manual run (``protect_adoption_window=True``): material-plants also left untouched because their
     newest recommendation was handed to SAP and its adoption is still being tracked. Not part of ``held_in_approval``."""
     status_counts: dict[str, int] = field(default_factory=dict)
+    reactivated: int = 0
+    """Reused OAR rows made the newest of their material-plant again, after another method's untouched row had been written on top
+    of them; that row is marked SUPERSEDED, never deleted (see :func:`_resurface`)."""
+    not_resurfaced: int = 0
+    """Reused rows that could not be made the newest because the row on top of them was already acted on."""
     error: str | None = None
+
+
+def _unacted(row: Recommendation) -> bool:
+    """Nobody has done anything with this row: not submitted, adjusted, decided on or requested for conversion. Deleting it
+    loses nothing a person did; it is derived data a later run would write again."""
+    return (
+        row.status in ("NOT_EVALUABLE", "READY_FOR_REVIEW")
+        and row.current_version == 1
+        and row.chain_index == 0
+        and row.adjustment_count == 0
+        and not row.manually_converted
+    )
+
+
+def _supersede(row: Recommendation, by_id: int) -> None:
+    row.status_before_supersede = row.status
+    row.status = SUPERSEDED_STATUS
+    row.superseded_by_id = by_id
+
+
+def _revive(row: Recommendation) -> None:
+    row.status = row.status_before_supersede or "NOT_EVALUABLE"
+    row.status_before_supersede = None
+    row.superseded_by_id = None
+
+
+def _resurface(session: Session, reused: list[tuple[int, str, str]]) -> tuple[int, int]:
+    """Make each reused OAR row the newest of its material-plant again, where that is safe. Returns ``(reactivated, left)``.
+
+    The app shows the NEWEST row per material-plant (the highest id that is not SUPERSEDED). Switching the sizing method writes a
+    row for the new method on top of the old one; switching back with unchanged inputs finds the old method's row already there
+    and, by the idempotency rule, writes nothing -- leaving the other method's row on top, so the app would keep showing the method
+    that is no longer selected. So the rows on top step aside: each is marked SUPERSEDED (its status is kept, and it points at the row
+    that replaced it). **Nothing is deleted**, and a row is only superseded when it is derived data nobody has touched. If the reused row
+    is itself superseded (the method was switched the other way before) it is made current again, with the status it had. If a row on
+    top has been acted on, nothing changes and the count says so.
+    """
+    if not reused:
+        return 0, 0
+    ids = sorted({existing for existing, _, _ in reused})
+    own_status: dict[int, str] = {}
+    for start in range(0, len(ids), 500):
+        for row_id, status in session.execute(
+            select(Recommendation.id, Recommendation.status).where(Recommendation.id.in_(ids[start : start + 500]))
+        ).all():
+            own_status[row_id] = status
+    newest: dict[tuple[str, str], int] = {}
+    materials = sorted({material for _, material, _ in reused})
+    for start in range(0, len(materials), 500):
+        for material, plant, row_id in session.execute(
+            select(Recommendation.sap_material_number, Recommendation.sap_plant_code, func.max(Recommendation.id))
+            .where(Recommendation.sap_material_number.in_(materials[start : start + 500]), not_superseded())
+            .group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
+        ).all():
+            newest[(material, plant)] = row_id
+
+    reactivated = left = 0
+    for existing_id, material, plant in reused:
+        top = newest.get((material, plant))
+        if own_status.get(existing_id) != SUPERSEDED_STATUS and (top is None or top == existing_id):
+            continue  # already the newest current row
+        above = session.execute(
+            select(Recommendation)
+            .where(
+                Recommendation.sap_material_number == material,
+                Recommendation.sap_plant_code == plant,
+                Recommendation.id > existing_id,
+                not_superseded(),
+            )
+            .order_by(Recommendation.id)
+        ).scalars().all()
+        if any(not _unacted(row) for row in above):
+            left += 1
+            continue
+        for row in above:
+            _supersede(row, existing_id)
+        me = session.get(Recommendation, existing_id)
+        if me is not None and me.status == SUPERSEDED_STATUS:
+            _revive(me)
+        reactivated += 1
+    if reactivated or left:
+        session.flush()
+    return reactivated, left
 
 
 def _recommendation_id(material: str, plant: str, is_oar: bool) -> str:
@@ -195,6 +283,15 @@ def _to_row(
         "safety_stock_delta": impact.safety_stock.delta if impact.safety_stock else None,
         "rop_delta": impact.reorder_point.delta if impact.reorder_point else None,
         "max_stock_delta": impact.maximum_stock.delta if impact.maximum_stock else None,
+        "sizing_method_requested": built.sizing_method_requested,
+        "sizing_method_used": built.sizing_method_used,
+        "sizing_model_type": built.sizing_model_type,
+        "sizing_model_version": built.sizing_model_version,
+        "sizing_fallback_reason": (built.sizing_fallback_reason or "")[:200] or None,
+        "sizing_history_tier": built.sizing_history_tier,
+        "sizing_demand_pattern": built.sizing_demand_pattern,
+        "sizing_lead_time_source": built.sizing_lead_time_source,
+        "sizing_review_flags": ";".join(built.sizing_review_flags)[:200] or None,
         "status": built.status.value,
         "chain_index": 0,
         "adjustment_count": 0,
@@ -287,7 +384,26 @@ def generate_recommendations(
                         continue
                     built.append(builder.build_normal_recommendation(row, policy))
 
-            if oar_run_id is not None:
+            if policy.oar_sizing.method != "similarity":
+                # The material's own usage (oar_statistic / oar_model). Every OAR material-plant of the feature store is
+                # sized, whether or not a similarity run covered it; a held (in approval, awaiting SAP) one is left alone
+                # exactly as on the similarity path.
+                own_rows = [row for row in repository.load_own_usage_inputs(session, oar_run_id) if not is_held(row)]
+                uses_models = policy.oar_sizing.method == "oar_model" or policy.oar_sizing.shadow
+                series = repository.load_effective_series(session, own_rows) if uses_models else {}
+                # The approved LightGBM artifact (saved gate passed AND I7_OAR_LIGHTGBM_ENABLED), loaded once. Its version is pinned into the policy
+                # for the rest of the run: the row identity is a hash of the policy, so a retrain is a new identity, never a silent reuse.
+                from app.initiatives.i7.oar_lightgbm import repository as lightgbm_repository  # lazy: the sizers import this package
+
+                lightgbm = lightgbm_repository.load_approved(session, policy) if uses_models else None
+                if lightgbm is not None:
+                    policy = policy.model_copy(
+                        update={"oar_sizing": policy.oar_sizing.model_copy(update={"lightgbm_model_version": lightgbm.version})}
+                    )
+                for row in own_rows:
+                    key = (row.sap_material_number, row.sap_plant_code)
+                    built.append(builder.build_own_usage_recommendation(row, policy, series.get(key), lightgbm=lightgbm))
+            elif oar_run_id is not None:
                 oar_rows = [
                     row
                     for row in repository.load_oar_inputs(session, oar_run_id)
@@ -331,6 +447,7 @@ def generate_recommendations(
         with session_factory() as session:
             written = 0
             reused = 0
+            reused_keys: list[tuple[int, str, str]] = []
             for row in rows:
                 existing = session.execute(
                     select(Recommendation.id).where(
@@ -348,6 +465,8 @@ def generate_recommendations(
 
                 if existing is not None:
                     reused += 1
+                    if row.get("is_oar"):  # only an OAR row can be reused under a method switch
+                        reused_keys.append((existing, row["sap_material_number"], row["sap_plant_code"]))
                     continue
 
                 session.add(Recommendation(**row))
@@ -355,13 +474,18 @@ def generate_recommendations(
 
             result.recommendations_written = written
             result.reused_existing = reused
+            if reused_keys:
+                result.reactivated, result.not_resurfaced = _resurface(session, reused_keys)
             session.commit()
 
         logger.info(
-            "recommendation generation: %d written, %d reused, %d held back in approval, %d held back in SAP "
+            "recommendation generation: %d written, %d reused (%d brought back as the newest, %d left under a row "
+            "already acted on), %d held back in approval, %d held back in SAP "
             "adoption, statuses %s",
             result.recommendations_written,
             result.reused_existing,
+            result.reactivated,
+            result.not_resurfaced,
             result.held_in_approval,
             result.held_in_adoption,
             result.status_counts,

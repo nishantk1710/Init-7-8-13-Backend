@@ -32,7 +32,7 @@ from app.initiatives.i7.reporting.recommendations_export import counted_label
 from app.models.i7_features import DecliningDemandEvaluation
 from app.models.i7_forecast import Forecast, ForecastBacktestPath, ForecastRun
 from app.models.i7_oar import OarDonorExclusion, OarNeighbour
-from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, SapAdoptionResult
+from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, SapAdoptionResult, not_superseded
 from app.models.i7_staging import StagedMaterial, StagedMaterialPlant
 from app.shared.search_words import search_words
 from app.schemas.i7.errors import ApiError, bad_request
@@ -216,9 +216,24 @@ def _not_smooth():
 PRE_WORKFLOW_STATUSES = ("NOT_EVALUABLE", "READY_FOR_REVIEW")
 """Statuses of a recommendation nobody has acted on. A row in any other status is in (or through) the approval chain."""
 
+ELIGIBLE_NO_HISTORY = "ELIGIBLE_NO_HISTORY"
+"""A ``conversion_eligibility`` filter value that is not a stored verdict: ELIGIBLE and ``history_status`` NO_HISTORY."""
+
 HISTORY_VISIBLE_STATUSES = ("SUFFICIENT", "NO_HISTORY", "MISSING_DATA")
 """``history_status`` values whose OAR rows the application lists. COLD_START is not one of them. MISSING_DATA (the history
 window is unusable) is listed, as NOT_EVALUABLE with its reason: hiding it would hide a data problem that blocks every row."""
+
+
+def _own_usage_row():
+    """An OAR row made by ``oar_statistic`` or ``oar_model``. Its visibility follows its history TIER (below), not the
+    similarity path's ``history_status`` rule, which would hide every COLD_START material -- exactly the sparse materials
+    that method sizes. A row with no method (stored before the sizing methods existed) is a ``similarity`` row."""
+    # ``is_not(None)`` first: ``NULL IN (...)`` is NULL, and a NULL inside the ``not_`` of ``history_visible`` would drop rows
+    # that must stay (every row stored before the sizing methods existed has no method).
+    return and_(
+        Recommendation.sizing_method_used.is_not(None),
+        Recommendation.sizing_method_used.in_(("oar_statistic", "oar_model")),
+    )
 
 
 def history_visible():
@@ -245,12 +260,27 @@ def history_visible():
         Recommendation.is_oar.is_not(None),
         Recommendation.is_oar,
         Recommendation.status.in_(PRE_WORKFLOW_STATUSES),
+        not_(_own_usage_row()),
         or_(
             Recommendation.history_status.is_(None),
             Recommendation.history_status.not_in(HISTORY_VISIBLE_STATUSES),
         ),
     )
-    return not_(hidden)
+    # An own-usage row is hidden only when it has nothing to show and nobody needs to act on it: a NOT_ELIGIBLE material with no
+    # usable history (NONE or TOO_NEW). It comes back by itself once the history grows. A sized row, a MISSING_DATA one (a data
+    # problem to show) and EVERY ELIGIBLE one are listed: an eligible material that cannot be sized yet shows as NOT_EVALUABLE with
+    # its reason rather than vanishing (and the "Eligible, no consumption history" filter finds the ones with no history at all).
+    hidden_own_usage = and_(
+        Recommendation.is_oar.is_not(None),
+        Recommendation.is_oar,
+        Recommendation.status.in_(PRE_WORKFLOW_STATUSES),
+        _own_usage_row(),
+        Recommendation.sizing_history_tier.is_not(None),
+        Recommendation.sizing_history_tier.in_(("NONE", "TOO_NEW")),
+        Recommendation.conversion_eligibility.is_not(None),
+        Recommendation.conversion_eligibility == "NOT_ELIGIBLE",
+    )
+    return not_(or_(hidden, hidden_own_usage))
 
 
 def _listed_in_app(*, include_cold_start: bool = False):
@@ -279,6 +309,8 @@ def _not_cold_start():
     return or_(
         Recommendation.history_status.is_(None),
         Recommendation.history_status != "COLD_START",
+        # An own-usage row has its own rule (``history_visible``): SPARSE materials are COLD_START and are sized.
+        _own_usage_row(),
     )
 
 
@@ -330,7 +362,13 @@ def _apply_filters(
         statement = statement.where(Recommendation.is_oar == is_oar)
     if confidence is not None:
         statement = statement.where(Recommendation.confidence == confidence)
-    if conversion_eligibility is not None:
+    if conversion_eligibility == ELIGIBLE_NO_HISTORY:
+        # Eligible for Min-Max conversion (by the rule) but with no consumption history at all: no sized values to show, and nothing to size
+        # from. Found here so the team can look at exactly these materials. ``similarity`` can still give them values from similar materials.
+        statement = statement.where(
+            Recommendation.conversion_eligibility == "ELIGIBLE", Recommendation.history_status == "NO_HISTORY"
+        )
+    elif conversion_eligibility is not None:
         statement = statement.where(Recommendation.conversion_eligibility == conversion_eligibility)
     if actionable:
         statement = statement.where(_actionable())
@@ -617,8 +655,10 @@ def _latest_only(statement: Select) -> Select:
     # (what this used to do with row_number(), which the database planned badly: the
     # unfiltered list took ~55 s and the OAR / Normal filters did not finish in 150 s on
     # the real table). The summary endpoint below has used this form since 2026-09-22.
-    latest_ids = select(func.max(Recommendation.id)).group_by(
-        Recommendation.sap_material_number, Recommendation.sap_plant_code
+    latest_ids = (
+        select(func.max(Recommendation.id))
+        .where(not_superseded())
+        .group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
     )
     return statement.where(Recommendation.id.in_(latest_ids))
 
@@ -643,7 +683,7 @@ def _latest_in_window(statement: Select, generated_from: datetime | None, genera
         window.append(Recommendation.generated_at < generated_to)
     latest_ids = (
         select(func.max(Recommendation.id))
-        .where(*window)
+        .where(not_superseded(), *window)
         .group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
     )
     return statement.where(Recommendation.id.in_(latest_ids))
@@ -751,8 +791,11 @@ def list_recommendations(
         ),
     ] = None,
     conversion_eligibility: Annotated[
-        Literal["ELIGIBLE", "NOT_ELIGIBLE", "UNKNOWN"] | None,
-        Query(description="The OAR -> Min-Max conversion decision. A recommendation with no decision (not OAR) matches none."),
+        Literal["ELIGIBLE", "NOT_ELIGIBLE", "UNKNOWN", "ELIGIBLE_NO_HISTORY"] | None,
+        Query(
+            description="The OAR -> Min-Max conversion decision. A recommendation with no decision (not OAR) matches none. "
+            "ELIGIBLE_NO_HISTORY: eligible for conversion but with no consumption history (history status NO_HISTORY)."
+        ),
     ] = None,
     consumption_above_threshold: Annotated[
         bool | None,
@@ -920,7 +963,7 @@ def export_recommendations(
     status_group: Literal["Pending Review", "In Approval", "Returned", "Approved", "Rejected", "Implemented"] | None = None,
     risk: Literal["critical", "high", "medium", "low"] | None = None,
     demand_type: Annotated[Literal["oar", "declining", "normal", "stock_item"] | None, Query(alias="type")] = None,
-    conversion_eligibility: Literal["ELIGIBLE", "NOT_ELIGIBLE", "UNKNOWN"] | None = None,
+    conversion_eligibility: Literal["ELIGIBLE", "NOT_ELIGIBLE", "UNKNOWN", "ELIGIBLE_NO_HISTORY"] | None = None,
     consumption_above_threshold: bool | None = None,
     actionable: bool | None = None,
     has_recommended: bool | None = None,
@@ -958,7 +1001,7 @@ def export_recommendations(
     # The Stock item view gets the Stock item layout; the OAR view (and an unfiltered export, which can hold both
     # kinds) gets the conversion layout, which adds Conversion Eligibility and Confidence.
     stock_item_only = demand_type in STOCK_ITEM_VIEW_TYPES or is_oar is False
-    columns = recommendations_export.STOCK_ITEM_COLUMNS if stock_item_only else recommendations_export.CONVERSION_COLUMNS
+    columns = recommendations_export.STOCK_ITEM_COLUMNS if stock_item_only else recommendations_export.OAR_COLUMNS
 
     workbook = recommendations_export.build_recommendations_workbook(export_rows_for(session, ids), columns)
     view = "stock-item" if stock_item_only else ("oar-to-stock-item" if demand_type == "oar" or is_oar else "all")
@@ -1078,6 +1121,15 @@ def export_row(
         columns.VALUE_CHANGE_TYPE: columns.value_change_type(value_change),
         columns.REASON: export_reason(row),
         columns.COUNTED: counted,
+        # How the values were sized: an OAR row only (a stock item has no sizing method).
+        columns.SIZING_METHOD: columns.method_label(row.sizing_method_used) if row.is_oar else None,
+        columns.SIZING_REQUESTED: columns.method_label(row.sizing_method_requested or row.sizing_method_used) if row.is_oar else None,
+        columns.SIZING_MODEL: (row.sizing_model_type or "").upper() or None if row.is_oar else None,
+        columns.SIZING_FALLBACK: (row.sizing_fallback_reason or "").replace(";", ", ") or None if row.is_oar else None,
+        columns.HISTORY_TIER: row.sizing_history_tier if row.is_oar else None,
+        columns.DEMAND_PATTERN: row.sizing_demand_pattern if row.is_oar else None,
+        columns.LEAD_TIME_SOURCE: row.sizing_lead_time_source if row.is_oar else None,
+        columns.REVIEW_FLAGS: (row.sizing_review_flags or "").replace(";", ", ") or None if row.is_oar else None,
     }
 
 
@@ -1133,6 +1185,7 @@ def get_recommendation_summary(
     # parameter-count ceiling to hit as the table grows.
     latest_per_material_plant = (
         select(func.max(Recommendation.id).label("id"))
+        .where(not_superseded())
         .group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
         .subquery()
     )

@@ -1274,6 +1274,24 @@ class Settings(BaseSettings):
     # recommendation run writes, so bump RECOMMENDATION_FORMULA_VERSION when turning it back OFF.
     i7_oar_blend_enabled: bool = False
 
+    # How an OAR material that qualifies for Min-Max gets its proposed ROP and Max (OarSizingPolicy; see
+    # docs/i07_oar_sizing_methods.md). Phase 1 holds the settings only; no sizer reads them yet.
+    #   similarity     donor materials, the similarity-weighted median (the original logic)
+    #   similarity is the default, so merging changes nothing until the business signs off on another.
+    #   oar_statistic  the material's own 24-month usage (normal approximation / compound-Poisson / Monte Carlo)
+    #   oar_model      SES, SBA or LightGBM on the material's own usage
+    i7_oar_sizing_method: Literal["similarity", "oar_statistic", "oar_model"] = "similarity"
+    i7_oar_model_type: Literal["auto", "ses", "sba", "lightgbm"] = "auto"
+    # Also compute the methods not selected, into the trace only.
+    i7_oar_sizing_shadow: bool = True
+    # OFF until the backtest passes, and blocked on the signed service-level matrix besides.
+    i7_oar_lightgbm_enabled: bool = False
+    # Pin one i7_oar_lightgbm_model artifact (its version string). Blank: the latest artifact whose saved gate passed.
+    i7_oar_lightgbm_model_version: str = ""
+    i7_oar_order_cycle_months: int = 3
+    # Last step of the OAR-only lead-time fallback: PLIFZ, then the median PO lead time, then this. Empty: none.
+    i7_oar_lead_time_default_days: int | None = None
+
     # Keep embeddings in i7_oar_embedding so the next run reuses them. Off means
     # every run embeds every description again (same result, more work).
     i7_oar_embedding_cache: bool = True

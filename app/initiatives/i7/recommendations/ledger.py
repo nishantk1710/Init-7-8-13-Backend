@@ -17,7 +17,7 @@ enforce whatever it returns through the same state machine.
 from dataclasses import dataclass
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.initiatives.i7.policy import PolicyDocument
@@ -28,7 +28,11 @@ from app.initiatives.i7.recommendations.types import (
     LifecycleStatus,
     WorkflowError,
 )
-from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, RecommendationVersion
+from app.models.i7_recommendation import (
+    ApprovalLedgerEntry,
+    Recommendation,
+    RecommendationVersion,
+)
 
 
 NOT_ELIGIBLE = "NOT_ELIGIBLE"

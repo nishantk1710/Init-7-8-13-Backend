@@ -31,7 +31,7 @@ from app.initiatives.i7.kpi_formulas.definitions import ADOPTION, EXCESS, STOCKO
 from app.initiatives.i7.kpi_formulas.resolved import Formulas
 from app.initiatives.i7.kpi_formulas.sql import excess_condition_sql, stockout_rule, stockout_used_names, working_capital_sql
 from app.models.i7_features import MaterialFeature
-from app.models.i7_recommendation import Recommendation
+from app.models.i7_recommendation import Recommendation, not_superseded
 from app.models.i7_staging import StagedMaterial, StagedStock
 from app.models.i7_stockout_risk import StockoutRiskInput
 
@@ -151,7 +151,11 @@ def _recommendation_example(
     ordered = sorted(names)
     columns = recommendation_columns()
     # The newest recommendation of each material-plant -- the population the Overview counts.
-    newest = select(func.max(Recommendation.id)).group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
+    newest = (
+        select(func.max(Recommendation.id))
+        .where(not_superseded())
+        .group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
+    )
     statement = select(
         Recommendation.sap_material_number, Recommendation.sap_plant_code, *[columns[n] for n in ordered]
     ).where(Recommendation.id.in_(newest))

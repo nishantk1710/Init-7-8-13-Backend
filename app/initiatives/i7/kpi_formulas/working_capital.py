@@ -46,7 +46,12 @@ NOT_ELIGIBLE = "NOT_ELIGIBLE"
 REQUEST_COUNTED_STATUSES: tuple[str, ...] = tuple(
     status.value
     for status in LifecycleStatus
-    if status not in (LifecycleStatus.REJECTED, LifecycleStatus.READY_FOR_REVIEW, LifecycleStatus.NOT_EVALUABLE)
+    if status not in (
+        LifecycleStatus.REJECTED,
+        LifecycleStatus.READY_FOR_REVIEW,
+        LifecycleStatus.NOT_EVALUABLE,
+        LifecycleStatus.SUPERSEDED,
+    )
 )
 """Where a manual conversion request counts: submitted and not rejected. READY_FOR_REVIEW and NOT_EVALUABLE are
 before any request (and a NOT_ELIGIBLE row there has none); REJECTED is a request that was turned down."""
@@ -82,13 +87,20 @@ class WorkingCapitalImpact:
         return self.included_count + self.excluded_count
 
 
+_NEVER_CONVERTED = (
+    LifecycleStatus.REJECTED.value,
+    LifecycleStatus.SUPERSEDED.value,
+)
+"""An ELIGIBLE row in one of these is not counted: its conversion was turned down, or the row is superseded."""
+
+
 def oar_rule():
     """The OAR condition above, as SQL over ``Recommendation``. True for every row it does not apply to."""
     verdict = Recommendation.conversion_eligibility
     return or_(
         verdict.is_(None),
         verdict.not_in((ELIGIBLE, NOT_ELIGIBLE)),
-        and_(verdict == ELIGIBLE, Recommendation.status != LifecycleStatus.REJECTED.value),
+        and_(verdict == ELIGIBLE, Recommendation.status.not_in(_NEVER_CONVERTED)),
         and_(
             verdict == NOT_ELIGIBLE,
             Recommendation.manually_converted,

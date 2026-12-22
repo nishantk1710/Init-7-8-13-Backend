@@ -15,6 +15,7 @@ Relaxing them to make the data look better would change what "high confidence"
 means to an approver, which is a business decision and not ours.
 """
 
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -501,6 +502,93 @@ class PriceBandCap(BaseModel):
 
     min_unit_price: float = Field(ge=0)
     max_months_cover: float = Field(gt=0)
+
+
+class OarSizingPolicy(BaseModel):
+    """How an OAR material that qualifies for Min-Max gets its proposed ROP and Max.
+
+    One switch (``method``) picks the sizer; everything a sizer needs is a field here, never a literal in code. Phase 1
+    holds the settings and the inputs only -- no sizer reads ``method`` yet, so nothing about a recommendation changes.
+    See ``docs/i07_oar_sizing_methods.md``.
+
+    * ``similarity`` -- the donor-material estimate, unchanged.
+    * ``oar_statistic`` -- the material's own 24-month usage: normal approximation, compound-Poisson, Monte Carlo.
+    * ``oar_model`` -- SES, SBA or LightGBM on the material's own usage.
+
+    **Safety stock is not recommended by any method** (``SafetyStockPolicy.oar_enabled`` stays False). Defaults marked
+    NEEDS SIGN-OFF are placeholders the business has not confirmed.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    method: Literal["similarity", "oar_statistic", "oar_model"] = "similarity"
+    """``similarity`` until the business signs off on another: merging this changes nothing."""
+
+    model_type: Literal["auto", "ses", "sba", "lightgbm"] = "auto"
+    """Used only when ``method`` is ``oar_model``."""
+
+    shadow: bool = True
+    """Also compute the methods not selected, into the trace only. A shadow failure never fails the row."""
+
+    lightgbm_enabled: bool = False
+    """NEEDS SIGN-OFF. Also blocked on the signed service-level matrix: LightGBM's quantile is the service level."""
+
+    lightgbm_model_version: str | None = None
+    """Pins the ``i7_oar_lightgbm_model`` artifact to score with. Unset: the latest artifact whose saved gate passed. A run resolves it
+    and stamps the version it found here, so the row identity (a hash of this policy) names the exact artifact."""
+
+    lightgbm_min_effective_months: int = Field(default=12, ge=6)
+    """Data rule at scoring: a material needs at least this many effective months for LightGBM to answer."""
+
+    lightgbm_coverage_tolerance: float = Field(default=0.02, gt=0, lt=1)
+    """Gate: a pattern segment passes only if the model's coverage of the held-out lead-time demand is within this of the target
+    service level (as a fraction: 0.02 is two points)."""
+
+    lightgbm_min_validation_rows: int = Field(default=200, ge=1)
+    """Gate: a pattern segment needs at least this many held-out rows to pass. Fewer is not evidence."""
+
+    own_history_months: int = Field(default=24, ge=6)
+    """The trailing window of the material's own usage. Equal to ``ConsumptionWindowPolicy.window_months``."""
+
+    issue_line_history_months: int = Field(default=30, ge=6)
+    """How many months of single-issue lines are staged, ending at the extract's latest staged month. The window is
+    ``own_history_months``; the rest is slack, because the latest COMPLETE month can be earlier than the latest staged one."""
+
+    exact_tail_below_events: float = Field(default=1.0, gt=0)
+    """NEEDS SIGN-OFF. When a slow mover is expected to have fewer than this many demand events in its lead time, the
+    normal approximation behind the compound-Poisson cover is not valid (at 0.17 expected events it asks for 2 units where
+    1 already covers 98.7%), so the ROP is the exact service-level quantile of the compound Poisson instead."""
+
+    ersda_shared_date_threshold: int = Field(default=100, ge=2)
+    """NEEDS SIGN-OFF (calibrate on the real extract). A MARA creation date shared by at least this many materials is a
+    mass migration or load, not the day a material was created, so it is not used as a material's age."""
+
+    order_cycle_months: int = Field(default=3, ge=1)
+    """NEEDS SIGN-OFF. ``Max = ROP + max(ceil(monthly demand x order_cycle_months), ceil(issue size))``."""
+
+    lead_time_default_days: int | None = Field(default=None, ge=1)
+    """Last step of the OAR-only lead-time fallback (PLIFZ, then the median PO lead time, then this). Unset: NOT_EVALUABLE."""
+
+    max_cover_flag_months: int = Field(default=12, ge=1)
+    """A Max above this many months of the material's own usage is flagged for review, never capped."""
+
+    model_diverge_ratio: float = Field(default=3.0, gt=1)
+    """A model ROP above this multiple of the statistic ROP, or below its inverse, is flagged for review."""
+
+    ses_min_effective_months: int = Field(default=12, ge=2)
+    sba_min_demand_months: int = Field(default=2, ge=2)
+    min_error_points: int = Field(default=6, ge=2)
+    """Forecast-error points needed to estimate the error spread; fewer falls back."""
+
+    ses_alpha_grid: tuple[Decimal, ...] = tuple(Decimal(str(round(0.05 + 0.05 * step, 2))) for step in range(19))
+    sba_alpha_grid: tuple[Decimal, ...] = (Decimal("0.05"), Decimal("0.10"), Decimal("0.15"), Decimal("0.20"))
+    """The existing grids (``forecasting.ses.ALPHA_GRID`` and ``forecasting.sba.ALPHA_GRID``), held as policy."""
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "OarSizingPolicy":
+        if self.issue_line_history_months < self.own_history_months:
+            raise ValueError("issue_line_history_months must cover own_history_months")
+        return self
 
 
 class OarBlendPolicy(BaseModel):

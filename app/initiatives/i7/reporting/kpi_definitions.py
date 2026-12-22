@@ -55,7 +55,13 @@ from app.initiatives.i7.kpi_formulas.working_capital import (
 )
 from app.initiatives.i7.stockout_risk.counts import stockout_risk_counts
 from app.initiatives.i7.recommendations.types import PROTECTED_STATUSES, LifecycleStatus
-from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, SapAdoptionResult
+from app.models.i7_recommendation import (
+    SUPERSEDED_STATUS,
+    ApprovalLedgerEntry,
+    Recommendation,
+    SapAdoptionResult,
+    not_superseded,
+)
 from app.schemas.i7.reports import PositionFigures, StockoutPosition
 
 #: How far from the report's cutoff a stockout measurement can be and still speak for the period.
@@ -82,7 +88,7 @@ def _generated_in_period_ids(period_start: date | None, exclusive_end: date):
     newest."""
     return (
         select(func.max(Recommendation.id))
-        .where(*_in_period(period_start, exclusive_end))
+        .where(not_superseded(), *_in_period(period_start, exclusive_end))
         .group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
     )
 
@@ -122,10 +128,11 @@ def carried_forward_ids(period_start: date, exclusive_end: date):
         newer.sap_plant_code == carried.sap_plant_code,
         newer.generated_at >= period_start,
         newer.generated_at < exclusive_end,
+        newer.status != SUPERSEDED_STATUS,
     )
     newest_before = (
         select(func.max(earlier.id))
-        .where(earlier.generated_at < period_start)
+        .where(earlier.generated_at < period_start, earlier.status != SUPERSEDED_STATUS)
         .group_by(earlier.sap_material_number, earlier.sap_plant_code)
     )
     newest_result_id = (

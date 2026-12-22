@@ -69,6 +69,9 @@ OAR_HISTORY_GATE_SUFFIX = "+oar-hist-gate"
 stored before the gate (which may carry similarity values for a COLD_START / NO_HISTORY material) is never reused
 as if it had passed it."""
 
+OAR_SIZING_SUFFIX = "+oar-size:"
+"""Starts the identity suffix of an OAR row sized by ``oar_statistic`` or ``oar_model`` (see :func:`sizing_identity`)."""
+
 INSUFFICIENT_HISTORY = "INSUFFICIENT_HISTORY"
 """``blocking_reason`` of an OAR material-plant whose history is COLD_START or NO_HISTORY."""
 
@@ -79,6 +82,23 @@ INCOMPLETE_HISTORY_WINDOW = "INCOMPLETE_HISTORY_WINDOW"
 """``blocking_reason`` of an OAR material-plant whose history window is unusable (``history_status`` MISSING_DATA): a
 month inside the window is missing or incomplete, so no verdict is given. Cleared by validating the month
 (``I7_DEMAND_VALIDATED_MONTHS``) or reloading the extract, then rebuilding."""
+
+
+def sizing_identity(policy) -> str:
+    """The suffix an OAR row carries for the sizing method that made it; empty for ``similarity``.
+
+    ``+oar-size:<method>:<8 hex>``. The hash covers every value of ``PolicyDocument.oar_sizing`` (the model type, the shadow
+    switch, the order cycle, the insurance minimum, the grids ...), so a row made under one setting is never reused under
+    another and nothing already in review changes when the switch is turned. ``similarity`` has no suffix at all: its rows
+    keep the identity they have today, so switching the default on changes nothing for them.
+    """
+    sizing = policy.oar_sizing
+    if sizing.method == "similarity":
+        return ""
+    import hashlib
+
+    digest = hashlib.sha256(sizing.model_dump_json().encode()).hexdigest()[:8]
+    return f"{OAR_SIZING_SUFFIX}{sizing.method}:{digest}"
 
 
 def recommendation_formula_version_for(is_oar: bool | None, policy) -> str:
@@ -95,6 +115,10 @@ def recommendation_formula_version_for(is_oar: bool | None, policy) -> str:
             if policy.safety_stock.oar_enabled
             else RECOMMENDATION_FORMULA_VERSION + OAR_NO_SAFETY_STOCK_SUFFIX
         )
+        sizing = sizing_identity(policy)
+        if sizing:
+            # Own-usage sizing has no history gate (it has Section D), so the gate suffix does not apply.
+            return version + sizing
         return version + OAR_HISTORY_GATE_SUFFIX if policy.oar_require_sufficient_history else version
     return (
         RECOMMENDATION_FORMULA_VERSION
@@ -120,6 +144,10 @@ class LifecycleStatus(StrEnum):
 
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
+    SUPERSEDED = "SUPERSEDED"
+    """An untouched row that stepped aside for another of the same material-plant (the sizing method was switched away and back).
+    Nobody acted on it and nothing was deleted; it is left out of every "newest row" and of every count, and is made current again
+    (its previous status restored) if the method is switched back. Not a state a person can reach and not a workflow state."""
     SENT_BACK = "SENT_BACK"
     """Returned for correction/rework. The pending role moves back one step
     (the reviewer who should re-examine the corrected value), and the
@@ -177,6 +205,7 @@ _TO_RECOMMENDATION_STATUS: dict[LifecycleStatus, RecommendationStatus] = {
     LifecycleStatus.PENDING_APPROVAL: RecommendationStatus.IN_APPROVAL,
     LifecycleStatus.APPROVED: RecommendationStatus.APPROVED,
     LifecycleStatus.REJECTED: RecommendationStatus.REJECTED,
+    LifecycleStatus.SUPERSEDED: RecommendationStatus.PENDING_REVIEW,  # never shown: every list leaves a superseded row out
     LifecycleStatus.SENT_BACK: RecommendationStatus.RETURNED,
     LifecycleStatus.HELD: RecommendationStatus.IN_APPROVAL,
     LifecycleStatus.ADJUSTED: RecommendationStatus.IN_APPROVAL,

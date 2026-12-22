@@ -25,6 +25,7 @@ from app.api.i7 import (
     reverse_conversion_excel,
     reverse_conversion_requests,
     runs,
+    sizing,
 )
 
 router = APIRouter(prefix="/v1/i7")
@@ -36,6 +37,9 @@ router.include_router(health.router)
 # "adoption" as a recommendation_id -- FastAPI matches included routers'
 # routes in registration order.
 router.include_router(adoption.router)
+# sizing.router before recommendations.router, for the same reason: /recommendations/criticality-downgrades must not be
+# read as a recommendation id.
+router.include_router(sizing.router)
 router.include_router(recommendations.router)
 router.include_router(approvals.router)
 router.include_router(approval_chain.router)

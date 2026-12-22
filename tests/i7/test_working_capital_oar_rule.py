@@ -236,6 +236,7 @@ def _full_row(**state) -> SimpleNamespace:
         "policy_version", "formula_version", "feature_run_id", "forecast_run_id", "inventory_run_id", "oar_run_id",
         "blocking_reason", "safety_stock_method", "max_stock_strategy", "chain_index", "adjustment_count",
         "current_version", "generated_at", "updated_at", "manually_converted", "requested_by", "requested_at",
+        "sizing_method_used", "sizing_review_flags", "sizing_action", "criticality_review_choice", "values_source",
     ]
     values = {name: None for name in names}
     values.update(

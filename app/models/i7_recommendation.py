@@ -192,6 +192,31 @@ class Recommendation(Base):
     max_stock_delta: Mapped[Decimal | None] = mapped_column(QUANTITY, nullable=True)
 
     # --- Manual Min-Max conversion request ----------------------------------------
+    # --- How the proposed ROP and Max were sized (docs/i07_oar_sizing_methods.md) -----------------------------------
+    # OAR rows only. NULL on a stock item, and on an OAR row stored before the sizing methods existed (which was made by
+    # ``similarity``).
+    sizing_method_requested: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    """``I7_OAR_SIZING_METHOD`` when the row was made."""
+    sizing_method_used: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    """The method that actually answered: ``similarity``, ``oar_statistic`` or ``oar_model`` (the fallback chain can end below
+    the one requested)."""
+    sizing_model_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    """``ses`` / ``sba`` / ``lightgbm`` when a model answered."""
+    sizing_model_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    """The artifact a model answered from (LightGBM); NULL for SES and SBA, which have no artifact."""
+    sizing_fallback_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    """Every step down the fallback chain, in order, ``;``-separated."""
+    sizing_history_tier: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    sizing_demand_pattern: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    sizing_lead_time_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    sizing_review_flags: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    """``;``-separated review flags (``MAX_ABOVE_12M_USAGE``, ``MODEL_DIVERGES_FROM_STATISTIC``)."""
+
+    superseded_by_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    """For a SUPERSEDED row: the id of the row that took its place as the newest of the material-plant."""
+    status_before_supersede: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    """For a SUPERSEDED row: the status it had, restored if it is made current again (switching the sizing method back)."""
+
     manually_converted: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     """True once a user asked to convert a NOT_ELIGIBLE OAR material to Min-Max ordering. It is a separate
     fact from ``conversion_eligibility``, which stays the rule's own verdict: the two together say "the rule
@@ -419,3 +444,15 @@ class SapAdoptionCheck(Base):
     observed_status: Mapped[str] = mapped_column(String(20))
     """What this reading alone says: ADOPTED, PARTIALLY_ADOPTED, NOT_ADOPTED or UNKNOWN (no MARC row)."""
     detail: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+
+SUPERSEDED_STATUS = "SUPERSEDED"
+"""The status of a row that was replaced as the newest of its material-plant WITHOUT being acted on or deleted: switching the
+OAR sizing method away and back leaves the other method's untouched row on top of the one now selected, and that row steps aside
+(see ``recommendations.service._resurface``). Never shown, never counted, never protected; a reader that picks "the newest row of
+a material-plant" by highest id MUST leave it out (:func:`not_superseded`)."""
+
+
+def not_superseded():
+    """The condition every "newest row per material-plant" query adds: the row is not SUPERSEDED."""
+    return Recommendation.status != SUPERSEDED_STATUS

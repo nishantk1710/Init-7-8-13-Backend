@@ -288,6 +288,46 @@ class MaterialFeature(Base):
     """The resolved lead time in days, from whichever source
     ``lead_time_source`` names. NULL when neither source has an answer."""
 
+    # --- OAR own-usage inputs (Phase 1 of the OAR sizing methods; docs/i07_oar_sizing_methods.md) -----
+    # Filled for OAR-scope material-plants only; NULL everywhere else. Separate columns on purpose: ``demand_class``,
+    # ``adi``, ``history_status`` and the statistics above keep their meaning for stock items and for the similarity
+    # path, so nothing that reads them changes.
+    oar_history_tier: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    """RICH / SPARSE / NONE / TOO_NEW / MISSING_DATA, from ``history_status`` and the effective window."""
+
+    oar_age_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    """Where the start of the own-usage window came from: ERSDA / FIRST_MOVEMENT / ASSUMED (at least window-old)."""
+
+    oar_window_start: Mapped[date | None] = mapped_column(Date, nullable=True)
+    oar_window_months: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    """The effective window: months since the material-plant existed, capped at the 24-month window."""
+
+    oar_demand_months: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    oar_issue_events: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    """Net issue transactions in the effective window (issues minus reversals, floored at 0)."""
+
+    oar_total_qty: Mapped[Decimal | None] = mapped_column(QUANTITY, nullable=True)
+    oar_mean_monthly_qty: Mapped[Decimal | None] = mapped_column(STATISTIC, nullable=True)
+    oar_std_monthly_qty: Mapped[Decimal | None] = mapped_column(STATISTIC, nullable=True)
+    oar_mean_nonzero_qty: Mapped[Decimal | None] = mapped_column(STATISTIC, nullable=True)
+    oar_std_nonzero_qty: Mapped[Decimal | None] = mapped_column(STATISTIC, nullable=True)
+    oar_adi: Mapped[Decimal | None] = mapped_column(STATISTIC, nullable=True)
+    oar_cv_squared: Mapped[Decimal | None] = mapped_column(STATISTIC, nullable=True)
+    oar_demand_pattern: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    """The Syntetos-Boylan class over the effective window, whatever the history gate said (``demand_class`` is
+    UNCLASSIFIED for every COLD_START row)."""
+
+    oar_mean_issue_size: Mapped[Decimal | None] = mapped_column(STATISTIC, nullable=True)
+    oar_p75_issue_size: Mapped[Decimal | None] = mapped_column(STATISTIC, nullable=True)
+    oar_max_issue_size: Mapped[Decimal | None] = mapped_column(STATISTIC, nullable=True)
+    oar_issue_size_source: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    """ISSUE_LINES (single issues, p75 and max available) or MONTHLY_AVERAGE (monthly net quantity / issue count)."""
+
+    oar_lead_time_days: Mapped[Decimal | None] = mapped_column(STATISTIC, nullable=True)
+    oar_lead_time_source: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    """PLIFZ / PO_MEDIAN / POLICY_DEFAULT, or NONE when no source answered (the row is then not evaluable)."""
+    oar_sigma_lead_time_days: Mapped[Decimal | None] = mapped_column(STATISTIC, nullable=True)
+
     # --- Stock position (MARD, summed across storage locations) -----------
     current_stock: Mapped[Decimal | None] = mapped_column(QUANTITY, nullable=True)
     """Assumed primary stock-position figure: unrestricted-use stock (LABST),

@@ -66,6 +66,9 @@ class StagingRun(Base):
     stock_staged: Mapped[int] = mapped_column(Integer, default=0)
     consumption_staged: Mapped[int] = mapped_column(Integer, default=0)
     purchase_orders_staged: Mapped[int] = mapped_column(Integer, default=0)
+    issue_lines_staged: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    """Single-issue lines staged for OAR-scope material-plants (``i7_staged_issue_line``). A step like the others:
+    a count here means the step is saved, which is what a resumed run reads."""
     rejected: Mapped[int] = mapped_column(Integer, default=0)
 
     # The movement-type set used, recorded because it is unconfirmed: a later
@@ -159,6 +162,11 @@ class StagedMaterial(Base):
     7,689.26 taken from two dormant plants against 14.58 and 15.45 where it is used). Staging
     now writes both NULL; the price lives on ``StagedMaterialPlant``. Kept as columns, not
     dropped, so the change is one reversible step."""
+
+    created_on: Mapped[date | None] = mapped_column(Date, nullable=True)
+    """MARA.ERSDA, the date the material was created. The start of an OAR material's own-usage window when it is
+    younger than the window (``age_source = ERSDA``). NULL when the raw layer does not carry ERSDA, or the row was
+    staged before this column existed."""
 
     source_table: Mapped[str] = mapped_column(String(64))
     staging_run_id: Mapped[int] = mapped_column(Integer, index=True)
@@ -373,6 +381,41 @@ class StagedConsumption(Base):
     way ``quantity`` nets issues against reversals."""
 
     source_table: Mapped[str] = mapped_column(String(64))
+    staging_run_id: Mapped[int] = mapped_column(Integer, index=True)
+
+
+class StagedIssueLine(Base):
+    """One single issue (201 / 261) of an OAR-scope material-plant, reversals netted, with its size.
+
+    Why a table: a percentile of issue sizes (p75) cannot be rebuilt from monthly totals, and the monthly staging
+    (``StagedConsumption``) keeps only sums and counts. Rows are written for material-plants the OAR rule puts in scope
+    and only for the latest ``OarSizingPolicy.issue_line_history_months`` months, so the table is a small fraction of
+    the movement rows. The netting is ``oar.issue_lines.net_issues``, the same one the credibility blend uses.
+
+    Derived and rebuilt on every staging run: the step deletes the table and writes it again, so there is no natural
+    key and no row outlives the run that staged it.
+    """
+
+    __tablename__ = "i7_staged_issue_line"
+    __table_args__ = (
+        # The per-material read: every issue of one material-plant in date order.
+        Index(
+            "ix_i7_staged_issue_line_series",
+            "sap_material_number",
+            "sap_plant_code",
+            "posting_date",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+
+    sap_material_number: Mapped[str] = mapped_column(String(40))
+    sap_plant_code: Mapped[str] = mapped_column(String(8))
+
+    posting_date: Mapped[date] = mapped_column(Date)
+    net_quantity: Mapped[Decimal] = mapped_column(QUANTITY)
+    """The size of this single issue (always positive). A cancelled issue is not staged."""
+
     staging_run_id: Mapped[int] = mapped_column(Integer, index=True)
 
 

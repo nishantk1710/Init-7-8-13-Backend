@@ -35,7 +35,7 @@ from app.initiatives.i7.kpi_formulas.resolved import (
 from app.initiatives.i7.kpi_formulas.sql import excess_condition_sql, excess_value_sql
 from app.initiatives.i7.kpi_formulas.working_capital import working_capital_impact
 from app.models.i7_kpi_formula import KpiFormulaVersion
-from app.models.i7_recommendation import Recommendation
+from app.models.i7_recommendation import Recommendation, not_superseded
 from app.models.i7_stockout_risk import StockoutRiskInput
 
 logger = logging.getLogger(__name__)
@@ -201,9 +201,12 @@ def current_base() -> Select:
     demand left out."""
     from app.api.i7.recommendations import _listed_in_app
 
-    newest = select(func.max(Recommendation.id).label("id")).group_by(
-        Recommendation.sap_material_number, Recommendation.sap_plant_code
-    ).subquery()
+    newest = (
+        select(func.max(Recommendation.id).label("id"))
+        .where(not_superseded())
+        .group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
+        .subquery()
+    )
     return select(Recommendation).join(newest, newest.c.id == Recommendation.id).where(_listed_in_app())
 
 

@@ -280,7 +280,7 @@ def get_quarterly_report_materials(
     has_recommended: bool = False,
     adopted_in_sap: bool = False,
     search: str | None = None,
-    status_group: Literal["Pending Review", "In Approval", "Returned", "Approved", "Rejected", "Implemented"] | None = None,
+    status_group: Literal["Pending Review", "In Approval", "Returned", "Approved", "Rejected", "Implemented", "Closed"] | None = None,
 ) -> RecommendationListResponse:
     from app.initiatives.i7.reporting import frozen_materials
 

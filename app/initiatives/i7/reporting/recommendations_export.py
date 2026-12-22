@@ -59,6 +59,20 @@ VALUE_CHANGE_TYPE = "Value Change Type"
 REASON = "Reason"
 COUNTED = "Counted in Working Capital"
 
+# How the ROP and Max were sized (OAR rows only; empty on a stock item).
+SIZING_METHOD = "Sizing Method"
+SIZING_REQUESTED = "Sizing Method Requested"
+SIZING_MODEL = "Sizing Model"
+SIZING_FALLBACK = "Sizing Fallback"
+HISTORY_TIER = "History Tier"
+DEMAND_PATTERN = "Demand Pattern"
+LEAD_TIME_SOURCE = "Lead Time Source"
+REVIEW_FLAGS = "Review Flags"
+SIZING_COLUMNS = (
+    SIZING_METHOD, SIZING_REQUESTED, SIZING_MODEL, SIZING_FALLBACK, HISTORY_TIER, DEMAND_PATTERN,
+    LEAD_TIME_SOURCE, REVIEW_FLAGS,
+)
+
 _LEADING = (MATERIAL, DESCRIPTION, PLANT, MRP_TYPE, CRITICALITY, RECOMMENDATION_TYPE)
 _TRAILING = (
     CURRENT_ROP,
@@ -77,7 +91,24 @@ STOCK_ITEM_COLUMNS: tuple[str, ...] = _LEADING + _TRAILING
 """The Stock item export."""
 
 CONVERSION_COLUMNS: tuple[str, ...] = _LEADING + (CONVERSION_ELIGIBILITY, CONFIDENCE) + _TRAILING
-"""The OAR to Stock item and Stock item to OAR exports: the Stock item columns plus the conversion verdict."""
+"""The conversion layout: the Stock item columns plus the conversion verdict. Shared with the Min-Max to OAR export, which has
+no sizing method, so it does not carry the sizing columns."""
+
+OAR_COLUMNS: tuple[str, ...] = CONVERSION_COLUMNS + SIZING_COLUMNS
+"""The OAR to Stock item export (and an unfiltered one, which can hold both kinds): the conversion layout, then how each OAR
+row's values were sized. The existing columns keep their place."""
+
+_METHOD_LABELS = {
+    "similarity": "Similar materials",
+    "oar_statistic": "Own usage (statistic)",
+    "oar_model": "Own usage (model)",
+}
+
+
+def method_label(code: str | None) -> str | None:
+    """A sizing method as the page words it; a row with no method was made by ``similarity``."""
+    return _METHOD_LABELS.get(code or "similarity", code)
+
 
 # --- Cell values ---------------------------------------------------------------------------------------------------
 
@@ -148,6 +179,14 @@ _WIDTHS = {
     VALUE_CHANGE_TYPE: 15,
     REASON: 80,
     COUNTED: 34,
+    SIZING_METHOD: 22,
+    SIZING_REQUESTED: 22,
+    SIZING_MODEL: 12,
+    SIZING_FALLBACK: 34,
+    HISTORY_TIER: 13,
+    DEMAND_PATTERN: 15,
+    LEAD_TIME_SOURCE: 15,
+    REVIEW_FLAGS: 36,
 }
 
 _WHOLE_FORMAT = "#,##0"

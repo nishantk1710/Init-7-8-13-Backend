@@ -4,7 +4,7 @@ Staging the full extract takes about an hour on the nonprod database, and it
 used to be one transaction: nine runs on 12-13 Oct 2026 were rolled back whole
 by deploys, restarts and an Azure machine move. These tests pin the fix --
 per-step commits, resume from the first unsaved step, dead runs cleared so the
-feature build is not blocked -- over an in-memory database. The five steps are
+feature build is not blocked -- over an in-memory database. The six steps are
 replaced by fakes: what is under test is the run bookkeeping, not the SQL each
 step runs (that is covered by test_staging_streaming.py).
 """
@@ -22,7 +22,7 @@ from app.initiatives.i7.features.builder import resolve_staging_run
 from app.models.base import Base
 from app.models.i7_staging import StagingRejection, StagingRun
 
-COUNTS = {"materials": 10, "material-plants": 20, "stock": 30, "consumption": 40, "purchase orders": 50}
+COUNTS = {"materials": 10, "material-plants": 20, "stock": 30, "consumption": 40, "purchase orders": 50, "issue lines": 60}
 
 
 @pytest.fixture
@@ -100,7 +100,7 @@ def test_the_next_call_resumes_from_the_first_unsaved_step(factory, monkeypatch)
 
     steps = Steps(monkeypatch)
     second = _stage()
-    assert steps.called == ["consumption", "purchase orders"]  # 1-3 skipped
+    assert steps.called == ["consumption", "purchase orders", "issue lines"]  # 1-3 skipped
     assert second.run_id == first.run_id  # the same run, finished
     assert second.status == "succeeded"
     assert (second.materials, second.stock, second.consumption, second.purchase_orders) == (10, 30, 40, 50)
@@ -118,7 +118,7 @@ def test_a_run_killed_outright_is_resumed_too(factory, monkeypatch) -> None:
         session.commit()
     steps = Steps(monkeypatch)
     result = _stage()
-    assert steps.called == ["stock", "consumption", "purchase orders"]
+    assert steps.called == ["stock", "consumption", "purchase orders", "issue lines"]
     assert result.run_id == 1 and result.status == "succeeded"
 
 

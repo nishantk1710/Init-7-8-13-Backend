@@ -34,7 +34,7 @@ from app.initiatives.i7.reporting.recommendations_export import counted_label
 from app.initiatives.i7.reverse_conversion.export import rows_to_xlsx
 from app.initiatives.i7.reverse_conversion.service import RecommendationRow, ReverseReport, apply_filters
 from app.initiatives.i7.reverse_conversion.types import ReverseCategory
-from app.models.i7_recommendation import Recommendation
+from app.models.i7_recommendation import Recommendation, not_superseded
 from app.models.i7_staging import StagedMaterialPlant
 
 router = APIRouter(prefix="/reverse-conversion", tags=["i7-reverse-conversion"])
@@ -56,7 +56,7 @@ def counted_labels(session: Session, rows: list[RecommendationRow]) -> dict[tupl
         materials = sorted({row.material for row in chunk})
         newest = (
             select(func.max(Recommendation.id))
-            .where(Recommendation.sap_material_number.in_(materials))
+            .where(Recommendation.sap_material_number.in_(materials), not_superseded())
             .group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
         )
         recommendations = {
