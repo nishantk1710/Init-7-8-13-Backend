@@ -531,7 +531,7 @@ with no usable history, `similarity` still sizes them from similar materials. (T
 | `GET /recommendations/{id}` | New `sizing` block (OAR rows): method requested and used, model, fallback chain, tier, pattern, lead-time source, flags, the reason in plain words by method, key trace values, shadow results, and `show_donors` (true for similarity only). Also `sizing_method_used` and `sizing_review_flags` on the list items and the detail. |
 | `GET /recommendations` and `/recommendations/export` | `conversion_eligibility` takes `ELIGIBLE`, `NOT_ELIGIBLE` or `UNKNOWN` (the `ELIGIBLE_NO_HISTORY` value added earlier was removed on 2026-12-22). |
 | `GET /sizing-method` | Admin only: the method and its switches in force. |
-| `GET /recommendations/export` | The OAR layout (`OAR_COLUMNS`) adds eight columns after the existing ones: Sizing Method, Sizing Method Requested, Sizing Model, Sizing Fallback, History Tier, Demand Pattern, Lead Time Source, Review Flags. The Stock item layout, and the Min-Max to OAR export (which shares `CONVERSION_COLUMNS`), are unchanged. |
+| `GET /recommendations/export` | No sizing columns: the OAR export has the conversion layout only (the eight Sizing Method, Sizing Method Requested, Sizing Model, Sizing Fallback, History Tier, Demand Pattern, Lead Time Source and Review Flags columns added earlier were removed on 2026-12-22). The Stock item layout and the Min-Max to OAR export are unchanged. |
 
 ### App (`Frontend/Init-7-8-13-Frontend`, `src/features/initiative-7`)
 

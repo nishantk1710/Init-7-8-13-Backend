@@ -166,11 +166,10 @@ def test_the_oar_export_has_the_sizing_columns_after_the_existing_ones(client, f
     sheet = load_workbook(BytesIO(response.content)).active
     header = [c.value for c in sheet[1]]
     assert header == list(recommendations_export.OAR_COLUMNS)
-    assert header[-8:] == list(recommendations_export.SIZING_COLUMNS)
-    assert header[:-8] == list(recommendations_export.CONVERSION_COLUMNS)  # the existing columns keep their place and order
-    row = dict(zip(header, [c.value for c in next(sheet.iter_rows(min_row=2))]))
-    assert row["Sizing Method"] == "Own usage (model)" and row["Sizing Model"] == "SBA" and row["Sizing Fallback"] == "LIGHTGBM_NOT_AVAILABLE"
-    assert row["Review Flags"] == "MAX_ABOVE_12M_USAGE, MODEL_DIVERGES_FROM_STATISTIC" and row["History Tier"] == "SPARSE"
+    assert header == list(recommendations_export.CONVERSION_COLUMNS)  # the sizing columns are not in the export
+    for gone in ("Sizing Method", "Sizing Method Requested", "Sizing Model", "Sizing Fallback", "History Tier", "Demand Pattern",
+                 "Lead Time Source", "Review Flags"):
+        assert gone not in header
     assert "Criticality Review" not in header and "Values Source" not in header
 
 

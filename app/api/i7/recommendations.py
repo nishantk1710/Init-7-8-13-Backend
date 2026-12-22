@@ -1109,15 +1109,6 @@ def export_row(
         columns.VALUE_CHANGE_TYPE: columns.value_change_type(value_change),
         columns.REASON: export_reason(row),
         columns.COUNTED: counted,
-        # How the values were sized: an OAR row only (a stock item has no sizing method).
-        columns.SIZING_METHOD: columns.method_label(row.sizing_method_used) if row.is_oar else None,
-        columns.SIZING_REQUESTED: columns.method_label(row.sizing_method_requested or row.sizing_method_used) if row.is_oar else None,
-        columns.SIZING_MODEL: (row.sizing_model_type or "").upper() or None if row.is_oar else None,
-        columns.SIZING_FALLBACK: (row.sizing_fallback_reason or "").replace(";", ", ") or None if row.is_oar else None,
-        columns.HISTORY_TIER: row.sizing_history_tier if row.is_oar else None,
-        columns.DEMAND_PATTERN: row.sizing_demand_pattern if row.is_oar else None,
-        columns.LEAD_TIME_SOURCE: row.sizing_lead_time_source if row.is_oar else None,
-        columns.REVIEW_FLAGS: (row.sizing_review_flags or "").replace(";", ", ") or None if row.is_oar else None,
     }
 
 
