@@ -158,7 +158,7 @@ class PreviewLine:
     """I13 only: every open PO line with its expected date (Dec 2026)."""
     high_value: dict[str, Decimal | None] | None = None
     """I13 only: the high-value thresholds the screen flags against --
-    ``item`` (one unit) and ``procurement`` (the new PR), in ZAR."""
+    ``item`` (one unit) and ``procurement`` (quantity x unit price), in ZAR."""
 
 
 def high_value_rule(settings: Settings) -> dict[str, Decimal | None] | None:

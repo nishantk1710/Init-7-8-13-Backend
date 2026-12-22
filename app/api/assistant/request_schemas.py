@@ -61,7 +61,7 @@ class HighValueModel(AssistantModel):
     item: str | None = None
     """One unit at least this: "High value item"."""
     procurement: str | None = None
-    """The new PR (quantity less stock and open PO) at least this: "High value procurement"."""
+    """Quantity x unit price at least this, whatever stock covers: "High value procurement"."""
 
 
 class PreviewLineModel(AssistantModel):

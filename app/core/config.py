@@ -1637,8 +1637,9 @@ class Settings(BaseSettings):
 
     # High-value headings on an OAR request line (user review, Dec 2026), in
     # ZAR at the MBEW unit price. "High value item": one unit costs at least
-    # ITEM_ZAR, at any quantity. "High value procurement": the new PR (the
-    # quantity less stock on hand and open PO) costs at least PR_ZAR. Chosen
+    # ITEM_ZAR, at any quantity. "High value procurement": quantity x unit
+    # price is at least PR_ZAR. Both on price alone, even when stock on hand
+    # and open PO cover the quantity. Chosen
     # on 2026 OAR spares reservations: together they flag about 27 lines a
     # month (5.6%) holding 84% of the value reserved. Blank = that heading off.
     i13_high_value_item_zar: Decimal | None = Decimal("50000")
