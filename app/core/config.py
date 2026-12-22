@@ -1635,13 +1635,13 @@ class Settings(BaseSettings):
     i13_qty_pattern_service_level: float = 0.9
     i13_qty_pattern_last_month: str | None = None
 
-    # High-value headings on an OAR request line (user review, Dec 2026), in
-    # ZAR at the MBEW unit price. "High value item": one unit costs at least
-    # ITEM_ZAR, at any quantity. "High value procurement": quantity x unit
+    # The high-value heading on an OAR request line (user review, Dec 2026), in
+    # ZAR at the MBEW unit price. One heading, "High value procurement", when
+    # one unit costs at least ITEM_ZAR (at any quantity) or quantity x unit
     # price is at least PR_ZAR. Both on price alone, even when stock on hand
     # and open PO cover the quantity. Chosen
     # on 2026 OAR spares reservations: together they flag about 27 lines a
-    # month (5.6%) holding 84% of the value reserved. Blank = that heading off.
+    # month (5.6%) holding 84% of the value reserved. Blank = that check off.
     i13_high_value_item_zar: Decimal | None = Decimal("50000")
     i13_high_value_pr_zar: Decimal | None = Decimal("200000")
 

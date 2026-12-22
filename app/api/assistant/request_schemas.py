@@ -59,7 +59,7 @@ class HighValueModel(AssistantModel):
     """The thresholds an OAR line is flagged against, in ZAR. Null: that check is off."""
 
     item: str | None = None
-    """One unit at least this: "High value item"."""
+    """One unit at least this: "High value procurement"."""
     procurement: str | None = None
     """Quantity x unit price at least this, whatever stock covers: "High value procurement"."""
 
