@@ -77,7 +77,6 @@ def test_the_result_is_immutable_and_reports_whether_it_sized():
     with pytest.raises(FrozenInstanceError):
         result.rop = 5  # type: ignore[misc]
     assert not SizingResult(SizingStatus.NOT_EVALUABLE, "a", "a").is_sized
-    assert not SizingResult(SizingStatus.CRITICALITY_REVIEW, "a", "a").is_sized
 
 
 def test_a_context_is_built_from_a_feature_row():

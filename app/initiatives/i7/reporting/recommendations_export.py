@@ -68,11 +68,9 @@ HISTORY_TIER = "History Tier"
 DEMAND_PATTERN = "Demand Pattern"
 LEAD_TIME_SOURCE = "Lead Time Source"
 REVIEW_FLAGS = "Review Flags"
-CRITICALITY_REVIEW = "Criticality Review"
-VALUES_SOURCE = "Values Source"
 SIZING_COLUMNS = (
     SIZING_METHOD, SIZING_REQUESTED, SIZING_MODEL, SIZING_FALLBACK, HISTORY_TIER, DEMAND_PATTERN,
-    LEAD_TIME_SOURCE, REVIEW_FLAGS, CRITICALITY_REVIEW, VALUES_SOURCE,
+    LEAD_TIME_SOURCE, REVIEW_FLAGS,
 )
 
 _LEADING = (MATERIAL, DESCRIPTION, PLANT, MRP_TYPE, CRITICALITY, RECOMMENDATION_TYPE)
@@ -105,26 +103,12 @@ _METHOD_LABELS = {
     "oar_statistic": "Own usage (statistic)",
     "oar_model": "Own usage (model)",
 }
-_CHOICE_LABELS = {"NORMAL": "Downgrade to Normal recommended", "INSURANCE_MINIMUM": "Insurance minimum chosen"}
-_VALUES_LABELS = {"SIZED": "Sized", "INSURANCE_MINIMUM": "Insurance minimum (not sized)"}
 
 
 def method_label(code: str | None) -> str | None:
     """A sizing method as the page words it; a row with no method was made by ``similarity``."""
     return _METHOD_LABELS.get(code or "similarity", code)
 
-
-def criticality_review_label(choice: str | None, action: str | None, has_values: bool) -> str | None:
-    """The Criticality Review cell: the reviewer's choice, ``Pending`` while one is awaited, nothing otherwise."""
-    if choice:
-        return _CHOICE_LABELS.get(choice, choice)
-    if action == "CRITICALITY_REVIEW" and not has_values:
-        return "Pending"
-    return None
-
-
-def values_source_label(code: str | None) -> str | None:
-    return _VALUES_LABELS.get(code or "", None)
 
 # --- Cell values ---------------------------------------------------------------------------------------------------
 
@@ -203,8 +187,6 @@ _WIDTHS = {
     DEMAND_PATTERN: 15,
     LEAD_TIME_SOURCE: 15,
     REVIEW_FLAGS: 36,
-    CRITICALITY_REVIEW: 32,
-    VALUES_SOURCE: 28,
 }
 
 _WHOLE_FORMAT = "#,##0"

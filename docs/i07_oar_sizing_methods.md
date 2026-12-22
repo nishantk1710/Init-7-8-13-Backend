@@ -84,14 +84,12 @@ All are policy values in `PolicyDocument` (new `OarSizingPolicy`), read from `Se
 | `lightgbm_min_effective_months` | integer | 12 | The C3 data rule at scoring. |
 | `lightgbm_coverage_tolerance` | fraction | 0.02 **[NEEDS SIGN-OFF]** | Gate: coverage within this of the service-level target ("2 points"). |
 | `lightgbm_min_validation_rows` | integer | 200 **[NEEDS SIGN-OFF]** | Gate: a demand pattern needs this many held-out rows to pass. |
-| `I7_OAR_DONOR_FALLBACK_ENABLED` | `true`, `false` | `false` | Donor values only as a labelled reference on CRITICALITY_REVIEW rows. |
 | `I7_OAR_SAFETY_STOCK_ENABLED` | existing | `false` | Unchanged. Every OAR method sets `recommended_safety_stock = 0`. |
 | `own_history_months` | integer | 24 | Equals `ConsumptionWindowPolicy.window_months`. |
 | `exact_tail_below_events` | number | 1.0 **[NEEDS SIGN-OFF]** | A slow mover expected to have fewer than this many demand events in its lead time gets the exact compound-Poisson quantile (section 6, B2) and SBA is not used for it (section 7, C1). |
 | `issue_line_history_months` | integer | 30 | Months of issue lines staged: the 24-month window plus 6 months of slack (section 5.2). |
 | `ersda_shared_date_threshold` | integer | 100 **[NEEDS SIGN-OFF]** | A MARA creation date shared by this many materials or more is a mass migration and is not used as an age (section 5.1). Calibrate on the real extract. |
 | `order_cycle_months` | integer | 3 **[NEEDS SIGN-OFF]** | Used in the Max rule. |
-| `insurance_min_rop`, `insurance_min_max` | integers | 0 and 1 **[NEEDS SIGN-OFF]** | A reviewer choice, never pre-selected. |
 | `lead_time_default_days` | days or unset | unset | Used only by the OAR lead-time fallback; unset means NOT_EVALUABLE. |
 | `model_diverge_ratio` | number | 3 | Review flag when the model ROP is above 3x or below 1/3 of the statistic ROP. |
 | `ses_min_effective_months` | integer | 12 | Data rule for SES. |
@@ -291,15 +289,23 @@ with `NOT_EVALUABLE_SERVICE_LEVEL_UNSET` when it is unsigned). Planned extension
 
 ## 8. Section D: no or too little own history (both new methods)
 
-| Criticality | History tier | Result |
-| --- | --- | --- |
-| NORMAL, DORMANT, CAPITAL and other non-qualifying tiers | NONE or TOO_NEW | **No value, NOT_EVALUABLE**, blocking reason `INSUFFICIENT_HISTORY`: "insufficient history, re-evaluated automatically once the window reaches 6 months". The conversion verdict stays as computed (for example ELIGIBLE on 5 issues in 3 months). |
-| NORMAL, DORMANT, CAPITAL and other non-qualifying tiers | RICH, SPARSE | Sized by the method or its fallback. |
-| CRITICAL, IMPACT, INSURANCE | NONE or TOO_NEW | **No ROP or Max.** Action `CRITICALITY_REVIEW`: "No usage in the last N months. Confirm whether this part is a production stopper. If not, change its criticality to Normal and it stays on OAR. If it is, approve an insurance minimum." Insurance minimum (`insurance_min_rop`, `insurance_min_max`) offered as an explicit reviewer choice, not pre-selected. |
-| CRITICAL, IMPACT, INSURANCE | SPARSE | Sized normally (method or fallback) **and** flagged `CRITICALITY_REVIEW`. |
-| OBSOLETE | any | Never eligible, unchanged. |
+**Decision (the business owner, 2026-12): the own-usage methods do not consider a material with no usable history, whatever its criticality.** There is no
+criticality review, no "Normal" answer, no insurance minimum, no list of criticality changes for SAP and no donor values on these rows. Only `similarity` sizes such a part, from
+similar materials, exactly as it does today.
 
-With `I7_OAR_DONOR_FALLBACK_ENABLED=true`, donor values appear only on `CRITICALITY_REVIEW` rows as "From similar materials, not this material's usage", and never become the recommended values.
+| History tier | Result under `oar_statistic` and `oar_model` |
+| --- | --- |
+| NONE or TOO_NEW (any criticality) | **No value, NOT_EVALUABLE**, blocking reason `INSUFFICIENT_HISTORY`: "no usage in the last N months" or "insufficient history, re-evaluated automatically once the window reaches 6 months". The conversion verdict stays as computed (a critical part is still ELIGIBLE through its criticality). |
+| RICH, SPARSE (any criticality) | Sized by the method or its fallback. |
+| MISSING_DATA | NOT_EVALUABLE, `INCOMPLETE_HISTORY_WINDOW` (a data problem to show). |
+| OBSOLETE | Never eligible, unchanged. |
+
+**How the team finds these parts.** On the Recommendations page, the Min-Max conversion filter has a value **"Eligible, no consumption history"**
+(`conversion_eligibility=ELIGIBLE_NO_HISTORY` on the list and its Excel export): conversion verdict ELIGIBLE and history status `NO_HISTORY` (no consumption rows at all). Such a part
+is listed even though it has no value (an ELIGIBLE row is never hidden), so the filter shows exactly the parts the own-usage methods leave without a value. Under `similarity` the same filter
+shows the parts that were sized from similar materials. "Too new" parts (some, but too little, history) are eligible and listed but are not "no consumption history", so the filter does not
+include them; they re-evaluate on their own.
+
 When the method is `similarity`, today's behaviour (including the history gate) is kept exactly.
 
 ## 9. Fallback chain and decision table
@@ -310,7 +316,7 @@ Chain (every step recorded in `fallback_reason`):
 LightGBM --> SBA or SES (by pattern) --> oar_statistic --> no-history handling (section 8)
 ```
 
-`similarity` is never an automatic fallback for either new method. It runs only when selected (or as the labelled donor reference in section 8).
+`similarity` is never an automatic fallback for either new method. It runs only when selected (or as the shadow comparison).
 
 | Selected method | Tier | Pattern | Criticality | Model used | Action |
 | --- | --- | --- | --- | --- | --- |
@@ -318,10 +324,8 @@ LightGBM --> SBA or SES (by pattern) --> oar_statistic --> no-history handling (
 | `oar_statistic` | RICH | SMOOTH, ERRATIC | any | B1 normal | Size |
 | `oar_statistic` | RICH | INTERMITTENT | any | B2 compound-Poisson | Size |
 | `oar_statistic` | RICH | LUMPY | any | B3 Monte Carlo (else B2) | Size |
-| `oar_statistic` | SPARSE | any | non-qualifying | B2 | Size |
-| `oar_statistic` | SPARSE | any | CRITICAL / IMPACT / INSURANCE | B2 | Size + `CRITICALITY_REVIEW` flag |
-| `oar_statistic` or `oar_model` | NONE, TOO_NEW | any | CRITICAL / IMPACT / INSURANCE | none | `CRITICALITY_REVIEW`, no value |
-| `oar_statistic` or `oar_model` | NONE, TOO_NEW | any | non-qualifying | none | No value; stays OAR |
+| `oar_statistic` | SPARSE | any | any | B2 | Size |
+| `oar_statistic` or `oar_model` | NONE, TOO_NEW | any | any | none | No value, `INSUFFICIENT_HISTORY`; stays OAR; found with the "Eligible, no consumption history" filter |
 | `oar_statistic` or `oar_model` | MISSING_DATA | any | any | none | NOT_EVALUABLE |
 | `oar_model` (auto) | RICH, 12+ months | SMOOTH, ERRATIC | any | SES | Size |
 | `oar_model` (auto) | RICH | INTERMITTENT, LUMPY | any | SBA | Size |
@@ -369,7 +373,7 @@ Any row where the service level or lead time is unavailable is NOT_EVALUABLE (`S
 ## 12. Open questions for the business
 
 1. **Service-level matrix:** who signs it, and when? Until then these methods only produce values in dev.
-2. **Insurance minimum:** is ROP 0 and Max 1 right for a CRITICAL, IMPACT or INSURANCE part with no usage?
+2. **Parts with no usage under the own-usage methods:** they get no value (section 8). Does the business want a default for a critical part with no usage (an insurance minimum, for example), or is "no value, found by the filter" right?
 3. **`order_cycle_months`:** is 3 right for Max?
 4. **Switching `I7_OAR_SIZING_METHOD`:** the default is `similarity`. Which method should it move to, and only after the Phase 7 backtest?
 5. ~~The existing blend~~: decided, deprecated and left as is (section 2). Delete after the Phase 7 backtest?
@@ -378,7 +382,6 @@ Any row where the service level or lead time is unavailable is NOT_EVALUABLE (`S
 7. **Demand event basis for compound-Poisson:** non-zero months (proposed, no new data) or single issues (needs the Phase 1 table).
 8. **List visibility:** should SPARSE material-plants with a value be listed under the new methods, given today's rule hides COLD_START OAR rows?
 9c. **LightGBM gate values and the switch** (a business and data-science decision): `lightgbm_coverage_tolerance` (0.02) and `lightgbm_min_validation_rows` (200) are placeholders for the gate that decides which demand patterns may use LightGBM. Whether to turn `I7_OAR_LIGHTGBM_ENABLED` on at all is decided only after a `train --dry-run` on the real extract shows a pattern passing (section 24).
-9b. **Who may decide a criticality review** (a business question): the setting `I7_OAR_CRITICALITY_REVIEW_ROLES` / `OarSizingPolicy.criticality_review_roles` defaults to Inventory Controller and Engineering Head. The caller must hold the role they claim, and it must be on this list (403 `ROLE_NOT_ALLOWED` otherwise).
 9a. **Exact-tail threshold and SBA:** `exact_tail_below_events` = 1 is a placeholder. It decides which slow movers use the exact quantile and which may use SBA at all (section 16). Calibrate it on the real extract and the Phase 7 backtest.
 9. **Manual conversion requests:** a NOT_ELIGIBLE row without a ROP and Max cannot be requested, as today. Is that right for NONE and TOO_NEW rows? (Separately, approved manual requests are not adoption-tracked today.)
 
@@ -409,7 +412,7 @@ History tier SPARSE (existing status COLD_START; the stored `demand_class` would
 | **ROP** | smallest `q` with P(D <= q) >= 0.98: `q` = 1 (covers 98.71%); raw 1, final **1** |
 | Max components | cycle term ceil(2/12 x 3) = 1, issue-size term ceil(1) = 1; Max = 1 + max(1, 1) = **2**; floor ROP not needed |
 | Safety stock | 0 (`variability_cover` = ROP - E[LTD] = 0.830, inside the ROP) |
-| Flags | `CRITICALITY_REVIEW` (CRITICAL with SPARSE history). `MAX_ABOVE_12M_USAGE` does not fire: Max 2 is not above the 2 units used in a year |
+| Flags | None. `MAX_ABOVE_12M_USAGE` does not fire: Max 2 is not above the 2 units used in a year |
 
 An earlier version of this method gave ROP 2 and Max 3 here (and the usage flag): the normal approximation applied outside its range. The result is based only on this material's own usage; no donor
 values are involved. (Today's similarity result for this part was ROP 0 to 2, Max 0 to 2, 58% from five similar materials.)
@@ -436,7 +439,7 @@ No numeric example: it needs a trained artifact whose gate passed on the real ex
 
 | Area | What exists |
 | --- | --- |
-| Settings | `I7_OAR_SIZING_METHOD`, `I7_OAR_MODEL_TYPE`, `I7_OAR_SIZING_SHADOW`, `I7_OAR_LIGHTGBM_ENABLED`, `I7_OAR_DONOR_FALLBACK_ENABLED`, `I7_OAR_ORDER_CYCLE_MONTHS`, `I7_OAR_INSURANCE_MIN_ROP`, `I7_OAR_INSURANCE_MIN_MAX`, `I7_OAR_LEAD_TIME_DEFAULT_DAYS` in `core/config.py` and `.env.example`; every other value of section 4 is a default of `OarSizingPolicy` (`policy/thresholds.py`), held as `PolicyDocument.oar_sizing`. `dev_fixtures.oar_sizing_policy()` builds it from the settings. **No code reads `method` yet**, so no recommendation changes. |
+| Settings | `I7_OAR_SIZING_METHOD`, `I7_OAR_MODEL_TYPE`, `I7_OAR_SIZING_SHADOW`, `I7_OAR_LIGHTGBM_ENABLED`, `I7_OAR_ORDER_CYCLE_MONTHS`, `I7_OAR_LEAD_TIME_DEFAULT_DAYS` in `core/config.py` and `.env.example`; every other value of section 4 is a default of `OarSizingPolicy` (`policy/thresholds.py`), held as `PolicyDocument.oar_sizing`. `dev_fixtures.oar_sizing_policy()` builds it from the settings. **No code reads `method` yet**, so no recommendation changes. |
 | Staging | New step `issue lines` (`adapters/extract.py::_stage_issue_lines`, last in `_STEPS`) fills `i7_staged_issue_line`; `i7_staged_material.created_on` takes MARA.ERSDA when `raw_mara` carries it (NULL otherwise); `i7_staging_run.issue_lines_staged` is the step's saved count. |
 | Features | `features/oar_window.py` (pure) and `builder._oar_own_usage` fill the `oar_*` columns of `i7_material_feature` for OAR-scope material-plants (section 5). `demand_class`, `adi`, `history_status` and every existing column are unchanged. |
 | Migration | `alembic/versions/c9e4b27a6d51_i7_oar_sizing_inputs.py`, additive; the downgrade drops it all. |
@@ -450,7 +453,7 @@ All in `app/initiatives/i7/oar/sizing/`. Nothing in the pipeline calls it yet (P
 
 | File | What it holds |
 | --- | --- |
-| `base.py` | `MaterialContext` (built from a feature row with `from_feature`), `SizingResult`, `SizingStatus` (`SIZED`, `NOT_EVALUABLE`, `CRITICALITY_REVIEW`) and the `OarSizer` interface: `size(context, policy) -> SizingResult`. |
+| `base.py` | `MaterialContext` (built from a feature row with `from_feature`), `SizingResult`, `SizingStatus` (`SIZED`, `NOT_EVALUABLE`) and the `OarSizer` interface: `size(context, policy) -> SizingResult`. |
 | `registry.py` | `register`, `sizer_for(method)`, `sizer_for_policy(policy)`. A method with no sizer (`oar_model` until Phase 3) raises `SizerNotAvailable`; it is never answered by another method. |
 | `similarity.py` | `SimilaritySizer`: calls `oar.service.summarise_neighbours` and `recommendations.builder.history_gate_reason`, the code that runs today. Checked against a saved fixture (`tests/i7/fixtures/oar_similarity_sizing.json`, 16 cases) and against the live functions. |
 | `statistic.py` | `StatisticSizer`: Section B and Section D. B1 uses `safety_stock.normal`, B2 uses `safety_stock.compound_poisson`; the variability cover is stored in the trace and is inside the ROP; safety stock is 0. |
@@ -494,15 +497,13 @@ The default is still `similarity`, and a saved-fixture test (`tests/i7/test_oar_
 | Area | What exists |
 | --- | --- |
 | Generation | `recommendations/service.py::generate_recommendations` branches on `oar_sizing.method`. `similarity`: the donor path, untouched. Otherwise every OAR material-plant of the feature store (`repository.load_own_usage_inputs`, a LEFT JOIN to the donor result) goes through `builder.build_own_usage_recommendation`, which calls `sizer_for_policy(policy)` and maps the `SizingResult` onto a row. A material the similarity run did not cover is still sized. For `oar_model` the effective-window series is loaded in one grouped read (`load_effective_series`). Held rows (in approval, awaiting SAP) are skipped before anything is built, exactly as on the similarity path. |
-| History | `history_gate_reason` is unchanged and used only by `similarity`. The own-usage methods use Section D: no value and `CRITICALITY_REVIEW` for a critical material with NONE or TOO_NEW history, `INSUFFICIENT_HISTORY` otherwise. |
+| History | `history_gate_reason` is unchanged and used only by `similarity`. The own-usage methods use Section D: no value and `INSUFFICIENT_HISTORY` for a material with NONE or TOO_NEW history, whatever its criticality (no review step). |
 | Row identity | **The method and a hash of all of `oar_sizing` are in the formula version**: `+oar-size:<method>:<8 hex>` (`types.sizing_identity`), so switching a method, or any of its settings, writes new rows and never reuses an old one. `similarity` has no suffix: its rows keep today's identity. **`RECOMMENDATION_FORMULA_VERSION` is deliberately not bumped** (see below). |
-| Columns | `i7_recommendation.sizing_method_requested`, `_used`, `_model_type`, `_model_version`, `_fallback_reason`, `_history_tier`, `_demand_pattern`, `_lead_time_source`, `_review_flags`, `_action`; `insurance_min_rop`, `insurance_min_max`; `criticality_review_choice`, `_by`, `_at`. All nullable; NULL means a row stored before the methods (made by `similarity`). Similarity rows now say `similarity` in the first two. Migration `d1a5c7e3b902`. |
+| Columns | `i7_recommendation.sizing_method_requested`, `_used`, `_model_type`, `_model_version`, `_fallback_reason`, `_history_tier`, `_demand_pattern`, `_lead_time_source`, `_review_flags`. All nullable; NULL means a row stored before the methods (made by `similarity`). Similarity rows now say `similarity` in the first two. Migration `d1a5c7e3b902`. |
 | Safety stock | An own-usage row stores `recommended_safety_stock = 0`; the expected-impact figures show no safety-stock change. |
 | Shadow | `I7_OAR_SIZING_SHADOW`: when an own-usage method is selected, the other methods' status, ROP and Max go into the trace (`shadow_<method>_*`), and the stored similarity result (`shadow_similarity_*`, with its OAR run id) when a donor run covered the material. A shadow that raises is recorded as `ERROR:<type>` and never fails the row. **Under `similarity` shadow adds nothing**, so a default row is untouched. |
-| OAR stage | `sizing.similarity_run_needed(policy)`: the donor search runs when the method is `similarity`, or shadow, or the donor reference is on. With none of the three the pipeline skips the `oar` stage (the slowest) and logs it. |
-| Donor reference | `I7_OAR_DONOR_FALLBACK_ENABLED`: on a CRITICALITY_REVIEW row only, `donor_reference_rop` / `_max` and a label in the trace. Never a recommended value. |
-| Criticality review | A review row is NOT_EVALUABLE with `sizing_action = CRITICALITY_REVIEW`, no ROP or Max, and the insurance minimum on offer. `ledger.submit_for_approval` refuses it with a clear message until `ledger.choose_criticality_review` has recorded a choice: `NORMAL` (not a production stopper: its criticality is to be changed to Normal by the usual process and it stays on OAR; the row ends in `DOWNGRADE_RECOMMENDED`, see section 18) or `INSURANCE_MINIMUM` (the offered ROP and Max become the recommended values, safety stock 0, the row is READY_FOR_REVIEW and goes into the OAR chain like any other). Nothing is pre-selected. Ledger action `CRIT_REVIEW`. A sized SPARSE critical row carries the flag but is not held back. **Changed in Phase 6 (section 18): Normal is no longer REJECTED, the decision is kept, and a comment is required.** |
-| Lists | `history_visible` and `_not_cold_start` decide an own-usage row by its tier, not by `history_status` (which would hide every SPARSE material, all COLD_START): sized, MISSING_DATA and review rows are listed; a NONE or TOO_NEW row that is NOT_ELIGIBLE and not a review is not (it returns by itself as history grows); **every ELIGIBLE row is listed (Phase 6)**. Rows with no method keep the old rule. |
+| OAR stage | `sizing.similarity_run_needed(policy)`: the donor search runs when the method is `similarity` or shadow is on. With neither the pipeline skips the `oar` stage (the slowest) and logs it. |
+| Lists | `history_visible` decides an own-usage row by its tier, not by `history_status` (which would hide every SPARSE material, all COLD_START): sized and MISSING_DATA rows are listed; a NONE or TOO_NEW row that is NOT_ELIGIBLE is not (it returns by itself as history grows); **every ELIGIBLE row is listed**, even one with no value. Rows with no method keep the old rule. |
 | Similar materials | Removing or restoring a similar material is refused for an own-usage row (`NOT_AN_OAR_RECOMMENDATION`), and `sync_recommendations` never rebuilds one from a donor target. |
 
 Decisions taken where the spec was silent, to confirm:
@@ -510,43 +511,39 @@ Decisions taken where the spec was silent, to confirm:
 - **`RECOMMENDATION_FORMULA_VERSION` is not bumped** (approved). The spec says to bump it, but a bump re-keys every row (stock items too), so the next run would rewrite and re-explain through the AI every similarity and stock row for no change in them; the in-code design already avoids that with per-category suffixes (`+oar-no-ss`, `+stock-no-ss`). The method suffix gives own-usage rows a new identity, and similarity rows keep theirs. One line in `types.py` bumps it if you want it anyway.
 - **Shadow is off under `similarity`** even when `I7_OAR_SIZING_SHADOW` is true (its default), because the default row must stay identical to today's.
 - **Own-usage rows have `oar_run_id = NULL`** (not derived from a similarity run), so a new similarity run does not give an unchanged own-usage row a new identity.
-- A reviewer choosing `NORMAL` was first closed as REJECTED; Phase 6 replaced that with its own status, `DOWNGRADE_RECOMMENDED` (section 18). The criticality change itself happens outside I07.
+- **The criticality review that Phases 5 and 6 first built has been removed** (decision, 2026-12; section 8): a part with no usable history is not sized under the own-usage methods, and a filter finds it.
 
-## 18. Phase 6 as built (decisions, API and app)
+## 18. Phase 6 as built (visibility, switching, API and app)
 
-### The "Normal" outcome and the persisted decision
-
-- **`DOWNGRADE_RECOMMENDED`** (display status **Closed**) is the outcome of choosing Normal. It is not a rejection: it is outside `REJECTED` and `SENT_BACK` in every count, `status_group=Rejected` does not return it, and the working-capital rule leaves an ELIGIBLE row in this status out (`why_not_counted`: "criticality downgrade recommended instead of a conversion"). `status` is 32 characters wide, so the name is short.
-- **The decision is kept in `i7_criticality_review_decision`** (material-plant, choice, who, when, comment, the criticality and history tier it was made on, the insurance values). Every pipeline run writes new rows, so a decision on a recommendation row alone would be lost. One active decision per material-plant; a new one supersedes the old.
-- **While the facts hold, the review is not raised again.** If the material's criticality (ZMM065) and its history tier are what they were, a run that would have raised CRITICALITY_REVIEW instead writes a `DOWNGRADE_RECOMMENDED` row (Normal) or a READY_FOR_REVIEW row carrying the chosen insurance values. If the criticality changes (including the intended change to Normal) or the tier changes, the decision is superseded (`CRITICALITY_CHANGED` or `HISTORY_TIER_CHANGED`) and, if the material still needs a review, it is raised again.
-- **The inventory team's list** (`GET /recommendations/criticality-downgrades`, and `/export` as Excel) is the active Normal decisions: material, plant, description, current criticality, recommended Normal, who and when, the comment, tier, months read and issues. A row leaves it when the next pipeline run sees the criticality has changed. **It says what it is as of**: `as_of` on the list, an "As of (last pipeline run)" column on every row of the sheet and an "About this list" sheet, all the date of the last pipeline run (`last_rebuilt_at`), with the note that it is what that run saw, not live SAP. Between runs it can still show a material whose criticality was just changed in SAP.
-- **A comment is required** for either choice. **The insurance minimum is recorded as not sized**: the ledger entry says "Values from the insurance-minimum choice, not sized", the row's `values_source` is `INSURANCE_MINIMUM` (`SIZED` for a sized row), and so does every later regenerated row, so approvers see it on the card.
+**Removed after Phase 6 (decision, 2026-12).** Phase 6 first built a criticality review: a `CRITICALITY_REVIEW` row, a reviewer's choice of Normal or an insurance minimum, a
+`DOWNGRADE_RECOMMENDED` ("Closed") status, a decisions table, a roles setting and a list and Excel export of criticality changes for SAP. All of it has been taken out, from the code, the
+tables, the migrations, the API and the app, and the open pull requests were updated instead of adding a second migration. What replaces it is in section 8: the own-usage methods do not size a part
+with no usable history, and the Min-Max conversion filter **"Eligible, no consumption history"** finds those parts. `similarity` still sizes them from similar materials.
 
 ### Visibility and switching
 
 - **Every ELIGIBLE own-usage row is listed**, even one that cannot be sized (TOO_NEW, NONE, insufficient history): it shows as NOT_EVALUABLE with its reason. Only a NOT_ELIGIBLE row with NONE or TOO_NEW history stays hidden.
-- **Switching `oar_statistic` to `similarity` and back** with the same upstream runs reuses the older row (the idempotency rule), which would leave the other method's row on top (the app shows the highest id per material-plant). Generation now steps the row on top aside by **marking it `SUPERSEDED`**, only when it is derived data nobody has touched (NOT_EVALUABLE or READY_FOR_REVIEW, version 1, never in the chain, no decision). **Nothing is deleted**: the row keeps its data, its previous status (`status_before_supersede`) and the id of the row that replaced it (`superseded_by_id`), and is made current again, with that status restored, if the method is switched back. If a row on top has been acted on, nothing changes and the run reports `not_resurfaced`. The reused row keeps its original `generated_at`, so it never presents as new. A row in the approval chain or awaiting SAP is protected as before: no method builds over it. A new feature run always writes new rows. A test runs six switches in a row and asserts every id ever written is still there.
+- **Switching `oar_statistic` to `similarity` and back** with the same upstream runs reuses the older row (the idempotency rule), which would leave the other method's row on top (the app shows the highest id per material-plant). Generation now steps the row on top aside by **marking it `SUPERSEDED`**, only when it is derived data nobody has touched (NOT_EVALUABLE or READY_FOR_REVIEW, version 1, never in the chain, no conversion request). **Nothing is deleted**: the row keeps its data, its previous status (`status_before_supersede`) and the id of the row that replaced it (`superseded_by_id`), and is made current again, with that status restored, if the method is switched back. If a row on top has been acted on, nothing changes and the run reports `not_resurfaced`. The reused row keeps its original `generated_at`, so it never presents as new. A row in the approval chain or awaiting SAP is protected as before: no method builds over it. A new feature run always writes new rows. A test runs six switches in a row and asserts every id ever written is still there.
 
 ### API
 
 | Endpoint | What it does |
 | --- | --- |
-| `POST /recommendations/{id}/criticality-review` | Body `{actor_role, choice, comment}`. The caller must hold the role they claim (403 `ROLE_NOT_HELD`) and it must be one of the allowed review roles (403 `ROLE_NOT_ALLOWED`). 409 `INVALID_CRITICALITY_REVIEW` when the row is not waiting for a review; 422 for a missing comment or choice. |
-| `GET /recommendations/{id}` | New `sizing` block (OAR rows): method requested and used, model, fallback chain, tier, pattern, lead-time source, flags, action, values source, insurance values, the reviewer's decision, the reason in plain words by method, key trace values, shadow results, the donor reference, and `show_donors` (true for similarity only). Also `sizing_method_used`, `sizing_review_flags`, `sizing_action`, `criticality_review_choice`, `values_source` on the list items and the detail. |
+| `GET /recommendations/{id}` | New `sizing` block (OAR rows): method requested and used, model, fallback chain, tier, pattern, lead-time source, flags, the reason in plain words by method, key trace values, shadow results, and `show_donors` (true for similarity only). Also `sizing_method_used` and `sizing_review_flags` on the list items and the detail. |
+| `GET /recommendations` and `/recommendations/export` | `conversion_eligibility` accepts a new value, `ELIGIBLE_NO_HISTORY`: verdict ELIGIBLE and history status `NO_HISTORY`. |
 | `GET /sizing-method` | Admin only: the method and its switches in force. |
-| `GET /recommendations/criticality-downgrades` and `/export` | The pending changes above. |
-| `GET /recommendations/export` | The OAR layout (`OAR_COLUMNS`) adds ten columns after the existing ones: Sizing Method, Sizing Method Requested, Sizing Model, Sizing Fallback, History Tier, Demand Pattern, Lead Time Source, Review Flags, Criticality Review, Values Source. The Stock item layout, and the Min-Max to OAR export (which shares `CONVERSION_COLUMNS`), are unchanged. |
-| ledger | A new action string `CRIT_REVIEW`, shown in the history as "Criticality review". |
+| `GET /recommendations/export` | The OAR layout (`OAR_COLUMNS`) adds eight columns after the existing ones: Sizing Method, Sizing Method Requested, Sizing Model, Sizing Fallback, History Tier, Demand Pattern, Lead Time Source, Review Flags. The Stock item layout, and the Min-Max to OAR export (which shares `CONVERSION_COLUMNS`), are unchanged. |
 
 ### App (`Frontend/Init-7-8-13-Frontend`, `src/features/initiative-7`)
 
-The review panel gains a "How this was sized" card (method and model, the backend's reason for non-similarity rows, the fallback chain, flag badges with their plain meaning, key values, the shadow comparison, a labelled donor reference); the similar-materials list shows only when `sizing.show_donors`. A pending review shows a "Review criticality" badge and a dialog with two explicit choices (nothing pre-selected, the insurance minimum's ROP and Max shown) and a required comment; "Convert OAR into Min-Max" is off with an explanation while a review is pending. Insurance rows carry an "Insurance minimum (not sized)" badge; a Closed row says "Criticality downgrade recommended" with who, when and why. Admins see a read-only "Sizing method" line. The OAR view has an "Export criticality changes (Excel)" button next to Export Excel. The stale comments about a 6-month window and an AND rule are corrected. The helpers are pure functions under `utils/` with tests; there are no component rendering tests in the repo, so the dialog and card are covered by those helpers, type-checking and lint only.
+The review panel gains a "How this was sized" card (method and model, the backend's reason for non-similarity rows, the fallback chain, flag badges with their plain meaning, key values, the shadow comparison); the similar-materials list shows only when `sizing.show_donors`.
+The Min-Max conversion filter gains "Eligible, no consumption history". An Admin sees a read-only line with the active sizing method.
 
 ### To confirm
 
-- **Who may answer a review is a policy setting** (`criticality_review_roles`, default Inventory Controller and Engineering Head), no longer "any role in the route". The detail sends the allowed roles (`sizing.review_roles`) and the app claims the first one the person holds. Open question 9b.
-- Removing the unacted row on top (above) is the only deletion this work does; it is derived data nobody touched.
-- The pending-changes list is refreshed by the pipeline, not live.
+- The "no consumption history" filter means history status `NO_HISTORY` (no consumption rows at all). A part with some history but too little (TOO_NEW) is eligible and listed but is not matched by it.
+- Under `oar_statistic` or `oar_model` these parts have no value until they have usage; whether the business wants a default for them (an insurance minimum, for example) is open question 2.
+
 
 ## 20. Superseded rows: what reads `i7_recommendation`
 
@@ -563,7 +560,6 @@ The review panel gains a "How this was sized" card (method and model, the backen
 | `manual_run.py` status counts (the confirmation dialog) | newest row per material-plant | **excluded** (test) |
 | `reminders.py` `_is_latest` | newest for the label | **excluded** (test) |
 | `reverse_conversion/repository.py` `fetch_alternatives`, `api/i7/reverse_conversion_excel.py` | newest stock-item row | **excluded** (test) |
-| `api/i7/sizing.py` pending criticality changes | newest row of each decision | **excluded** (test) |
 | `data_coverage.py`, `performance_trends.py`, `source_activity.py`, `runs.py` (`last_rebuilt_at`) | count or date of rows *generated* in a month | **included on purpose**: a superseded row was a real generation event |
 | Ledger, versions, adoption, execution evidence | by `recommendation_id` label | not affected: a superseded row is never acted on |
 
@@ -623,9 +619,8 @@ a slow mover. The number of cases and cycles sits beside every rate.
 ### Distribution
 
 The newest not-superseded OAR recommendation of each material-plant: rows by method requested / used / model; fallback reasons (first step and whole chain);
-history tier x criticality x eligibility (with how many were sized); the criticality-review path (waiting, flagged beside a value, DOWNGRADE_RECOMMENDED,
-insurance minimum); flag frequency among sized rows, overall and for slow movers (`MAX_ABOVE_12M_USAGE`, `MODEL_DIVERGES_FROM_STATISTIC`, `CRITICALITY_REVIEW`, and
-`ROP_FLOOR_APPLIED` read from the trace); the SBA and SES share; and how many rows change against the other approach (`shadow_similarity_*`, or under `similarity`
+history tier x criticality x eligibility (with how many were sized: the NONE and TOO_NEW rows are the parts the own-usage methods leave without a value); flag frequency among sized rows,
+overall and for slow movers (`MAX_ABOVE_12M_USAGE`, `MODEL_DIVERGES_FROM_STATISTIC`, and `ROP_FLOOR_APPLIED` read from the trace); the SBA and SES share; and how many rows change against the other approach (`shadow_similarity_*`, or under `similarity`
 the `shadow_oar_statistic_*` values). Needs `I7_OAR_SIZING_SHADOW=true` for the last. The trace is stored cut at 2,000 characters, so a row whose trace was cut has no
 comparison and is counted as such.
 

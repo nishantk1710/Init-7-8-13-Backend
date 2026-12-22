@@ -31,18 +31,12 @@ SERVICE_LEVEL_UNSET = "SERVICE_LEVEL_UNSET"
 """``blocking_reason`` when the service-level matrix is unsigned, or silent on this material's criticality. The same word
 the recommendation builder uses for it."""
 
-CRITICALITY_REVIEW = "CRITICALITY_REVIEW"
-"""The action (and, beside a value, the review flag) for a CRITICAL / IMPACT / INSURANCE material whose own usage is too
-thin to size it."""
-
 
 class SizingStatus(StrEnum):
     SIZED = "SIZED"
     """A ROP and a max stock were worked out."""
     NOT_EVALUABLE = "NOT_EVALUABLE"
     """Nothing could be sized; ``blocking_reason`` says why. No value, never a guess."""
-    CRITICALITY_REVIEW = "CRITICALITY_REVIEW"
-    """No value on purpose: a reviewer decides whether this part is a production stopper (``action``)."""
 
 
 @dataclass(frozen=True)
@@ -173,7 +167,6 @@ class SizingResult:
     lead_time_source: str | None = None
     age_source: str | None = None
     issue_size_source: str | None = None
-    action: str | None = None
     blocking_reason: str | None = None
     detail: str | None = None
     review_flags: tuple[str, ...] = ()

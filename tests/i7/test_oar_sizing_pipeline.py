@@ -1,7 +1,7 @@
 """Phase 5: the sizing methods wired into the recommendation builder and generation.
 
 Identity (the method and its settings are part of a row's formula version), the own-usage builder, Section D, shadow mode,
-generation (held rows untouched; the OAR stage skipped when nothing would read it) and the criticality review.
+generation (held rows untouched; the OAR stage skipped when nothing would read it).
 """
 
 from datetime import date
@@ -84,7 +84,7 @@ def test_an_own_usage_row_carries_the_method_and_a_hash_of_the_sizing_settings()
 
 @pytest.mark.parametrize(
     "change",
-    [dict(order_cycle_months=4), dict(shadow=False), dict(model_type="ses"), dict(insurance_min_max=2), dict(lead_time_default_days=40),
+    [dict(order_cycle_months=4), dict(shadow=False), dict(model_type="ses"), dict(lightgbm_enabled=True), dict(lead_time_default_days=40),
      dict(exact_tail_below_events=0.5), dict(max_cover_flag_months=6)],
 )
 def test_changing_any_sizing_setting_makes_new_rows_never_a_reuse_of_old_ones(change):
@@ -122,7 +122,7 @@ def test_a_sized_row_is_ready_for_review_with_no_safety_stock_and_no_donor():
     assert built.is_oar is True and built.blocking_reason is None
     assert (built.sizing_method_requested, built.sizing_method_used, built.sizing_model_type) == ("oar_statistic", "oar_statistic", None)
     assert (built.sizing_history_tier, built.sizing_demand_pattern, built.sizing_lead_time_source) == ("RICH", "SMOOTH", "PLIFZ")
-    assert built.sizing_action is None and built.sizing_review_flags == ()
+    assert built.sizing_review_flags == ()
 
 
 def test_the_numbers_are_the_sizers_and_the_trace_names_the_method_first():
@@ -146,15 +146,17 @@ def test_the_conversion_verdict_is_the_unchanged_rule():
     assert builder.build_own_usage_recommendation(out_of_scope, policy()).conversion is None
 
 
-def test_a_critical_material_with_no_usable_history_gets_no_values_and_a_review_action():
+def test_a_critical_material_with_no_usable_history_gets_no_values_and_no_review():
+    """Decision: the own-usage methods do not consider such a part, whatever its criticality (no review, no insurance minimum, no donor values)."""
     row = feature_row(criticality="CRITICAL", history_status="NO_HISTORY", oar_history_tier="NONE", oar_demand_months=0,
-                      oar_issue_events=0, oar_total_qty=D(0), oar_mean_monthly_qty=D(0), oar_demand_pattern="UNCLASSIFIED")
-    built = builder.build_own_usage_recommendation(row, policy("oar_statistic"))
-    assert built.status is LifecycleStatus.NOT_EVALUABLE and built.blocking_reason == "CRITICALITY_REVIEW"
+                      oar_issue_events=0, oar_total_qty=D(0), oar_mean_monthly_qty=D(0), oar_demand_pattern="UNCLASSIFIED", **stored_similarity())
+    built = builder.build_own_usage_recommendation(row, policy("oar_statistic", shadow=False))
+    assert (built.status, built.blocking_reason) == (LifecycleStatus.NOT_EVALUABLE, "INSUFFICIENT_HISTORY")
     assert (built.recommended_rop, built.recommended_max_stock, built.recommended_safety_stock) == (None, None, None)
-    assert built.sizing_action == "CRITICALITY_REVIEW"
-    assert (built.insurance_min_rop, built.insurance_min_max) == (0, 1)  # offered, not applied
-    assert "production stopper" in " ".join(f.detail for f in built.factors)
+    assert built.conversion.eligibility.value == "ELIGIBLE"          # still eligible, through its criticality: the filter finds it
+    assert not any(key.startswith(("donor_reference", "insurance_min")) for key, _ in built.calculation_trace)
+    assert "production stopper" not in " ".join(f.detail for f in built.factors)
+    assert not hasattr(built, "sizing_action") and not hasattr(built, "values_source")
 
 
 def test_a_non_qualifying_new_material_is_not_evaluable_and_the_verdict_stands():
@@ -163,7 +165,7 @@ def test_a_non_qualifying_new_material_is_not_evaluable_and_the_verdict_stands()
     built = builder.build_own_usage_recommendation(row, policy("oar_statistic"))
     assert (built.status, built.blocking_reason) == (LifecycleStatus.NOT_EVALUABLE, "INSUFFICIENT_HISTORY")
     assert built.conversion.eligibility.value == "ELIGIBLE"  # 9 issues: eligible on usage, whatever the sizer says
-    assert built.sizing_action is None and built.recommended_rop is None
+    assert built.recommended_rop is None
 
 
 def test_an_unsigned_service_level_blocks_the_row_with_the_existing_word():
@@ -172,19 +174,14 @@ def test_an_unsigned_service_level_blocks_the_row_with_the_existing_word():
     assert built.service_level is None and built.recommended_rop is None
 
 
-def test_a_sparse_critical_material_is_sized_and_flagged_but_not_held_back():
+def test_a_sparse_critical_material_is_sized_like_any_other_with_no_review_flag():
     row = feature_row(criticality="CRITICAL", history_status="COLD_START", oar_history_tier="SPARSE", oar_demand_months=2,
                       oar_issue_events=2, oar_window_months=12, oar_mean_monthly_qty=D("0.1667"), oar_mean_nonzero_qty=D(1),
                       oar_std_nonzero_qty=D(0), oar_demand_pattern="INTERMITTENT", oar_mean_issue_size=D(1),
                       lead_time_days=D(31), oar_lead_time_days=D(31), oar_sigma_lead_time_days=D("9.3"))
     built = builder.build_own_usage_recommendation(row, policy("oar_statistic"))
     assert built.status is LifecycleStatus.READY_FOR_REVIEW and (built.recommended_rop, built.recommended_max_stock) == (D(1), D(2))
-    assert built.sizing_action == "CRITICALITY_REVIEW" and "CRITICALITY_REVIEW" in built.sizing_review_flags
-    from app.initiatives.i7.recommendations import ledger
-
-    rec = SimpleNamespace(sizing_action=built.sizing_action, recommended_rop=built.recommended_rop,
-                          recommended_max_stock=built.recommended_max_stock, criticality_review_choice=None)
-    assert not ledger.criticality_review_pending(rec)  # it has values: nothing blocks its submission
+    assert built.sizing_review_flags == ()
 
 
 def test_the_model_method_fits_the_series_it_is_given_and_falls_back_without_one():
@@ -263,28 +260,16 @@ def test_a_shadow_failure_never_fails_the_row(monkeypatch):
     assert trace(built)["shadow_oar_model"] == "ERROR:RuntimeError"
 
 
-def test_the_donor_reference_appears_only_on_a_review_row_and_only_when_switched_on():
-    review = dict(criticality="CRITICAL", history_status="NO_HISTORY", oar_history_tier="NONE", oar_demand_months=0, oar_issue_events=0,
-                  **stored_similarity())
-    off = builder.build_own_usage_recommendation(feature_row(**review), policy("oar_statistic", shadow=False))
-    on = builder.build_own_usage_recommendation(feature_row(**review), policy("oar_statistic", shadow=False, donor_fallback_enabled=True))
-    assert "donor_reference_rop" not in trace(off)
-    assert trace(on)["donor_reference_rop"] == "12" and "similar materials" in trace(on)["donor_reference"]
-    assert on.recommended_rop is None  # never a recommended value
-    sized = builder.build_own_usage_recommendation(feature_row(**stored_similarity()), policy("oar_statistic", shadow=False, donor_fallback_enabled=True))
-    assert "donor_reference_rop" not in trace(sized)
-
-
 # --- the OAR stage ----------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    "method,shadow,donor,needed",
-    [("similarity", False, False, True), ("similarity", True, True, True), ("oar_statistic", True, False, True),
-     ("oar_statistic", False, True, True), ("oar_model", False, False, False), ("oar_statistic", False, False, False)],
+    "method,shadow,needed",
+    [("similarity", False, True), ("similarity", True, True), ("oar_statistic", True, True), ("oar_model", True, True),
+     ("oar_model", False, False), ("oar_statistic", False, False)],
 )
-def test_the_similarity_search_runs_only_when_something_reads_it(method, shadow, donor, needed):
-    assert similarity_run_needed(policy(method, shadow=shadow, donor_fallback_enabled=donor)) is needed
+def test_the_similarity_search_runs_only_when_something_reads_it(method, shadow, needed):
+    assert similarity_run_needed(policy(method, shadow=shadow)) is needed
 
 
 def test_the_pipeline_skips_the_oar_stage_when_nothing_reads_it(monkeypatch):
@@ -328,14 +313,13 @@ class FakeSession:
         pass
 
 
-def run_generation(monkeypatch, pol, rows, protected=frozenset(), series=None, decisions=None):
+def run_generation(monkeypatch, pol, rows, protected=frozenset(), series=None):
     FakeSession.added = []
     monkeypatch.setattr(service, "get_sessionmaker", lambda: FakeSession)
     monkeypatch.setattr(service.repository, "latest_inventory_run", lambda s: None)
     monkeypatch.setattr(service.repository, "latest_oar_run", lambda s: 7)
     monkeypatch.setattr(service.repository, "load_protected_material_plants", lambda s, statuses: set(protected))
     monkeypatch.setattr(service.repository, "load_own_usage_inputs", lambda s, run: rows)
-    monkeypatch.setattr(service.repository, "load_active_criticality_decisions", lambda s: decisions or {})
     monkeypatch.setattr(service.repository, "load_effective_series", lambda s, r: series or {})
     monkeypatch.setattr(service.repository, "load_oar_inputs", lambda s, run: pytest.fail("the similarity path must not run"))
     monkeypatch.setattr(service, "_generate_rationales", lambda built, workers: [rationale.RationaleResult(text="why", source="DETERMINISTIC_FALLBACK") for _ in built])
@@ -347,7 +331,7 @@ def test_generation_sizes_every_oar_material_plant_from_its_own_usage_and_leaves
             feature_row(sap_material_number="IN_APPROVAL", sap_plant_code="1500")]
     built_for = []
     real = builder.build_own_usage_recommendation
-    monkeypatch.setattr(builder, "build_own_usage_recommendation", lambda row, pol, series=None, decision=None, lightgbm=None: built_for.append((row.sap_material_number, row.sap_plant_code)) or real(row, pol, series, decision, lightgbm=lightgbm))
+    monkeypatch.setattr(builder, "build_own_usage_recommendation", lambda row, pol, series=None, lightgbm=None: built_for.append((row.sap_material_number, row.sap_plant_code)) or real(row, pol, series, lightgbm=lightgbm))
     result = run_generation(monkeypatch, policy("oar_statistic", shadow=False), rows, protected={("IN_APPROVAL", "1300")})
     assert result.error is None
     assert built_for == [("FREE", "1300"), ("IN_APPROVAL", "1500")]  # the held one is not even built
@@ -416,7 +400,6 @@ def test_the_held_statuses_are_the_chain_and_the_approved_ones_for_every_method(
     monkeypatch.setattr(service.repository, "latest_inventory_run", lambda s: None)
     monkeypatch.setattr(service.repository, "latest_oar_run", lambda s: None)
     monkeypatch.setattr(service.repository, "load_own_usage_inputs", lambda s, run: [])
-    monkeypatch.setattr(service.repository, "load_active_criticality_decisions", lambda s: {})
     monkeypatch.setattr(service, "_generate_rationales", lambda built, workers: [])
     service.generate_recommendations(policy("oar_model"))
     assert set(seen) == PROTECTED_STATUSES
@@ -471,8 +454,7 @@ def test_the_recommendation_migration_adds_exactly_the_model_columns_and_is_the_
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    model = {c.name: c for c in Recommendation.__table__.columns if c.name.startswith(("sizing_", "insurance_min_", "criticality_review_"))}
-    model.pop("criticality_review_by", None) if False else None
+    model = {c.name: c for c in Recommendation.__table__.columns if c.name.startswith("sizing_")}
     assert {name for name, _ in module.COLUMNS} == set(model)
     for name, column_type in module.COLUMNS:
         assert model[name].nullable, name  # existing rows keep NULL
@@ -490,11 +472,8 @@ def test_the_recommendation_migration_adds_exactly_the_model_columns_and_is_the_
 def test_the_widest_values_fit_their_columns():
     from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation
 
-    assert len("CRIT_REVIEW") <= ApprovalLedgerEntry.__table__.c.action.type.length
-    assert len("Criticality review") <= ApprovalLedgerEntry.__table__.c.actor_role.type.length
     cols = Recommendation.__table__.c
     assert len("oar_statistic") <= cols.sizing_method_used.type.length
     assert len("POLICY_DEFAULT") <= cols.sizing_lead_time_source.type.length
     assert len("UNCLASSIFIED") <= cols.sizing_demand_pattern.type.length
-    assert len("INSURANCE_MINIMUM") <= cols.criticality_review_choice.type.length
-    assert len("CRITICALITY_REVIEW") <= cols.sizing_action.type.length
+    assert "sizing_action" not in cols and "values_source" not in cols and "criticality_review_choice" not in cols

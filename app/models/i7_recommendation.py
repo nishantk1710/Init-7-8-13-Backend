@@ -210,25 +210,12 @@ class Recommendation(Base):
     sizing_demand_pattern: Mapped[str | None] = mapped_column(String(16), nullable=True)
     sizing_lead_time_source: Mapped[str | None] = mapped_column(String(16), nullable=True)
     sizing_review_flags: Mapped[str | None] = mapped_column(String(200), nullable=True)
-    """``;``-separated review flags (``MAX_ABOVE_12M_USAGE``, ``CRITICALITY_REVIEW``, ``MODEL_DIVERGES_FROM_STATISTIC``)."""
-    sizing_action: Mapped[str | None] = mapped_column(String(24), nullable=True)
-    """``CRITICALITY_REVIEW`` when a reviewer has to decide about the material's criticality."""
+    """``;``-separated review flags (``MAX_ABOVE_12M_USAGE``, ``MODEL_DIVERGES_FROM_STATISTIC``)."""
 
-    insurance_min_rop: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    insurance_min_max: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    """The insurance minimum offered to the reviewer of a CRITICALITY_REVIEW row (policy values when it was made)."""
     superseded_by_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     """For a SUPERSEDED row: the id of the row that took its place as the newest of the material-plant."""
     status_before_supersede: Mapped[str | None] = mapped_column(String(32), nullable=True)
     """For a SUPERSEDED row: the status it had, restored if it is made current again (switching the sizing method back)."""
-    values_source: Mapped[str | None] = mapped_column(String(24), nullable=True)
-    """Where the recommended ROP and Max came from: ``SIZED`` (a sizing method worked them out) or ``INSURANCE_MINIMUM`` (a reviewer
-    chose the insurance minimum for a critical material with no usable history, so they were NOT sized). NULL on a row with no values
-    and on rows stored before the sizing methods. Approvers see it on the card and in the ledger."""
-    criticality_review_choice: Mapped[str | None] = mapped_column(String(24), nullable=True)
-    """``NORMAL`` or ``INSURANCE_MINIMUM``: the reviewer's choice. A CRITICALITY_REVIEW row cannot be submitted without one."""
-    criticality_review_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    criticality_review_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     manually_converted: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     """True once a user asked to convert a NOT_ELIGIBLE OAR material to Min-Max ordering. It is a separate
@@ -469,38 +456,3 @@ a material-plant" by highest id MUST leave it out (:func:`not_superseded`)."""
 def not_superseded():
     """The condition every "newest row per material-plant" query adds: the row is not SUPERSEDED."""
     return Recommendation.status != SUPERSEDED_STATUS
-
-
-class CriticalityReviewDecision(Base):
-    """A reviewer's answer to a criticality review, kept so the next run does not ask the same question again.
-
-    A critical material with no usable usage history gets no sized values; someone decides whether it really is a production
-    stopper. That decision lives here, per material-plant, not on a recommendation row, because every pipeline run writes new rows.
-    It holds while the facts it was made on hold: the material's criticality (ZMM065) and its history tier. When either changes
-    the decision is superseded and, if the material still needs one, the review is raised again.
-
-    ``NORMAL`` is also the pending criticality change the inventory team acts on in SAP: the list and export read the active
-    ``NORMAL`` decisions. One active (``superseded_at IS NULL``) decision per material-plant.
-    """
-
-    __tablename__ = "i7_criticality_review_decision"
-    __table_args__ = (Index("ix_i7_criticality_review_decision_key", "sap_material_number", "sap_plant_code", "superseded_at"),)
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    sap_material_number: Mapped[str] = mapped_column(String(40))
-    sap_plant_code: Mapped[str] = mapped_column(String(8))
-    recommendation_id: Mapped[str] = mapped_column(String(64))
-    choice: Mapped[str] = mapped_column(String(24))
-    """``NORMAL`` or ``INSURANCE_MINIMUM``."""
-    decided_by: Mapped[str] = mapped_column(String(64))
-    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    comment: Mapped[str | None] = mapped_column(String(1000), nullable=True)
-    criticality: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    """The material-plant's criticality when it was decided. A different one now supersedes the decision."""
-    history_tier: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    """Its history tier when it was decided. A different one now supersedes the decision."""
-    insurance_min_rop: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    insurance_min_max: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    """For ``INSURANCE_MINIMUM``: the values chosen."""
-    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    superseded_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)

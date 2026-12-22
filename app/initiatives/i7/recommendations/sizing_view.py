@@ -71,14 +71,10 @@ def reason_text(row: Any, trace: dict[str, str]) -> str | None:
 
     * statistic: "Based on this material's own usage: 7 issues over 24 months (intermittent), 31-day lead time, 98% service level."
     * SBA / SES: "Forecast about 0.4 units a month (SBA, from 7 demand months over 24). The reorder point covers 98% of lead-time demand."
-    * a decided insurance minimum says so instead.
     """
     method = row.sizing_method_used
     if method in (None, SIMILARITY):
         return None
-    if getattr(row, "values_source", None) == "INSURANCE_MINIMUM":
-        who = f" by {row.criticality_review_by}" if getattr(row, "criticality_review_by", None) else ""
-        return f"Insurance minimum chosen{who} because the material has no usable usage history. These values were not sized."
     if row.recommended_rop is None:
         return None
 
@@ -146,31 +142,13 @@ def shadow_results(trace: dict[str, str]) -> list[dict[str, Any]]:
     return out
 
 
-def donor_reference(trace: dict[str, str]) -> dict[str, Any] | None:
-    if "donor_reference" not in trace:
-        return None
-    return {
-        "rop": _number(trace.get("donor_reference_rop")),
-        "max_stock": _number(trace.get("donor_reference_max")),
-        "label": trace["donor_reference"],
-    }
-
-
-def sizing_info(row: Any, review_comment: str | None = None) -> dict[str, Any] | None:
+def sizing_info(row: Any) -> dict[str, Any] | None:
     """The detail card's sizing block for an OAR row; ``None`` for a stock item. A row stored before the sizing methods existed was
     made by ``similarity`` and reads as such."""
     if not row.is_oar:
         return None
     trace = parse_trace(row.calculation_trace)
     method_used = row.sizing_method_used or SIMILARITY
-    review = None
-    if getattr(row, "criticality_review_choice", None):
-        review = {
-            "choice": row.criticality_review_choice,
-            "decided_by": row.criticality_review_by,
-            "decided_at": row.criticality_review_at,
-            "comment": review_comment,
-        }
     return {
         "method_requested": row.sizing_method_requested or method_used,
         "method_used": method_used,
@@ -181,14 +159,8 @@ def sizing_info(row: Any, review_comment: str | None = None) -> dict[str, Any] |
         "demand_pattern": row.sizing_demand_pattern,
         "lead_time_source": row.sizing_lead_time_source,
         "review_flags": [flag for flag in (row.sizing_review_flags or "").split(";") if flag],
-        "action": row.sizing_action,
-        "values_source": row.values_source,
-        "insurance_min_rop": row.insurance_min_rop,
-        "insurance_min_max": row.insurance_min_max,
-        "criticality_review": review,
         "reason": reason_text(row, trace),
         "key_values": key_values(trace) if method_used != SIMILARITY else [],
         "shadow": shadow_results(trace),
-        "donor_reference": donor_reference(trace),
         "show_donors": method_used == SIMILARITY,
     }

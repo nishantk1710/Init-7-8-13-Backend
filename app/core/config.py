@@ -1288,13 +1288,7 @@ class Settings(BaseSettings):
     i7_oar_lightgbm_enabled: bool = False
     # Pin one i7_oar_lightgbm_model artifact (its version string). Blank: the latest artifact whose saved gate passed.
     i7_oar_lightgbm_model_version: str = ""
-    # Donor values shown, labelled as a reference, on CRITICALITY_REVIEW rows only.
-    i7_oar_donor_fallback_enabled: bool = False
     i7_oar_order_cycle_months: int = 3
-    # Which approval roles may answer a criticality review (comma-separated approval-role names). A business decision.
-    i7_oar_criticality_review_roles: str = "Inventory Controller,Engineering Head"
-    i7_oar_insurance_min_rop: int = 0
-    i7_oar_insurance_min_max: int = 1
     # Last step of the OAR-only lead-time fallback: PLIFZ, then the median PO lead time, then this. Empty: none.
     i7_oar_lead_time_default_days: int | None = None
 

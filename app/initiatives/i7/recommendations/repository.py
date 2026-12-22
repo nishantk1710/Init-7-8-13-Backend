@@ -449,28 +449,6 @@ def load_effective_series(session: Session, rows) -> dict:
     }
 
 
-def load_active_criticality_decisions(session: Session) -> dict:
-    """``{(material, plant): decision}`` for every criticality-review decision still in force (not superseded).
-
-    Plain objects, not ORM rows, so they are safe to hold after the session closes. At most one per material-plant (a new
-    decision supersedes the old one when it is made).
-    """
-    from types import SimpleNamespace
-
-    from app.models.i7_recommendation import CriticalityReviewDecision
-
-    found: dict = {}
-    for decision in session.execute(
-        select(CriticalityReviewDecision).where(CriticalityReviewDecision.superseded_at.is_(None)).order_by(CriticalityReviewDecision.id)
-    ).scalars():
-        found[(decision.sap_material_number, decision.sap_plant_code)] = SimpleNamespace(
-            choice=decision.choice, decided_by=decision.decided_by, decided_at=decision.decided_at, comment=decision.comment,
-            criticality=decision.criticality, history_tier=decision.history_tier,
-            insurance_min_rop=decision.insurance_min_rop, insurance_min_max=decision.insurance_min_max,
-        )
-    return found
-
-
 def load_uncovered_oar_targets(session: Session, oar_run_id: int):
     """OAR material-plants with no Phase 6 result at all -- the feature
     store and OAR runs can drift apart if OAR has not been re-run since the

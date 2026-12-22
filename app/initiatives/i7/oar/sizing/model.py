@@ -165,7 +165,7 @@ class ModelSizer(OarSizer):
                 trace={**stat.trace, "fallback_from": "oar_model", "fallback_chain": ";".join(steps), **{f"model_{k}": v for k, v in trace.items()}},
             )
 
-        def conclude(rop: int, max_stock: int, flags, action, model_type: str, model_version: str | None = None) -> SizingResult:
+        def conclude(rop: int, max_stock: int, flags, model_type: str, model_version: str | None = None) -> SizingResult:
             """C4, against the statistic: a model ROP far from the statistic's is FLAGGED, never overridden."""
             flags = list(flags)
             statistic = StatisticSizer().size(context, policy)
@@ -183,7 +183,6 @@ class ModelSizer(OarSizer):
                 safety_stock=0,
                 model_type=model_type,
                 model_version=model_version,
-                action=action,
                 review_flags=tuple(flags),
                 trace=trace,
             )
@@ -258,9 +257,9 @@ class ModelSizer(OarSizer):
             rop_raw=str(expected_ltd + cover),
             path="MODEL_FORECAST",
         )
-        max_stock, flags, action = max_and_flags(context, policy, rop, forecast, trace)
+        max_stock, flags = max_and_flags(context, policy, rop, forecast, trace)
 
-        return conclude(rop, max_stock, flags, action, fit.model)
+        return conclude(rop, max_stock, flags, fit.model)
 
     def _lightgbm(self, context: MaterialContext, policy, inputs, trace, steps, fall_back, conclude) -> SizingResult | None:
         """LightGBM's answer, or ``None`` after recording in ``steps`` why it cannot answer (the chain then carries on)."""
@@ -325,5 +324,5 @@ class ModelSizer(OarSizer):
         )
         for rank, (name, value) in enumerate(score.contributions, start=1):
             trace[f"lightgbm_contrib_{rank}"] = f"{name}:{value:+.4f}"
-        max_stock, flags, action = max_and_flags(context, policy, rop, forecast, trace)
-        return conclude(rop, max_stock, flags, action, MODEL_LIGHTGBM, artifact.version)
+        max_stock, flags = max_and_flags(context, policy, rop, forecast, trace)
+        return conclude(rop, max_stock, flags, MODEL_LIGHTGBM, artifact.version)

@@ -1,12 +1,10 @@
-"""Phase 6: a criticality-review decision outlives the run that raised it; switching methods shows the right row.
+"""Phase 6: switching methods shows the right row (nothing is deleted); eligible rows that cannot be sized are listed and filterable.
 
 Generation, the ledger and the list run for real against in-memory SQLite (only the upstream loaders are replaced), so what is
 asserted is what a person would see.
 """
 
-from datetime import datetime, timezone
 from decimal import Decimal
-from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import MetaData, create_engine, func, select
@@ -15,15 +13,13 @@ from sqlalchemy.pool import StaticPool
 
 from app.api.i7 import recommendations as api
 from app.core.criticality import CriticalityTier
-from app.initiatives.i7.kpi_formulas import working_capital
 from app.initiatives.i7.policy import PolicyDocument
 from app.initiatives.i7.policy.thresholds import OarSizingPolicy
 from app.initiatives.i7.policy.unresolved import ServiceLevelKey, ServiceLevelPolicy
-from app.initiatives.i7.recommendations import ledger, rationale, service
-from app.initiatives.i7.recommendations.types import LifecycleStatus
+from app.initiatives.i7.recommendations import rationale, service
 from app.models.i7_approval_chain import I7ApprovalChainStep
 from app.models.i7_features import DecliningDemandEvaluation
-from app.models.i7_recommendation import ApprovalLedgerEntry, CriticalityReviewDecision, Recommendation, not_superseded
+from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, not_superseded
 from app.models.i7_staging import StagedMaterial, StagedMaterialPlant
 from tests.i7.test_oar_history_gate import oar_row
 from tests.i7.test_oar_sizing_pipeline import feature_row
@@ -43,7 +39,7 @@ def engine():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     metadata = MetaData()
     for model in (I7ApprovalChainStep, Recommendation, ApprovalLedgerEntry, DecliningDemandEvaluation, StagedMaterial,
-                  StagedMaterialPlant, CriticalityReviewDecision):
+                  StagedMaterialPlant):
         model.__table__.to_metadata(metadata).indexes.clear()
     metadata.create_all(engine)
     return engine
@@ -72,15 +68,6 @@ def gen(engine, monkeypatch):
     return run
 
 
-def review_feature(**overrides):
-    """A CRITICAL material with no usable history: a criticality review."""
-    base = dict(criticality="CRITICAL", history_status="NO_HISTORY", oar_history_tier="NONE", oar_demand_months=0,
-                oar_issue_events=0, oar_total_qty=D(0), oar_mean_monthly_qty=D(0), oar_demand_pattern="UNCLASSIFIED",
-                consumption_count_12m=0, feature_run_id=11)
-    base.update(overrides)
-    return feature_row(**base)
-
-
 def newest(engine, material="4000000001") -> Recommendation:
     """The row the app shows for the material-plant: the highest id that is not SUPERSEDED."""
     with Session(engine) as session:
@@ -93,19 +80,6 @@ def newest(engine, material="4000000001") -> Recommendation:
         return row
 
 
-def decide(engine, choice, comment="decided", material="4000000001", by="alice"):
-    with Session(engine) as session:
-        row = session.scalars(select(Recommendation).where(Recommendation.sap_material_number == material).order_by(Recommendation.id.desc())).first()
-        ledger.choose_criticality_review(session, row, by, choice, comment)
-        session.commit()
-
-
-def decisions(engine):
-    with Session(engine) as session:
-        return [(d.choice, d.superseded_at is not None, d.superseded_reason, d.criticality, d.history_tier)
-                for d in session.scalars(select(CriticalityReviewDecision).order_by(CriticalityReviewDecision.id))]
-
-
 def listed(engine, **filters):
     with Session(engine) as session:
         args = dict(status=None, plant=None, material=None, demand_class=None, is_oar=None, confidence=None, criticality=None,
@@ -113,144 +87,6 @@ def listed(engine, **filters):
         args.update(filters)
         response = api.list_recommendations(session=session, page=1, page_size=50, sort="generated_at", sort_desc=True, **args)
         return {item.material: item for item in response.items}
-
-
-# --- "Normal" is a downgrade recommendation, not a rejection ----------------------------------------------------------
-
-
-def test_normal_ends_in_a_downgrade_recommendation_that_is_not_counted_as_a_rejection(engine, gen):
-    gen(policy(), [review_feature()])
-    row = newest(engine)
-    assert (row.status, row.sizing_action) == ("NOT_EVALUABLE", "CRITICALITY_REVIEW")
-    decide(engine, "NORMAL", "Spare liner, no process stops without it.")
-    row = newest(engine)
-    assert row.status == LifecycleStatus.DOWNGRADE_RECOMMENDED.value != LifecycleStatus.REJECTED.value
-
-    shown = listed(engine)["4000000001"]
-    assert shown.status == "DOWNGRADE_RECOMMENDED"  # the app's STATUS_MAP shows this raw status as "Closed"
-    assert listed(engine, status_group="Closed").keys() == {"4000000001"}
-    assert listed(engine, status_group="Rejected") == {} and listed(engine, status_group="Pending Review") == {}
-
-    with Session(engine) as session:
-        rejected = session.scalar(select(func.count()).select_from(Recommendation).where(Recommendation.status.in_(("REJECTED", "SENT_BACK"))))
-        assert rejected == 0
-
-
-def test_the_downgrade_is_left_out_of_the_working_capital_figures(engine, gen):
-    gen(policy(), [review_feature(unit_price=D(1000), current_reorder_point=D(5))])
-    decide(engine, "NORMAL", "not a stopper")
-    with Session(engine) as session:
-        row = session.scalars(select(Recommendation)).one()
-        row.recommended_rop = D(1)  # even with numbers on it (it has none), a downgrade must not count
-        counted = session.scalars(select(Recommendation.id).where(working_capital.oar_rule())).all()
-        assert row.id not in counted
-        assert "criticality downgrade" in working_capital.why_not_counted(
-            unit_price=D(1000), currency="ZAR", current_rop=D(5), recommended_rop=D(1), conversion_eligibility="ELIGIBLE",
-            status=row.status, manually_converted=False,
-        )
-    assert LifecycleStatus.DOWNGRADE_RECOMMENDED.value not in working_capital.REQUEST_COUNTED_STATUSES
-    assert "REJECTED" not in working_capital.REQUEST_COUNTED_STATUSES
-
-
-# --- the decision outlives the run --------------------------------------------------------------------------------------
-
-
-def test_a_rerun_after_the_decision_does_not_raise_the_review_again(engine, gen):
-    gen(policy(), [review_feature()])
-    decide(engine, "NORMAL", "not a stopper")
-    result = gen(policy(), [review_feature(feature_run_id=12)])  # a new pipeline run: new inputs, so a new row
-    assert result.recommendations_written == 1 and result.decisions_superseded == 0
-    row = newest(engine)
-    assert row.feature_run_id == 12
-    assert row.status == "DOWNGRADE_RECOMMENDED" and row.sizing_action is None
-    assert (row.criticality_review_choice, row.criticality_review_by) == ("NORMAL", "alice")
-    assert row.criticality_review_at is not None and row.recommended_rop is None
-    assert "Criticality downgrade recommended" in row.factors_text and "not a stopper" in row.factors_text
-    assert decisions(engine) == [("NORMAL", False, None, "CRITICAL", "NONE")]  # still in force, nothing duplicated
-
-
-def test_the_pending_change_keeps_showing_run_after_run_until_the_criticality_changes(engine, gen):
-    gen(policy(), [review_feature()])
-    decide(engine, "NORMAL", "not a stopper")
-    for run in (12, 13, 14):
-        gen(policy(), [review_feature(feature_run_id=run)])
-        assert listed(engine)["4000000001"].status == "DOWNGRADE_RECOMMENDED"
-
-
-def test_a_criticality_change_in_zmm065_ends_the_decision(engine, gen):
-    gen(policy(), [review_feature()])
-    decide(engine, "NORMAL", "not a stopper")
-    result = gen(policy(), [review_feature(feature_run_id=12, criticality="NORMAL")])  # the inventory team made the change in SAP
-    assert result.decisions_superseded == 1
-    assert decisions(engine) == [("NORMAL", True, "CRITICALITY_CHANGED", "CRITICAL", "NONE")]
-    row = newest(engine)
-    assert row.status == "NOT_EVALUABLE" and row.sizing_action is None and row.criticality_review_choice is None
-    assert "criticality_review_superseded=CRITICALITY_CHANGED" in row.calculation_trace
-
-
-def test_a_change_of_history_tier_raises_the_review_again(engine, gen):
-    gen(policy(), [review_feature()])
-    decide(engine, "NORMAL", "not a stopper")
-    result = gen(policy(), [review_feature(feature_run_id=12, oar_history_tier="TOO_NEW", history_status="COLD_START", oar_window_months=3)])
-    assert result.decisions_superseded == 1
-    assert decisions(engine) == [("NORMAL", True, "HISTORY_TIER_CHANGED", "CRITICAL", "NONE")]
-    row = newest(engine)
-    assert (row.status, row.sizing_action, row.criticality_review_choice) == ("NOT_EVALUABLE", "CRITICALITY_REVIEW", None)
-    assert ledger.criticality_review_pending(row)  # asked again
-
-
-def test_a_different_critical_tier_is_also_a_change_of_criticality(engine, gen):
-    gen(policy(), [review_feature()])
-    decide(engine, "NORMAL", "not a stopper")
-    gen(policy(), [review_feature(feature_run_id=12, criticality="IMPACT")])
-    assert decisions(engine)[0][1:3] == (True, "CRITICALITY_CHANGED")
-    assert newest(engine).sizing_action == "CRITICALITY_REVIEW"
-
-
-def test_a_new_decision_replaces_the_old_one(engine, gen):
-    gen(policy(), [review_feature()])
-    decide(engine, "NORMAL", "first view")
-    gen(policy(), [review_feature(feature_run_id=12, oar_history_tier="TOO_NEW", history_status="COLD_START", oar_window_months=3)])
-    decide(engine, "INSURANCE_MINIMUM", "second view")
-    assert [(c, sup) for c, sup, *_ in decisions(engine)] == [("NORMAL", True), ("INSURANCE_MINIMUM", False)]
-
-
-# --- the insurance minimum is visibly not sized -------------------------------------------------------------------------
-
-
-def test_insurance_values_say_they_were_not_sized_in_the_ledger_on_the_row_and_on_every_later_run(engine, gen):
-    gen(policy(), [review_feature()])
-    decide(engine, "INSURANCE_MINIMUM", "Pump stops the mill.")
-    row = newest(engine)
-    assert (row.status, row.recommended_rop, row.recommended_max_stock, row.values_source) == ("READY_FOR_REVIEW", D(0), D(1), "INSURANCE_MINIMUM")
-    with Session(engine) as session:
-        entry = session.scalars(select(ApprovalLedgerEntry)).one()
-    assert "insurance-minimum choice, not sized" in entry.comment and "Pump stops the mill." in entry.comment
-    assert (entry.actor_id, entry.action) == ("alice", "CRIT_REVIEW")
-
-    gen(policy(), [review_feature(feature_run_id=12)])
-    again = newest(engine)
-    assert again.feature_run_id == 12 and again.status == "READY_FOR_REVIEW"
-    assert (again.recommended_rop, again.recommended_max_stock, again.values_source) == (D(0), D(1), "INSURANCE_MINIMUM")
-    assert again.sizing_action == "CRITICALITY_REVIEW" and not ledger.criticality_review_pending(again)  # chosen: not asked again
-    assert "Insurance minimum (not sized)" in again.factors_text and again.criticality_review_by == "alice"
-
-
-def test_a_sized_row_says_sized(engine, gen):
-    gen(policy(), [feature_row()])
-    assert newest(engine).values_source == "SIZED"
-    gen(policy(), [review_feature(sap_material_number="NOVALUES")])
-    assert newest(engine, "NOVALUES").values_source is None
-
-
-def test_the_comment_is_required(engine, gen):
-    gen(policy(), [review_feature()])
-    with Session(engine) as session:
-        row = session.scalars(select(Recommendation)).one()
-        for blank in (None, "", "   "):
-            with pytest.raises(Exception, match="needs a comment"):
-                ledger.choose_criticality_review(session, row, "alice", "NORMAL", blank)
-        assert row.status == "NOT_EVALUABLE" and session.scalars(select(CriticalityReviewDecision)).all() == []
 
 
 # --- visibility of eligible rows ----------------------------------------------------------------------------------------
@@ -267,6 +103,54 @@ def test_an_eligible_material_that_cannot_be_sized_is_listed_as_not_evaluable_wi
     item = shown["ELIGIBLE"]
     assert (item.status, item.conversion_eligibility) == ("NOT_EVALUABLE", "ELIGIBLE")
     assert item.blocking_reason == "INSUFFICIENT_HISTORY"
+
+
+# --- a critical part with no usable history is treated like any other ---------------------------------------------------------
+
+
+def critical_no_history(material="CRIT_NONE", **overrides):
+    base = dict(sap_material_number=material, criticality="CRITICAL", history_status="NO_HISTORY", oar_history_tier="NONE",
+                oar_demand_months=0, oar_issue_events=0, oar_total_qty=D(0), oar_mean_monthly_qty=D(0),
+                oar_demand_pattern="UNCLASSIFIED", consumption_count_12m=0)
+    base.update(overrides)
+    return feature_row(**base)
+
+
+def test_a_critical_part_with_no_or_too_little_history_gets_no_value_and_no_review_under_the_own_usage_methods(engine, gen):
+    """Same answer as any other part: NOT_EVALUABLE, INSUFFICIENT_HISTORY, re-evaluated automatically. No reviewer, no insurance minimum."""
+    none = critical_no_history()
+    too_new = critical_no_history("CRIT_NEW", history_status="COLD_START", oar_history_tier="TOO_NEW", oar_window_months=3, consumption_count_12m=2)
+    for method in ("oar_statistic", "oar_model"):
+        gen(policy(method, shadow=False), [none, too_new])
+        for material in ("CRIT_NONE", "CRIT_NEW"):
+            row = newest(engine, material)
+            assert (row.status, row.blocking_reason) == ("NOT_EVALUABLE", "INSUFFICIENT_HISTORY"), (method, material)
+            assert row.recommended_rop is None and row.recommended_max_stock is None
+            assert row.sizing_method_used == method
+
+
+def test_the_eligible_no_history_filter_finds_exactly_the_eligible_parts_with_no_consumption_history(engine, gen):
+    """CRIT_NONE: eligible (critical) and no consumption history at all.  CRIT_NEW: eligible but it has some history (too new).
+    NORMAL_RICH: eligible and sized.  The filter is ELIGIBLE and history status NO_HISTORY: nothing else."""
+    rows = [
+        critical_no_history(),
+        critical_no_history("CRIT_NEW", history_status="COLD_START", oar_history_tier="TOO_NEW", oar_window_months=3, consumption_count_12m=2),
+        feature_row(sap_material_number="NORMAL_RICH", criticality="NORMAL", consumption_count_12m=9),
+    ]
+    gen(policy(), rows)
+    assert set(listed(engine)) == {"CRIT_NONE", "CRIT_NEW", "NORMAL_RICH"}
+    assert set(listed(engine, conversion_eligibility="ELIGIBLE")) == {"CRIT_NONE", "CRIT_NEW", "NORMAL_RICH"}
+    assert set(listed(engine, conversion_eligibility="ELIGIBLE_NO_HISTORY")) == {"CRIT_NONE"}
+    assert set(listed(engine, conversion_eligibility="NOT_ELIGIBLE")) == set()
+
+
+def test_under_similarity_an_eligible_part_with_no_history_is_sized_from_similar_materials_and_the_filter_finds_it(engine, gen):
+    """The similarity path is unchanged: the business wants critical parts with no usage sized from similar materials."""
+    row = oar_row("NO_HISTORY", sap_material_number="4000000001", feature_run_id=11, oar_run_id=7)
+    gen(policy("similarity"), [], oar_rows=[row])
+    shown = listed(engine, conversion_eligibility="ELIGIBLE_NO_HISTORY")
+    item = shown.get("4000000001")
+    assert item is not None and item.conversion_eligibility == "ELIGIBLE" and item.status != "NOT_EVALUABLE"
 
 
 # --- switching the method -----------------------------------------------------------------------------------------------

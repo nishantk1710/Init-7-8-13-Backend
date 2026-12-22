@@ -130,7 +130,6 @@ def distribution_markdown(report: Mapping[str, Sequence[Mapping[str, Any]]], row
         ("Rows by sizing method", "by_method"),
         ("Fallbacks: why a method did not answer", "fallbacks"),
         ("History tier x criticality x eligibility", "tier_by_criticality"),
-        ("Criticality review path", "review"),
         ("Review flag frequency (sized rows; slow movers = INTERMITTENT and LUMPY)", "flags"),
         ("SBA, SES and LightGBM share", "sba_share"),
         ("Rows that change against the other approach", "versus_comparator"),

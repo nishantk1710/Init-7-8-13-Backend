@@ -27,7 +27,6 @@ from app.models.i7_features import DecliningDemandEvaluation
 from app.models.i7_recommendation import (
     SUPERSEDED_STATUS,
     ApprovalLedgerEntry,
-    CriticalityReviewDecision,
     Recommendation,
     SapAdoptionResult,
 )
@@ -44,7 +43,7 @@ def db():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     metadata = MetaData()
     for model in (I7ApprovalChainStep, Recommendation, ApprovalLedgerEntry, DecliningDemandEvaluation, StagedMaterial,
-                  StagedMaterialPlant, CriticalityReviewDecision, StagedConsumption, ReverseRun, ReverseRecommendation,
+                  StagedMaterialPlant, StagedConsumption, ReverseRun, ReverseRecommendation,
                   ReverseConversionRequest, SapAdoptionResult):
         model.__table__.to_metadata(metadata).indexes.clear()
     metadata.create_all(engine)
@@ -195,14 +194,3 @@ def test_the_stock_item_alternative_shown_on_a_reverse_row_ignores_a_superseded_
     a, b = pair(db, is_oar=False)
     found = reverse_repository.fetch_alternatives(db, [KEY])
     assert found[KEY].recommended_rop == D(5)  # A's, not B's 9
-
-
-def test_the_pending_downgrades_list_follows_the_current_row(db):
-    from app.api.i7 import sizing
-
-    a, b = pair(db, a_extra=dict(criticality="CRITICAL"), b_extra=dict(criticality="IMPACT"))
-    db.add(CriticalityReviewDecision(sap_material_number="M1", sap_plant_code="1300", recommendation_id=a.recommendation_id, choice="NORMAL",
-                                     decided_by="alice", decided_at=NOW, criticality="CRITICAL", history_tier="NONE"))
-    db.commit()
-    pairs = sizing._pending_downgrades(db, None)
-    assert [(row.id, row.criticality) for _, row in pairs] == [(a.id, "CRITICAL")]

@@ -5,7 +5,6 @@ the recommendation builder is changed to read ``PolicyDocument.oar_sizing.method
 """
 
 from app.initiatives.i7.oar.sizing.base import (
-    CRITICALITY_REVIEW,
     SERVICE_LEVEL_UNSET,
     MaterialContext,
     OarSizer,
@@ -28,7 +27,6 @@ from app.initiatives.i7.oar.sizing.similarity import SimilaritySizer
 from app.initiatives.i7.oar.sizing.statistic import StatisticSizer
 
 __all__ = [
-    "CRITICALITY_REVIEW",
     "SERVICE_LEVEL_UNSET",
     "MaterialContext",
     "ModelSizer",

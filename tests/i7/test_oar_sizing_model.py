@@ -281,7 +281,7 @@ def test_the_pump_liner_through_auto_is_the_same_whenever_its_two_issues_fall(se
     assert result.fallback_reason == "FEW_EXPECTED_EVENTS_IN_LEAD_TIME"
     assert (result.status, result.rop, result.max_stock, result.safety_stock) == (SizingStatus.SIZED, 1, 2, 0)
     assert result.trace["path"] == "COMPOUND_POISSON_EXACT_TAIL" and result.trace["tail_quantile"] == "1"
-    assert result.review_flags == ("CRITICALITY_REVIEW",)
+    assert result.review_flags == ()
     assert result == size(ctx(series, **LINER), policy())  # deterministic
 
 
@@ -351,9 +351,9 @@ def test_the_comparison_is_recorded_even_when_the_statistic_cannot_answer():
 
 
 def test_section_d_is_the_same_under_this_method():
-    review = size(ctx(criticality="CRITICAL", history_tier="NONE", monthly_qty=None))
-    assert review.status is SizingStatus.CRITICALITY_REVIEW and review.action == "CRITICALITY_REVIEW"
-    assert (review.rop, review.max_stock, review.method_used, review.fallback_reason) == (None, None, "oar_model", None)
+    critical = size(ctx(criticality="CRITICAL", history_tier="NONE", monthly_qty=None))
+    assert (critical.status, critical.blocking_reason) == (SizingStatus.NOT_EVALUABLE, "INSUFFICIENT_HISTORY")   # no review step for a critical part
+    assert (critical.rop, critical.max_stock, critical.method_used, critical.fallback_reason) == (None, None, "oar_model", None)
     blocked = size(ctx(criticality="NORMAL", history_tier="TOO_NEW", window_months=4))
     assert (blocked.status, blocked.blocking_reason) == (SizingStatus.NOT_EVALUABLE, "INSUFFICIENT_HISTORY")
     assert "re-evaluated automatically once the window reaches 6 months" in blocked.detail
@@ -380,9 +380,9 @@ def test_max_above_twelve_months_of_own_usage_is_flagged_not_capped():
     assert result.review_flags[0] == "MAX_ABOVE_12M_USAGE" and result.max_stock > 12 * 7.5
 
 
-def test_a_sparse_critical_material_that_is_modelled_is_flagged_for_criticality_review():
+def test_a_sparse_critical_material_that_is_modelled_is_sized_without_a_review_flag():
     result = size(sba_ctx(criticality="CRITICAL", lead_time_days=D(120), sigma_lead_time_days=D(36)))
-    assert result.model_type == "sba" and "CRITICALITY_REVIEW" in result.review_flags and result.action == "CRITICALITY_REVIEW"
+    assert result.model_type == "sba" and result.status is SizingStatus.SIZED and "CRITICALITY_REVIEW" not in result.review_flags
 
 
 def test_the_registry_reaches_it_from_the_policy_and_it_is_deterministic():

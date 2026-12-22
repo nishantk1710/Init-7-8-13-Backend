@@ -221,7 +221,7 @@ def size_case(case: Case, label: str, policy, context: MaterialContext) -> Sized
     if result.status is not SizingStatus.SIZED:
         return Sized(
             result.status.value, answered_by=result.method_used, fallback_reason=result.fallback_reason,
-            blocking_reason=result.blocking_reason or result.action, flags=result.review_flags,
+            blocking_reason=result.blocking_reason, flags=result.review_flags,
         )
     answered = result.model_type if result.method_used == "oar_model" and result.model_type else result.method_used
     return Sized("SIZED", result.rop, result.max_stock, answered, result.fallback_reason, None, result.review_flags)

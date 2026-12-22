@@ -50,7 +50,6 @@ REQUEST_COUNTED_STATUSES: tuple[str, ...] = tuple(
         LifecycleStatus.REJECTED,
         LifecycleStatus.READY_FOR_REVIEW,
         LifecycleStatus.NOT_EVALUABLE,
-        LifecycleStatus.DOWNGRADE_RECOMMENDED,
         LifecycleStatus.SUPERSEDED,
     )
 )
@@ -90,11 +89,9 @@ class WorkingCapitalImpact:
 
 _NEVER_CONVERTED = (
     LifecycleStatus.REJECTED.value,
-    LifecycleStatus.DOWNGRADE_RECOMMENDED.value,
     LifecycleStatus.SUPERSEDED.value,
 )
-"""An ELIGIBLE row in one of these is not counted: its conversion was turned down, or a criticality downgrade was recommended
-in its place."""
+"""An ELIGIBLE row in one of these is not counted: its conversion was turned down, or the row is superseded."""
 
 
 def oar_rule():
@@ -207,8 +204,6 @@ def why_not_counted(
         return "no current or recommended ROP"
     if conversion_eligibility == ELIGIBLE and status == LifecycleStatus.REJECTED.value:
         return "conversion request rejected"
-    if conversion_eligibility == ELIGIBLE and status == LifecycleStatus.DOWNGRADE_RECOMMENDED.value:
-        return "criticality downgrade recommended instead of a conversion"
     if conversion_eligibility == NOT_ELIGIBLE and not (manually_converted and status in REQUEST_COUNTED_STATUSES):
         return "not eligible to convert and no conversion request"
     return "the formula could not be worked out"

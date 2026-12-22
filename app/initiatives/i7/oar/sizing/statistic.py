@@ -153,13 +153,12 @@ class StatisticSizer(OarSizer):
             cover = Decimal(rop) - expected_ltd
         trace.update(expected_lead_time_demand=str(expected_ltd), variability_cover=str(cover))
 
-        max_stock, flags, action = max_and_flags(context, policy, rop, monthly, trace)
+        max_stock, flags = max_and_flags(context, policy, rop, monthly, trace)
         return make(
             SizingStatus.SIZED,
             rop=rop,
             max_stock=max_stock,
             safety_stock=0,
-            action=action,
             review_flags=flags,
             trace=trace,
         )

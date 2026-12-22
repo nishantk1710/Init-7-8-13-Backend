@@ -18,9 +18,8 @@ ENV_EXAMPLE = Path(__file__).resolve().parents[2] / ".env.example"
 def test_defaults_are_the_specified_ones():
     p = OarSizingPolicy()
     assert (p.method, p.model_type, p.shadow) == ("similarity", "auto", True)
-    assert (p.lightgbm_enabled, p.donor_fallback_enabled) == (False, False)
+    assert p.lightgbm_enabled is False
     assert (p.own_history_months, p.order_cycle_months) == (24, 3)
-    assert (p.insurance_min_rop, p.insurance_min_max) == (0, 1)
     assert p.lead_time_default_days is None
     assert (p.ses_min_effective_months, p.sba_min_demand_months, p.min_error_points) == (12, 2, 6)
     assert p.model_diverge_ratio == 3.0 and p.max_cover_flag_months == 12
@@ -45,10 +44,13 @@ def test_the_shared_creation_date_threshold_is_a_policy_value():
         OarSizingPolicy(ersda_shared_date_threshold=1)
 
 
-def test_by_default_inventory_controller_and_engineering_head_may_decide_a_criticality_review():
-    assert OarSizingPolicy().criticality_review_roles == ("Inventory Controller", "Engineering Head")
-    assert oar_sizing_policy(Settings(_env_file=None)).criticality_review_roles == ("Inventory Controller", "Engineering Head")
-    assert oar_sizing_policy(Settings(_env_file=None, i7_oar_criticality_review_roles=" Plant Head , Commercial Head ")).criticality_review_roles == ("Plant Head", "Commercial Head")
+def test_the_criticality_review_settings_no_longer_exist():
+    """Removed by decision: no review, no insurance minimum, no donor reference, no review roles."""
+    for name in ("insurance_min_rop", "insurance_min_max", "donor_fallback_enabled", "criticality_review_roles"):
+        assert name not in OarSizingPolicy.model_fields, name
+    for name in ("i7_oar_insurance_min_rop", "i7_oar_insurance_min_max", "i7_oar_donor_fallback_enabled", "i7_oar_criticality_review_roles",
+                 "i7_oar_lightgbm_retrain"):
+        assert name not in Settings.model_fields, name
 
 
 def test_the_alpha_grids_are_the_existing_ones():
@@ -64,11 +66,6 @@ def test_the_alpha_grids_are_the_existing_ones():
 def test_an_unknown_switch_value_is_refused(field, value):
     with pytest.raises(ValidationError):
         OarSizingPolicy(**{field: value})
-
-
-def test_the_insurance_maximum_cannot_be_below_its_reorder_point():
-    with pytest.raises(ValidationError):
-        OarSizingPolicy(insurance_min_rop=2, insurance_min_max=1)
 
 
 def test_the_policy_is_part_of_the_document_and_frozen():
@@ -99,16 +96,13 @@ def test_settings_reach_the_policy():
         i7_oar_model_type="sba",
         i7_oar_sizing_shadow=False,
         i7_oar_lightgbm_enabled=True,
-        i7_oar_donor_fallback_enabled=True,
         i7_oar_order_cycle_months=4,
-        i7_oar_insurance_min_rop=1,
-        i7_oar_insurance_min_max=2,
         i7_oar_lead_time_default_days=45,
     )
     p = oar_sizing_policy(settings)
     assert (p.method, p.model_type, p.shadow) == ("oar_model", "sba", False)
-    assert (p.lightgbm_enabled, p.donor_fallback_enabled) == (True, True)
-    assert (p.order_cycle_months, p.insurance_min_rop, p.insurance_min_max, p.lead_time_default_days) == (4, 1, 2, 45)
+    assert p.lightgbm_enabled is True
+    assert (p.order_cycle_months, p.lead_time_default_days) == (4, 45)
 
 
 def test_settings_read_the_environment(monkeypatch):
@@ -148,9 +142,10 @@ def test_every_new_setting_is_documented_in_env_example():
     text = ENV_EXAMPLE.read_text()
     for name in (
         "I7_OAR_SIZING_METHOD", "I7_OAR_MODEL_TYPE", "I7_OAR_SIZING_SHADOW", "I7_OAR_LIGHTGBM_ENABLED",
-        "I7_OAR_DONOR_FALLBACK_ENABLED", "I7_OAR_ORDER_CYCLE_MONTHS",
-        "I7_OAR_INSURANCE_MIN_ROP", "I7_OAR_INSURANCE_MIN_MAX", "I7_OAR_LEAD_TIME_DEFAULT_DAYS", "I7_OAR_CRITICALITY_REVIEW_ROLES",
+        "I7_OAR_ORDER_CYCLE_MONTHS", "I7_OAR_LEAD_TIME_DEFAULT_DAYS", "I7_OAR_LIGHTGBM_MODEL_VERSION",
     ):
         assert name in text, name
+    for removed in ("I7_OAR_DONOR_FALLBACK_ENABLED", "I7_OAR_INSURANCE_MIN", "I7_OAR_CRITICALITY_REVIEW_ROLES", "I7_OAR_LIGHTGBM_RETRAIN"):
+        assert removed not in text, removed
     # an empty value would not parse (an int setting), so the optional one must not be left active and empty
     assert "\nI7_OAR_LEAD_TIME_DEFAULT_DAYS=\n" not in text

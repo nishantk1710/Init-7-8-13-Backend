@@ -1,4 +1,4 @@
-"""i7 recommendation: how the ROP and Max were sized, and the criticality review
+"""i7 recommendation: how the ROP and Max were sized
 
 Revision ID: d1a5c7e3b902
 Revises: c9e4b27a6d51
@@ -8,9 +8,7 @@ Phase 5 of the switchable OAR sizing methods (docs/i07_oar_sizing_methods.md). A
 existing rows keep NULL (a row written before this was sized by ``similarity``):
 
 * ``sizing_*`` -- the method requested and the one that answered, the model, the fallback chain, the history tier, the demand
-  pattern, the lead-time source, the review flags and the action;
-* ``insurance_min_*`` -- the insurance minimum offered to the reviewer of a CRITICALITY_REVIEW row;
-* ``criticality_review_*`` -- that reviewer's choice, who made it and when.
+  pattern, the lead-time source and the review flags.
 
 Nothing existing is changed or read differently. The downgrade drops them.
 """
@@ -37,12 +35,6 @@ COLUMNS: tuple[tuple[str, sa.types.TypeEngine], ...] = (
     ("sizing_demand_pattern", sa.String(length=16)),
     ("sizing_lead_time_source", sa.String(length=16)),
     ("sizing_review_flags", sa.String(length=200)),
-    ("sizing_action", sa.String(length=24)),
-    ("insurance_min_rop", sa.Integer()),
-    ("insurance_min_max", sa.Integer()),
-    ("criticality_review_choice", sa.String(length=24)),
-    ("criticality_review_by", sa.String(length=64)),
-    ("criticality_review_at", sa.DateTime(timezone=True)),
 )
 
 

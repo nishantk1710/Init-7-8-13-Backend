@@ -30,7 +30,6 @@ from app.initiatives.i7.recommendations.types import (
 )
 from app.models.i7_recommendation import (
     ApprovalLedgerEntry,
-    CriticalityReviewDecision,
     Recommendation,
     RecommendationVersion,
 )
@@ -41,13 +40,6 @@ NOT_ELIGIBLE = "NOT_ELIGIBLE"
 
 SUBMIT = "SUBMIT"
 RESUBMIT = "RESUBMIT"
-CRITICALITY_CHOICE = "CRIT_REVIEW"
-"""The ledger action of a reviewer's choice on a criticality review (the column is 16 characters wide)."""
-CHOICE_NORMAL = "NORMAL"
-CHOICE_INSURANCE_MINIMUM = "INSURANCE_MINIMUM"
-VALUES_SIZED = "SIZED"
-VALUES_INSURANCE_MINIMUM = "INSURANCE_MINIMUM"
-CRITICALITY_CHOICES = (CHOICE_NORMAL, CHOICE_INSURANCE_MINIMUM)
 """The ledger actions for entering the chain, and for entering it again after a rejection."""
 
 
@@ -167,119 +159,6 @@ def is_manual_conversion(recommendation: Recommendation) -> bool:
     return recommendation.conversion_eligibility == NOT_ELIGIBLE
 
 
-def criticality_review_pending(recommendation: Recommendation) -> bool:
-    """A CRITICALITY_REVIEW row (no values on purpose) whose reviewer has not chosen yet.
-
-    A critical material with no usable usage history gets no ROP or Max: someone has to say whether it really is a production
-    stopper. Until they choose, there is nothing to submit. (A SPARSE critical material that WAS sized carries the same flag
-    but has values, and is not held back.)
-    """
-    return (
-        recommendation.sizing_action == "CRITICALITY_REVIEW"
-        and (recommendation.recommended_rop is None or recommendation.recommended_max_stock is None)
-        and not recommendation.criticality_review_choice
-    )
-
-
-def choose_criticality_review(
-    session: Session, recommendation: Recommendation, actor_id: str, choice: str, comment: str | None = None
-) -> None:
-    """Record the reviewer's choice on a CRITICALITY_REVIEW row, keep the decision, and write the ledger entry.
-
-    * ``NORMAL`` -- the part is not a production stopper: its criticality is to be changed to Normal (in SAP, by the usual
-      process: I07 writes nothing there) and it stays on OAR. The recommendation ends in ``DOWNGRADE_RECOMMENDED``, which is
-      NOT a rejection: nothing was turned down, so it is left out of rejection counts and of the working-capital figures. The
-      pending change is what the inventory team's list and export show.
-    * ``INSURANCE_MINIMUM`` -- it is a production stopper: the insurance minimum offered with the review (ROP and Max from the
-      policy when the row was made) becomes the recommended ROP and Max, safety stock 0, and the row is READY_FOR_REVIEW, so it
-      can be submitted into the OAR approval chain like any other. Its ``values_source`` says ``INSURANCE_MINIMUM``, and so does
-      the ledger entry: approvers see that these numbers were chosen, not sized.
-
-    A comment is required for either. The decision is also written to ``i7_criticality_review_decision``, so the next pipeline run
-    does not raise the review again while the material's criticality and history tier are what they were; any earlier active
-    decision for the material-plant is superseded. Nothing is pre-selected.
-
-    Refused (:class:`WorkflowError`, nothing written) unless the row is a pending criticality review in NOT_EVALUABLE.
-    """
-    if choice not in CRITICALITY_CHOICES:
-        raise WorkflowError(f"a criticality review is answered with one of {', '.join(CRITICALITY_CHOICES)}, not {choice!r}")
-    if not (comment or "").strip():
-        raise WorkflowError("a criticality review needs a comment: say why the part is, or is not, a production stopper")
-    if not criticality_review_pending(recommendation):
-        raise WorkflowError("this recommendation is not waiting for a criticality review")
-    if recommendation.status != LifecycleStatus.NOT_EVALUABLE.value:
-        raise WorkflowError(f"a criticality review is answered while the recommendation is NOT_EVALUABLE, not {recommendation.status}")
-
-    previous = recommendation.status
-    now = workflow.event_timestamp()
-    if choice == CHOICE_INSURANCE_MINIMUM:
-        if recommendation.insurance_min_rop is None or recommendation.insurance_min_max is None:
-            raise WorkflowError("no insurance minimum was offered with this review")
-        rop, maximum = Decimal(recommendation.insurance_min_rop), Decimal(recommendation.insurance_min_max)
-        recommendation.recommended_rop = rop
-        recommendation.recommended_max_stock = maximum
-        recommendation.recommended_safety_stock = Decimal(0)
-        if recommendation.current_rop is not None:
-            recommendation.rop_delta = rop - recommendation.current_rop
-        if recommendation.current_max_stock is not None:
-            recommendation.max_stock_delta = maximum - recommendation.current_max_stock
-        recommendation.status = LifecycleStatus.READY_FOR_REVIEW.value
-        recommendation.blocking_reason = None
-        recommendation.values_source = VALUES_INSURANCE_MINIMUM
-        note = (
-            f"Values from the insurance-minimum choice, not sized: reorder point {rop:g}, max stock {maximum:g}. "
-            "The material has no usable usage history."
-        )
-    else:
-        recommendation.status = LifecycleStatus.DOWNGRADE_RECOMMENDED.value
-        recommendation.blocking_reason = "Not a production stopper: criticality to be changed to Normal; it stays on OAR."
-        note = "Not a production stopper: criticality downgrade to Normal recommended; the material stays on OAR."
-
-    recommendation.criticality_review_choice = choice
-    recommendation.criticality_review_by = actor_id
-    recommendation.criticality_review_at = now
-    text_comment = f"{note} {comment.strip()}".strip()[:LEDGER_COMMENT_MAX]
-
-    # Any earlier active decision for this material-plant is replaced.
-    session.execute(
-        update(CriticalityReviewDecision)
-        .where(
-            CriticalityReviewDecision.sap_material_number == recommendation.sap_material_number,
-            CriticalityReviewDecision.sap_plant_code == recommendation.sap_plant_code,
-            CriticalityReviewDecision.superseded_at.is_(None),
-        )
-        .values(superseded_at=now, superseded_reason="REPLACED")
-    )
-    session.add(
-        CriticalityReviewDecision(
-            sap_material_number=recommendation.sap_material_number,
-            sap_plant_code=recommendation.sap_plant_code,
-            recommendation_id=recommendation.recommendation_id,
-            choice=choice,
-            decided_by=actor_id,
-            decided_at=now,
-            comment=comment.strip()[:1000],
-            criticality=recommendation.criticality,
-            history_tier=recommendation.sizing_history_tier,
-            insurance_min_rop=recommendation.insurance_min_rop if choice == CHOICE_INSURANCE_MINIMUM else None,
-            insurance_min_max=recommendation.insurance_min_max if choice == CHOICE_INSURANCE_MINIMUM else None,
-        )
-    )
-    session.add(
-        ApprovalLedgerEntry(
-            recommendation_id=recommendation.recommendation_id,
-            recommendation_version=recommendation.current_version,
-            actor_id=actor_id,
-            actor_role="Criticality review",
-            action=CRITICALITY_CHOICE,
-            previous_status=previous,
-            new_status=recommendation.status,
-            comment=text_comment,
-            timestamp=now,
-        )
-    )
-
-
 def _has_recommended_values(recommendation: Recommendation) -> bool:
     """The reorder point and maximum stock -- what the approver reviews. Safety stock is not required: it is
     deactivated (``PolicyDocument.safety_stock``), so a recommendation made now has none."""
@@ -304,11 +183,6 @@ def submit_for_approval(
     role, the earlier pass stays in the ledger, and a new entry (``RESUBMIT``) records the new request.
     Every other recommendation keeps REJECTED as final.
     """
-    if criticality_review_pending(recommendation):
-        raise WorkflowError(
-            "this material needs a criticality review before anything can be submitted: choose Normal (it is not a "
-            "production stopper) or the insurance minimum"
-        )
     policy = policy or PolicyDocument()
     route = routing.route_for(
         recommendation.is_oar, recommendation.criticality, policy, chain_config.load_chains(session)

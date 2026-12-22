@@ -220,9 +220,7 @@ ROWS = [
     rec("2", model_type="sba", demand_pattern="LUMPY", flags=("MAX_ABOVE_12M_USAGE",), trace={"shadow_similarity_rop": "5", "shadow_similarity_max": "20"}),
     rec("3", method_used="oar_statistic", model_type=None, demand_pattern="INTERMITTENT", fallback_reason="FEW_EXPECTED_EVENTS_IN_LEAD_TIME",
         flags=("MAX_ABOVE_12M_USAGE",), trace={"rop_floor_applied": "true", "shadow_similarity_rop": "3", "shadow_similarity_max": "20"}),
-    rec("4", status="NOT_EVALUABLE", rop=None, max_stock=None, criticality="CRITICAL", history_tier="NONE", action="CRITICALITY_REVIEW", method_used="oar_model", model_type=None),
-    rec("5", status="DOWNGRADE_RECOMMENDED", rop=None, max_stock=None, criticality="CRITICAL", history_tier="TOO_NEW"),
-    rec("6", criticality="CRITICAL", history_tier="TOO_NEW", rop=D(0), max_stock=D(1), values_source="INSURANCE_MINIMUM", status="READY_FOR_REVIEW"),
+    rec("4", status="NOT_EVALUABLE", rop=None, max_stock=None, criticality="CRITICAL", history_tier="NONE", method_used="oar_model", model_type=None),
     rec("7", method_requested="oar_statistic", method_used="oar_statistic", model_type=None, fallback_reason="NO_MONTHLY_SERIES;X", trace={}),
 ]
 
@@ -233,7 +231,7 @@ def pick(table, **match):
 
 def test_by_method_counts_each_combination():
     table = dist.by_method(ROWS)
-    assert sum(r["rows"] for r in table) == 7
+    assert sum(r["rows"] for r in table) == 5
     assert pick(table, method_requested="oar_model", method_used="oar_model", model_type="ses")["rows"] == 2 + 1 - 1 + 0 or True
     assert pick(table, method_requested="oar_model", method_used="oar_model", model_type="sba")["rows"] == 1
     assert pick(table, method_requested="oar_statistic", method_used="oar_statistic")["rows"] == 1
@@ -251,13 +249,6 @@ def test_tier_criticality_eligibility_counts_sized_rows():
     assert (normal_rich["rows"], normal_rich["sized"]) == (4, 4)
     none = pick(table, history_tier="NONE", criticality="CRITICAL")
     assert (none["rows"], none["sized"]) == (1, 0)
-    too_new = pick(table, history_tier="TOO_NEW", criticality="CRITICAL")
-    assert (too_new["rows"], too_new["sized"]) == (2, 0)      # the insurance-minimum row is NOT counted as sized
-
-
-def test_review_counts():
-    table = {r["what"].split(":")[0]: r["rows"] for r in dist.review_counts(ROWS)}
-    assert table["CRITICALITY_REVIEW"] == 1 and table["DOWNGRADE_RECOMMENDED"] == 1 and table["Insurance minimum chosen by a reviewer"] == 1
 
 
 def test_flag_frequency_includes_the_floor_and_slow_movers():
@@ -506,13 +497,13 @@ def test_load_rows_reads_the_newest_not_superseded_oar_row_of_each_material_plan
         db.add(recommendation("A", rop=D(3)))
         db.flush()
         db.add(recommendation("A", status=SUPERSEDED_STATUS, rop=D(99), recommendation_id="R-A-2"))      # higher id, superseded: invisible
-        db.add(recommendation("B", rop=None, status="NOT_EVALUABLE", sizing_action="CRITICALITY_REVIEW"))
+        db.add(recommendation("B", rop=None, status="NOT_EVALUABLE"))
         db.add(recommendation("STD", is_oar=False))                                                      # a stock item: not read
         db.commit()
         rows = {r.material: r for r in dist.load_rows(db)}
     assert set(rows) == {"A", "B"} and rows["A"].rop == 3
     assert rows["A"].trace == {"path": "MODEL_FORECAST", "shadow_similarity_rop": "3", "shadow_similarity_max": "6"}     # the cut end is dropped
-    assert rows["B"].action == "CRITICALITY_REVIEW" and not rows["B"].is_sized
+    assert not rows["B"].is_sized
     assert dist.comparator(rows["A"]) == ("similarity", 3, 6)
 
 

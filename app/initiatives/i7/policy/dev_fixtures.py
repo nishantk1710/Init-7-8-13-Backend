@@ -214,14 +214,8 @@ def oar_sizing_policy(settings=None):
         shadow=settings.i7_oar_sizing_shadow,
         lightgbm_enabled=settings.i7_oar_lightgbm_enabled,
         lightgbm_model_version=settings.i7_oar_lightgbm_model_version.strip() or None,
-        donor_fallback_enabled=settings.i7_oar_donor_fallback_enabled,
         order_cycle_months=settings.i7_oar_order_cycle_months,
-        insurance_min_rop=settings.i7_oar_insurance_min_rop,
-        insurance_min_max=settings.i7_oar_insurance_min_max,
         lead_time_default_days=settings.i7_oar_lead_time_default_days or None,
-        criticality_review_roles=tuple(
-            role.strip() for role in settings.i7_oar_criticality_review_roles.split(",") if role.strip()
-        ),
     )
 
 

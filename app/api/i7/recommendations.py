@@ -32,13 +32,7 @@ from app.initiatives.i7.reporting.recommendations_export import counted_label
 from app.models.i7_features import DecliningDemandEvaluation
 from app.models.i7_forecast import Forecast, ForecastBacktestPath, ForecastRun
 from app.models.i7_oar import OarDonorExclusion, OarNeighbour
-from app.models.i7_recommendation import (
-    ApprovalLedgerEntry,
-    CriticalityReviewDecision,
-    Recommendation,
-    SapAdoptionResult,
-    not_superseded,
-)
+from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, SapAdoptionResult, not_superseded
 from app.models.i7_staging import StagedMaterial, StagedMaterialPlant
 from app.shared.search_words import search_words
 from app.schemas.i7.errors import ApiError, bad_request
@@ -144,7 +138,6 @@ STATUS_GROUPS: dict[str, tuple[str, ...]] = {
     "Approved": ("APPROVED", "SAP_EXECUTION_PENDING"),
     "Rejected": ("REJECTED",),
     "Implemented": ("SAP_EXECUTED", "ADOPTED", "PARTIALLY_ADOPTED", "NOT_ADOPTED"),
-    "Closed": ("DOWNGRADE_RECOMMENDED",),
 }
 
 # The criticality tier -> the display level, mirroring CRITICALITY_MAP on the frontend. NORMAL,
@@ -223,6 +216,9 @@ def _not_smooth():
 PRE_WORKFLOW_STATUSES = ("NOT_EVALUABLE", "READY_FOR_REVIEW")
 """Statuses of a recommendation nobody has acted on. A row in any other status is in (or through) the approval chain."""
 
+ELIGIBLE_NO_HISTORY = "ELIGIBLE_NO_HISTORY"
+"""A ``conversion_eligibility`` filter value that is not a stored verdict: ELIGIBLE and ``history_status`` NO_HISTORY."""
+
 HISTORY_VISIBLE_STATUSES = ("SUFFICIENT", "NO_HISTORY", "MISSING_DATA")
 """``history_status`` values whose OAR rows the application lists. COLD_START is not one of them. MISSING_DATA (the history
 window is unusable) is listed, as NOT_EVALUABLE with its reason: hiding it would hide a data problem that blocks every row."""
@@ -271,9 +267,9 @@ def history_visible():
         ),
     )
     # An own-usage row is hidden only when it has nothing to show and nobody needs to act on it: a NOT_ELIGIBLE material with no
-    # usable history (NONE or TOO_NEW) that is not waiting for a criticality review. It comes back by itself once the history
-    # grows. A sized row, a MISSING_DATA one (a data problem to show), a review row and EVERY ELIGIBLE one are listed: an
-    # eligible material that cannot be sized yet shows as NOT_EVALUABLE with its reason rather than vanishing.
+    # usable history (NONE or TOO_NEW). It comes back by itself once the history grows. A sized row, a MISSING_DATA one (a data
+    # problem to show) and EVERY ELIGIBLE one are listed: an eligible material that cannot be sized yet shows as NOT_EVALUABLE with
+    # its reason rather than vanishing (and the "Eligible, no consumption history" filter finds the ones with no history at all).
     hidden_own_usage = and_(
         Recommendation.is_oar.is_not(None),
         Recommendation.is_oar,
@@ -281,7 +277,6 @@ def history_visible():
         _own_usage_row(),
         Recommendation.sizing_history_tier.is_not(None),
         Recommendation.sizing_history_tier.in_(("NONE", "TOO_NEW")),
-        Recommendation.sizing_action.is_(None),
         Recommendation.conversion_eligibility.is_not(None),
         Recommendation.conversion_eligibility == "NOT_ELIGIBLE",
     )
@@ -367,7 +362,13 @@ def _apply_filters(
         statement = statement.where(Recommendation.is_oar == is_oar)
     if confidence is not None:
         statement = statement.where(Recommendation.confidence == confidence)
-    if conversion_eligibility is not None:
+    if conversion_eligibility == ELIGIBLE_NO_HISTORY:
+        # Eligible for Min-Max conversion (by the rule) but with no consumption history at all: no sized values to show, and nothing to size
+        # from. Found here so the team can look at exactly these materials. ``similarity`` can still give them values from similar materials.
+        statement = statement.where(
+            Recommendation.conversion_eligibility == "ELIGIBLE", Recommendation.history_status == "NO_HISTORY"
+        )
+    elif conversion_eligibility is not None:
         statement = statement.where(Recommendation.conversion_eligibility == conversion_eligibility)
     if actionable:
         statement = statement.where(_actionable())
@@ -771,7 +772,7 @@ def list_recommendations(
         Query(description="The display level: CRITICAL / IMPACT / INSURANCE; Low is NORMAL, OBSOLETE or no tier."),
     ] = None,
     status_group: Annotated[
-        Literal["Pending Review", "In Approval", "Returned", "Approved", "Rejected", "Implemented", "Closed"] | None,
+        Literal["Pending Review", "In Approval", "Returned", "Approved", "Rejected", "Implemented"] | None,
         Query(description="The status as the table shows it; several backend statuses make up one."),
     ] = None,
     risk: Annotated[
@@ -790,8 +791,11 @@ def list_recommendations(
         ),
     ] = None,
     conversion_eligibility: Annotated[
-        Literal["ELIGIBLE", "NOT_ELIGIBLE", "UNKNOWN"] | None,
-        Query(description="The OAR -> Min-Max conversion decision. A recommendation with no decision (not OAR) matches none."),
+        Literal["ELIGIBLE", "NOT_ELIGIBLE", "UNKNOWN", "ELIGIBLE_NO_HISTORY"] | None,
+        Query(
+            description="The OAR -> Min-Max conversion decision. A recommendation with no decision (not OAR) matches none. "
+            "ELIGIBLE_NO_HISTORY: eligible for conversion but with no consumption history (history status NO_HISTORY)."
+        ),
     ] = None,
     consumption_above_threshold: Annotated[
         bool | None,
@@ -956,10 +960,10 @@ def export_recommendations(
     generated_to: datetime | None = None,
     search: str | None = None,
     criticality_level: Literal["Critical", "High", "Medium", "Low", "Dormant", "Capital"] | None = None,
-    status_group: Literal["Pending Review", "In Approval", "Returned", "Approved", "Rejected", "Implemented", "Closed"] | None = None,
+    status_group: Literal["Pending Review", "In Approval", "Returned", "Approved", "Rejected", "Implemented"] | None = None,
     risk: Literal["critical", "high", "medium", "low"] | None = None,
     demand_type: Annotated[Literal["oar", "declining", "normal", "stock_item"] | None, Query(alias="type")] = None,
-    conversion_eligibility: Literal["ELIGIBLE", "NOT_ELIGIBLE", "UNKNOWN"] | None = None,
+    conversion_eligibility: Literal["ELIGIBLE", "NOT_ELIGIBLE", "UNKNOWN", "ELIGIBLE_NO_HISTORY"] | None = None,
     consumption_above_threshold: bool | None = None,
     actionable: bool | None = None,
     has_recommended: bool | None = None,
@@ -1126,13 +1130,6 @@ def export_row(
         columns.DEMAND_PATTERN: row.sizing_demand_pattern if row.is_oar else None,
         columns.LEAD_TIME_SOURCE: row.sizing_lead_time_source if row.is_oar else None,
         columns.REVIEW_FLAGS: (row.sizing_review_flags or "").replace(";", ", ") or None if row.is_oar else None,
-        columns.CRITICALITY_REVIEW: (
-            columns.criticality_review_label(
-                row.criticality_review_choice, row.sizing_action, row.recommended_rop is not None and row.recommended_max_stock is not None
-            )
-            if row.is_oar else None
-        ),
-        columns.VALUES_SOURCE: columns.values_source_label(row.values_source) if row.is_oar else None,
     }
 
 
@@ -1401,22 +1398,6 @@ def get_recommendation(
         description=display_fields[0],
         currency=display_fields[1],
         rejection_reason=_rejection_reasons_for(session, [row]).get(row.recommendation_id),
-        review_comment=_review_comment_for(session, row),
-    )
-
-
-def _review_comment_for(session: Session, row: Recommendation) -> str | None:
-    """The reviewer's comment on this material-plant's criticality review (the newest decision), if there is one."""
-    if not row.criticality_review_choice:
-        return None
-    return session.scalar(
-        select(CriticalityReviewDecision.comment)
-        .where(
-            CriticalityReviewDecision.sap_material_number == row.sap_material_number,
-            CriticalityReviewDecision.sap_plant_code == row.sap_plant_code,
-        )
-        .order_by(CriticalityReviewDecision.id.desc())
-        .limit(1)
     )
 
 

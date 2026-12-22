@@ -547,9 +547,6 @@ class OarSizingPolicy(BaseModel):
     lightgbm_min_validation_rows: int = Field(default=200, ge=1)
     """Gate: a pattern segment needs at least this many held-out rows to pass. Fewer is not evidence."""
 
-    donor_fallback_enabled: bool = False
-    """Show donor values, labelled as a reference, on CRITICALITY_REVIEW rows. They never become the recommended values."""
-
     own_history_months: int = Field(default=24, ge=6)
     """The trailing window of the material's own usage. Equal to ``ConsumptionWindowPolicy.window_months``."""
 
@@ -569,15 +566,6 @@ class OarSizingPolicy(BaseModel):
     order_cycle_months: int = Field(default=3, ge=1)
     """NEEDS SIGN-OFF. ``Max = ROP + max(ceil(monthly demand x order_cycle_months), ceil(issue size))``."""
 
-    insurance_min_rop: int = Field(default=0, ge=0)
-    insurance_min_max: int = Field(default=1, ge=0)
-    """NEEDS SIGN-OFF. The insurance minimum offered to a reviewer for a CRITICAL / IMPACT / INSURANCE material with no
-    usable history. A reviewer's choice, never pre-selected."""
-
-    criticality_review_roles: tuple[str, ...] = ("Inventory Controller", "Engineering Head")
-    """NEEDS SIGN-OFF (a business question). The approval roles that may answer a criticality review (Normal, or the insurance
-    minimum). The caller must also hold the role they claim. Values are approval-role names (``ApprovalRole``)."""
-
     lead_time_default_days: int | None = Field(default=None, ge=1)
     """Last step of the OAR-only lead-time fallback (PLIFZ, then the median PO lead time, then this). Unset: NOT_EVALUABLE."""
 
@@ -596,21 +584,8 @@ class OarSizingPolicy(BaseModel):
     sba_alpha_grid: tuple[Decimal, ...] = (Decimal("0.05"), Decimal("0.10"), Decimal("0.15"), Decimal("0.20"))
     """The existing grids (``forecasting.ses.ALPHA_GRID`` and ``forecasting.sba.ALPHA_GRID``), held as policy."""
 
-    @field_validator("criticality_review_roles")
-    @classmethod
-    def _known_roles(cls, roles: tuple[str, ...]) -> tuple[str, ...]:
-        from app.initiatives.i7.recommendations.types import ApprovalRole
-
-        known = {role.value for role in ApprovalRole}
-        unknown = [role for role in roles if role not in known]
-        if unknown or not roles:
-            raise ValueError(f"criticality_review_roles must be a non-empty list of approval roles; unknown: {unknown}")
-        return roles
-
     @model_validator(mode="after")
     def _consistent(self) -> "OarSizingPolicy":
-        if self.insurance_min_max < self.insurance_min_rop:
-            raise ValueError("insurance_min_max must be at least insurance_min_rop")
         if self.issue_line_history_months < self.own_history_months:
             raise ValueError("issue_line_history_months must cover own_history_months")
         return self

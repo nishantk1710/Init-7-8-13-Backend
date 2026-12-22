@@ -1,7 +1,7 @@
 """i7 recommendation: superseded rows keep their status and say what replaced them
 
 Revision ID: f3c9e5a71b24
-Revises: e2b8d4f60a13
+Revises: d1a5c7e3b902
 Create Date: 2026-12-24 10:00:00.000000
 
 Switching the OAR sizing method away and back leaves an untouched row of the other method on top of the one now selected. It
@@ -16,7 +16,7 @@ import sqlalchemy as sa
 
 
 revision: str = "f3c9e5a71b24"
-down_revision: Union[str, Sequence[str], None] = "e2b8d4f60a13"
+down_revision: Union[str, Sequence[str], None] = "d1a5c7e3b902"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

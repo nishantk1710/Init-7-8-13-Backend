@@ -9,9 +9,7 @@ def row(**o):
     base = dict(
         is_oar=True, sizing_method_used="oar_statistic", sizing_method_requested="oar_statistic", sizing_model_type=None,
         sizing_model_version=None, sizing_fallback_reason=None, sizing_history_tier="RICH", sizing_demand_pattern="SMOOTH",
-        sizing_lead_time_source="PLIFZ", sizing_review_flags=None, sizing_action=None, values_source="SIZED",
-        insurance_min_rop=None, insurance_min_max=None, criticality_review_choice=None, criticality_review_by=None,
-        criticality_review_at=None, recommended_rop=5, lead_time_days=31, calculation_trace=None,
+        sizing_lead_time_source="PLIFZ", sizing_review_flags=None, recommended_rop=5, lead_time_days=31, calculation_trace=None,
     )
     base.update(o)
     return SimpleNamespace(**base)
@@ -38,10 +36,8 @@ def test_the_reason_by_method():
     assert view.sizing_info(row(sizing_method_used=None))["reason"] is None  # an old row: similarity's own wording stays
 
 
-def test_no_values_means_no_reason_and_an_insurance_row_says_it_was_not_sized():
+def test_no_values_means_no_reason():
     assert view.sizing_info(row(recommended_rop=None))["reason"] is None
-    text = view.sizing_info(row(values_source="INSURANCE_MINIMUM", criticality_review_by="alice"))["reason"]
-    assert text == "Insurance minimum chosen by alice because the material has no usable usage history. These values were not sized."
 
 
 def test_a_fallback_is_named_in_the_reason_and_the_chain_is_split():
@@ -50,24 +46,23 @@ def test_a_fallback_is_named_in_the_reason_and_the_chain_is_split():
     assert "A simpler method answered (LIGHTGBM_NOT_AVAILABLE, SES_NEEDS_12_MONTHS)" in info["reason"]
 
 
-def test_shadow_and_donor_entries_and_key_values():
+def test_shadow_entries_and_key_values_and_no_donor_reference():
     trace = ("shadow_oar_model=ERROR:RuntimeError;shadow_oar_statistic_status=NOT_EVALUABLE;shadow_oar_statistic_blocked=SERVICE_LEVEL_UNSET;"
-             "shadow_similarity_status=SUCCESS;shadow_similarity_rop=12;donor_reference=From similar materials;donor_reference_rop=3;path=NORMAL_APPROXIMATION;"
+             "shadow_similarity_status=SUCCESS;shadow_similarity_rop=12;path=NORMAL_APPROXIMATION;"
              "variability_cover=5.44")
     info = view.sizing_info(row(calculation_trace=trace))
     shadow = {s["method"]: s for s in info["shadow"]}
     assert shadow["oar_model"]["note"] == "ERROR:RuntimeError" and shadow["oar_statistic"]["note"] == "SERVICE_LEVEL_UNSET"
     assert shadow["similarity"]["rop"] == 12.0 and shadow["similarity"]["max_stock"] is None
-    assert info["donor_reference"] == {"rop": 3.0, "max_stock": None, "label": "From similar materials"}
+    assert "donor_reference" not in info
     assert [kv["label"] for kv in info["key_values"]] == ["Calculation", "Variability cover (inside the ROP)"]
     assert info["show_donors"] is False
 
 
-def test_flags_and_the_review_block():
-    info = view.sizing_info(row(sizing_review_flags="MAX_ABOVE_12M_USAGE;CRITICALITY_REVIEW", criticality_review_choice="NORMAL",
-                                criticality_review_by="alice"), review_comment="not a stopper")
-    assert info["review_flags"] == ["MAX_ABOVE_12M_USAGE", "CRITICALITY_REVIEW"]
-    assert info["criticality_review"] == {"choice": "NORMAL", "decided_by": "alice", "decided_at": None, "comment": "not a stopper"}
+def test_flags_come_from_the_stored_column_and_there_is_no_review_block():
+    info = view.sizing_info(row(sizing_review_flags="MAX_ABOVE_12M_USAGE;MODEL_DIVERGES_FROM_STATISTIC"))
+    assert info["review_flags"] == ["MAX_ABOVE_12M_USAGE", "MODEL_DIVERGES_FROM_STATISTIC"]
+    assert not {"criticality_review", "action", "values_source", "insurance_min_rop"} & set(info)
 
 
 def test_a_lightgbm_row_names_the_model_its_version_and_what_moved_it_most():

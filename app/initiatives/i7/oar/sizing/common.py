@@ -15,7 +15,6 @@ from app.initiatives.i7.features.oar_window import HistoryTier
 from app.initiatives.i7.inventory import service_level
 from app.initiatives.i7.inventory.types import CalculationStatus
 from app.initiatives.i7.oar.sizing.base import (
-    CRITICALITY_REVIEW,
     SERVICE_LEVEL_UNSET,
     MaterialContext,
     SizingResult,
@@ -41,19 +40,14 @@ def criticality_tier(raw: str | None) -> Criticality | None:
         return None
 
 
-def is_critical(context: MaterialContext, policy) -> bool:
-    """CRITICAL / IMPACT / INSURANCE: the conversion policy's own qualifying tiers."""
-    return (context.criticality or "").strip().upper() in set(policy.conversion_triggers.criticality_trigger_tiers or ())
-
-
 def history_outcome(context: MaterialContext, policy, make: Maker, trace: dict[str, str]) -> SizingResult | None:
     """Section D: the result for a material with no usable history, or ``None`` when it has some to size from.
 
     * MISSING_DATA, or no tier at all: not evaluable (fails closed).
-    * NONE or TOO_NEW, critical: no value, ``CRITICALITY_REVIEW`` with the insurance minimum on offer in the trace.
-    * NONE or TOO_NEW, anything else: not evaluable, ``INSUFFICIENT_HISTORY``.
+    * NONE or TOO_NEW, whatever the criticality: not evaluable, ``INSUFFICIENT_HISTORY``. A critical part is treated like any other:
+      there is no review step and no insurance minimum, and the part is re-evaluated automatically once its window has enough
+      months. (``similarity`` is the method that can size such a part, from similar materials.)
     """
-    sizing = policy.oar_sizing
     tier = context.history_tier
     months = context.window_months
     if tier == HistoryTier.MISSING_DATA.value or tier is None:
@@ -65,22 +59,6 @@ def history_outcome(context: MaterialContext, policy, make: Maker, trace: dict[s
         )
     if tier not in (HistoryTier.NONE.value, HistoryTier.TOO_NEW.value):
         return None
-    if is_critical(context, policy):
-        trace["insurance_min_rop"] = str(sizing.insurance_min_rop)
-        trace["insurance_min_max"] = str(sizing.insurance_min_max)
-        lead = (
-            f"No usage in the last {months} months." if tier == HistoryTier.NONE.value
-            else f"Only {months} month(s) of usage history."
-        )
-        return make(
-            SizingStatus.CRITICALITY_REVIEW,
-            action=CRITICALITY_REVIEW,
-            detail=(
-                f"{lead} Confirm whether this part is a production stopper. If not, change its criticality to "
-                "Normal and it stays on OAR. If it is, approve an insurance minimum."
-            ),
-            trace=trace,
-        )
     minimum = policy.history_gate.minimum_history_months
     why = (
         f"no usage in the last {months} months" if tier == HistoryTier.NONE.value
@@ -137,12 +115,11 @@ def resolve_inputs(context: MaterialContext, policy, trace: dict[str, str]) -> I
 
 def max_and_flags(
     context: MaterialContext, policy, rop: int, monthly_estimate: Decimal, trace: dict[str, str]
-) -> tuple[int, tuple[str, ...], str | None]:
+) -> tuple[int, tuple[str, ...]]:
     """Max per A5, and the review flags.
 
     ``Max = ROP + max( ceil(monthly estimate x order_cycle_months), ceil(mean issue size) )``, floored at the ROP. A Max above
     ``max_cover_flag_months`` of the material's OWN usage (its mean monthly quantity, not the estimate) is flagged, never capped.
-    A CRITICAL / IMPACT / INSURANCE material with SPARSE history is sized and flagged for a criticality review.
     """
     sizing = policy.oar_sizing
     cycle_term = ceil_units(monthly_estimate * sizing.order_cycle_months)
@@ -163,8 +140,4 @@ def max_and_flags(
     usage = context.mean_monthly_qty
     if usage is not None and usage > 0 and Decimal(max_stock) > usage * sizing.max_cover_flag_months:
         flags.append(f"MAX_ABOVE_{sizing.max_cover_flag_months}M_USAGE")
-    action = None
-    if context.history_tier == HistoryTier.SPARSE.value and is_critical(context, policy):
-        flags.append(CRITICALITY_REVIEW)
-        action = CRITICALITY_REVIEW
-    return max_stock, tuple(flags), action
+    return max_stock, tuple(flags)
