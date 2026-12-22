@@ -124,6 +124,7 @@ def units_saved(
     *,
     not_needed: bool = False,
     held: Decimal | None = None,
+    gross: bool = False,
 ) -> Decimal | None:
     """Required less final, never below 0. ``None`` when no suggestion was made.
 
@@ -134,6 +135,13 @@ def units_saved(
     asked against 73,150 held is issue only, not a R 2m saving). Against a
     positive suggestion, dropping the line was the requester's own call, not
     something the suggestion saved.
+
+    ``gross`` (the demand-pattern suggestion since Dec 2026, which is the plan
+    for the window before stock and open PO): the locked quantity is a
+    reservation, not a quantity to buy, so the saving is the new PR the
+    requester's own number would raise less the new PR the locked one raises
+    -- each the part stock on hand and open PO do not cover. Stock is never
+    counted as saved.
     """
     if suggested is None:
         return None
@@ -141,6 +149,8 @@ def units_saved(
         return Decimal("0")
     if not_needed:
         return balance_to_buy(required, held)
+    if gross:
+        return max(balance_to_buy(required, held) - balance_to_buy(final, held), Decimal("0"))
     return max(required - final, Decimal("0"))
 
 

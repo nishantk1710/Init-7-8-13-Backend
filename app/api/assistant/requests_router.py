@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session as DbSession
 
 from app.api.assistant.request_schemas import (
     CreateRequestBody,
+    HighValueModel,
     JustificationBriefModel,
     PreviewLineModel,
     PreviewRequest,
@@ -35,6 +36,7 @@ from app.api.assistant.request_schemas import (
     RequestListResponse,
     LinkJobResponse,
     LinkJobStepModel,
+    OpenPoLineModel,
     RequestResponse,
     RequestSummaryModel,
     SavingModel,
@@ -140,6 +142,26 @@ def preview(body: PreviewRequest, db: DbDep, settings: SettingsDep) -> PreviewRe
                     else None
                 ),
                 pattern=line.pattern,
+                open_po_lines=(
+                    None
+                    if line.open_po_lines is None
+                    else [
+                        OpenPoLineModel(
+                            po_number=po.po_number,
+                            po_item=po.po_item,
+                            open_quantity=str(po.open_quantity),
+                            expected_date=po.expected_date,
+                        )
+                        for po in line.open_po_lines
+                    ]
+                ),
+                high_value=(
+                    None
+                    if line.high_value is None
+                    else HighValueModel(
+                        **{k: None if v is None else str(v) for k, v in line.high_value.items()}
+                    )
+                ),
             )
             for line in lines
         ],

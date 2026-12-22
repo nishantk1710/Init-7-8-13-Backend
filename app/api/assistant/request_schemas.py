@@ -45,6 +45,25 @@ class UnitPriceModel(AssistantModel):
     note: str | None = None
 
 
+class OpenPoLineModel(AssistantModel):
+    """One open PO line (EKPO), what is still to come, and when (EKET-EINDT)."""
+
+    po_number: str
+    po_item: str
+    open_quantity: str
+    expected_date: date | None = None
+    """Null: no schedule line, or the dates have not loaded yet."""
+
+
+class HighValueModel(AssistantModel):
+    """The thresholds an OAR line is flagged against, in ZAR. Null: that check is off."""
+
+    item: str | None = None
+    """One unit at least this: "High value item"."""
+    procurement: str | None = None
+    """The new PR (quantity less stock and open PO) at least this: "High value procurement"."""
+
+
 class PreviewLineModel(AssistantModel):
     material_id: str
     material_description: str | None = None
@@ -62,6 +81,10 @@ class PreviewLineModel(AssistantModel):
     monthly issues it was told from (``pattern``, ``lastMonth``,
     ``serviceLevel``, ``series``), for the screen to size the suggestion as
     the window changes."""
+    open_po_lines: list[OpenPoLineModel] | None = None
+    """OAR lines only: every open PO line, earliest expected first."""
+    high_value: HighValueModel | None = None
+    """OAR lines only: the high-value thresholds; null when both are off."""
 
 
 class ReasonCategoryModel(AssistantModel):
