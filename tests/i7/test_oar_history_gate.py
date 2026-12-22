@@ -178,9 +178,9 @@ def verdict(count, criticality, scope="IN_SCOPE"):
     return evaluate_conversion(count, criticality, RULE, scope)
 
 
-def test_cold_start_with_more_than_four_issues_is_still_eligible_and_not_recommended():
-    assert verdict(8, "NORMAL").eligibility is ConversionEligibility.ELIGIBLE
-    built = builder.build_oar_recommendation(oar_row("COLD_START", consumption_count_12m=8, criticality="NORMAL"), GATED)
+def test_cold_start_with_more_than_four_issues_and_a_qualifying_tier_is_still_eligible_and_not_recommended():
+    assert verdict(8, "CRITICAL").eligibility is ConversionEligibility.ELIGIBLE
+    built = builder.build_oar_recommendation(oar_row("COLD_START", consumption_count_12m=8, criticality="CRITICAL"), GATED)
     assert built.conversion.eligibility is ConversionEligibility.ELIGIBLE  # the verdict survives ...
     assert built.recommended_rop is None  # ... without a recommendation behind it
 
@@ -192,24 +192,13 @@ def test_cold_start_normal_with_four_or_fewer_issues_stays_not_eligible():
 
 
 @pytest.mark.parametrize("tier", ["CRITICAL", "IMPACT", "INSURANCE"])
-def test_no_history_eligible_through_criticality_is_still_eligible_and_gets_similarity_values(tier):
-    assert verdict(None, tier).eligibility is ConversionEligibility.ELIGIBLE
+def test_no_history_is_never_eligible_so_even_a_critical_part_gets_no_values(tier):
+    """Eligibility needs usage AND criticality (2026-12-22); a part with no usage at all fails the usage half."""
+    assert verdict(0, tier).eligibility is ConversionEligibility.NOT_ELIGIBLE
     built = builder.build_oar_recommendation(oar_row("NO_HISTORY", consumption_count_12m=0, criticality=tier), GATED)
-    assert built.conversion.eligibility is ConversionEligibility.ELIGIBLE
-    assert built.status is LifecycleStatus.READY_FOR_REVIEW
-    assert (built.recommended_rop, built.recommended_max_stock) == (Decimal(12), Decimal(30))
-    assert built.blocking_reason is None
-
-
-def test_no_history_eligible_but_similarity_failed_is_not_evaluable_for_that_reason():
-    built = builder.build_oar_recommendation(
-        oar_row("NO_HISTORY", consumption_count_12m=0, criticality="CRITICAL", estimate_status="NOT_EVALUABLE_INSUFFICIENT_NEIGHBOURS",
-                neighbour_count=1, oar_safety_stock=None, oar_rop=None, oar_max_stock=None),
-        GATED,
-    )
-    assert built.status is LifecycleStatus.NOT_EVALUABLE
-    assert built.recommended_rop is None
-    assert built.blocking_reason == "NOT_EVALUABLE_INSUFFICIENT_NEIGHBOURS"
+    assert built.conversion.eligibility is ConversionEligibility.NOT_ELIGIBLE
+    assert_no_values(built)
+    assert built.blocking_reason == INSUFFICIENT_HISTORY
 
 
 @pytest.mark.parametrize("tier", ["NORMAL", "OBSOLETE", None])
@@ -250,14 +239,6 @@ def test_a_deferred_cold_start_row_carries_its_verdict_without_values():
     assert built.recommended_rop is None
 
 
-def test_a_deferred_eligible_no_history_row_is_waiting_for_the_similarity_run_not_blocked_by_history():
-    row = SimpleNamespace(
-        sap_material_number="4000000006", sap_plant_code="1300", history_status="NO_HISTORY", criticality="CRITICAL",
-        feature_run_id=1, unit_price=None, oar_scope="IN_SCOPE", consumption_count_12m=None,
-    )
-    assert builder.deferred_recommendation(row, GATED).blocking_reason == "no OAR similarity run has evaluated this material yet"
-
-
 # --- Blend -----------------------------------------------------------------------------------------------------------
 
 
@@ -296,7 +277,7 @@ def test_a_sufficient_eligible_row_still_reaches_the_blend_reads(monkeypatch):
 def test_switch_off_lets_a_cold_start_row_reach_the_blend_again(monkeypatch):
     _stop_at_first_read(monkeypatch)
     with pytest.raises(_ReachedTheBlend):
-        blend_path.evaluate_rows(object(), [oar_row("COLD_START", consumption_count_12m=9)], UNGATED)
+        blend_path.evaluate_rows(object(), [oar_row("COLD_START", consumption_count_12m=9, criticality="CRITICAL")], UNGATED)
 
 
 # --- Visibility in the application -----------------------------------------------------------------------------------

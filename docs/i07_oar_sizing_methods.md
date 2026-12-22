@@ -300,11 +300,10 @@ similar materials, exactly as it does today.
 | MISSING_DATA | NOT_EVALUABLE, `INCOMPLETE_HISTORY_WINDOW` (a data problem to show). |
 | OBSOLETE | Never eligible, unchanged. |
 
-**How the team finds these parts.** On the Recommendations page, the Min-Max conversion filter has a value **"Eligible, no consumption history"**
-(`conversion_eligibility=ELIGIBLE_NO_HISTORY` on the list and its Excel export): conversion verdict ELIGIBLE and history status `NO_HISTORY` (no consumption rows at all). Such a part
-is listed even though it has no value (an ELIGIBLE row is never hidden), so the filter shows exactly the parts the own-usage methods leave without a value. Under `similarity` the same filter
-shows the parts that were sized from similar materials. "Too new" parts (some, but too little, history) are eligible and listed but are not "no consumption history", so the filter does not
-include them; they re-evaluate on their own.
+**Parts with no usable history.** Since 2026-12-22 a part is eligible only with usage above the threshold **and** a qualifying criticality, so a part with no consumption at all
+is not eligible; "too new" parts (some, but too little, history) can still be eligible and are listed with no value and `INSUFFICIENT_HISTORY`, and re-evaluate on their own.
+The Min-Max conversion filter on the Recommendations page offers only **Eligible** and **Not eligible** (the earlier "Eligible, no consumption history" value is gone; the API
+rejects `ELIGIBLE_NO_HISTORY`).
 
 When the method is `similarity`, today's behaviour (including the history gate) is kept exactly.
 
@@ -325,7 +324,7 @@ LightGBM --> SBA or SES (by pattern) --> oar_statistic --> no-history handling (
 | `oar_statistic` | RICH | INTERMITTENT | any | B2 compound-Poisson | Size |
 | `oar_statistic` | RICH | LUMPY | any | B3 Monte Carlo (else B2) | Size |
 | `oar_statistic` | SPARSE | any | any | B2 | Size |
-| `oar_statistic` or `oar_model` | NONE, TOO_NEW | any | any | none | No value, `INSUFFICIENT_HISTORY`; stays OAR; found with the "Eligible, no consumption history" filter |
+| `oar_statistic` or `oar_model` | NONE, TOO_NEW | any | any | none | No value, `INSUFFICIENT_HISTORY`; stays OAR |
 | `oar_statistic` or `oar_model` | MISSING_DATA | any | any | none | NOT_EVALUABLE |
 | `oar_model` (auto) | RICH, 12+ months | SMOOTH, ERRATIC | any | SES | Size |
 | `oar_model` (auto) | RICH | INTERMITTENT, LUMPY | any | SBA | Size |
@@ -518,7 +517,7 @@ Decisions taken where the spec was silent, to confirm:
 **Removed after Phase 6 (decision, 2026-12).** Phase 6 first built a criticality review: a `CRITICALITY_REVIEW` row, a reviewer's choice of Normal or an insurance minimum, a
 `DOWNGRADE_RECOMMENDED` ("Closed") status, a decisions table, a roles setting and a list and Excel export of criticality changes for SAP. All of it has been taken out, from the code, the
 tables, the migrations, the API and the app, and the open pull requests were updated instead of adding a second migration. What replaces it is in section 8: the own-usage methods do not size a part
-with no usable history, and the Min-Max conversion filter **"Eligible, no consumption history"** finds those parts. `similarity` still sizes them from similar materials.
+with no usable history, `similarity` still sizes them from similar materials. (The "Eligible, no consumption history" filter added here was removed on 2026-12-22.)
 
 ### Visibility and switching
 
@@ -530,18 +529,17 @@ with no usable history, and the Min-Max conversion filter **"Eligible, no consum
 | Endpoint | What it does |
 | --- | --- |
 | `GET /recommendations/{id}` | New `sizing` block (OAR rows): method requested and used, model, fallback chain, tier, pattern, lead-time source, flags, the reason in plain words by method, key trace values, shadow results, and `show_donors` (true for similarity only). Also `sizing_method_used` and `sizing_review_flags` on the list items and the detail. |
-| `GET /recommendations` and `/recommendations/export` | `conversion_eligibility` accepts a new value, `ELIGIBLE_NO_HISTORY`: verdict ELIGIBLE and history status `NO_HISTORY`. |
+| `GET /recommendations` and `/recommendations/export` | `conversion_eligibility` takes `ELIGIBLE`, `NOT_ELIGIBLE` or `UNKNOWN` (the `ELIGIBLE_NO_HISTORY` value added earlier was removed on 2026-12-22). |
 | `GET /sizing-method` | Admin only: the method and its switches in force. |
 | `GET /recommendations/export` | The OAR layout (`OAR_COLUMNS`) adds eight columns after the existing ones: Sizing Method, Sizing Method Requested, Sizing Model, Sizing Fallback, History Tier, Demand Pattern, Lead Time Source, Review Flags. The Stock item layout, and the Min-Max to OAR export (which shares `CONVERSION_COLUMNS`), are unchanged. |
 
 ### App (`Frontend/Init-7-8-13-Frontend`, `src/features/initiative-7`)
 
 The review panel gains a "How this was sized" card (method and model, the backend's reason for non-similarity rows, the fallback chain, flag badges with their plain meaning, key values, the shadow comparison); the similar-materials list shows only when `sizing.show_donors`.
-The Min-Max conversion filter gains "Eligible, no consumption history". An Admin sees a read-only line with the active sizing method.
+The Min-Max conversion filter keeps Eligible and Not eligible. An Admin sees a read-only line with the active sizing method.
 
 ### To confirm
 
-- The "no consumption history" filter means history status `NO_HISTORY` (no consumption rows at all). A part with some history but too little (TOO_NEW) is eligible and listed but is not matched by it.
 - Under `oar_statistic` or `oar_model` these parts have no value until they have usage; whether the business wants a default for them (an insurance minimum, for example) is open question 2.
 
 
@@ -697,3 +695,32 @@ added to `lib_lightgbm.dylib` (re-signed ad hoc); this is undone by reinstalling
 - **What the repositories show.** The backend deploys to Azure App Service by zip deploy, built by Oryx (`startup.sh`, `azure-pipelines.yml`, `.github/workflows/deploy.yml`). There is **no Dockerfile or image definition**, and no step in either repository installs `libgomp1` (the only `apt-get` in the workflows installs the SQL Server ODBC driver on the GitHub runner). So the repositories neither install nor verify it on the App Service host. Check it once per environment from the SSH console: `python -c "import lightgbm; print(lightgbm.__version__)"` (and, to see the library: `ldconfig -p | grep libgomp`).
 - **The local virtualenv patch is not part of the deployment** and is not to be relied on or copied.
 - **Each environment trains and gates its own artifact.** An artifact is trained on that environment's own OAR usage, signed service levels and policy, and its gate is measured on that environment's held-out months. Do not copy an artifact row from non-production to production: train there (`train --dry-run`, then `train`), read the gate, and only then decide on `I7_OAR_LIGHTGBM_ENABLED`. Backtest-only artifacts are an evaluation tool for the environment that holds the history; they are never deployed.
+
+## 25. The reason and the "i" walkthrough, as built
+
+**No safety stock on an OAR row.** The recommended safety stock stays 0 in the data, but it is not shown for any OAR row (all methods): not on the
+recommended-inventory cards, not on the approval and ADJUST screens (the adjust form has no safety-stock input, and the API ignores one sent for an OAR row),
+and the OAR Excel export has no such column. Stock-item rows are unchanged.
+
+**The reason in "Move from OAR to Min-Max ordering"** (`recommendations/oar_reason.py`) is built from a template filled from the row and its trace, in plain
+words for an inventory controller: no formulas, no statistics words (a test forbids a list of them). Four short parts, one per line:
+
+1. *Why it can move*: the real trigger ("This part is used often: 19 times in the last 12 months. A part needs more than 4 uses in that time to qualify." or "This part is marked Critical, so it qualifies even with little use.").
+2. *Why this reorder point*: how many months of use were read (the 24-month history), how often and how much is needed, the lead time in days, an unusually large month, and what the reorder point covers as "about 8.5 out of 10 cases" (to the nearest half; the exact-tail probability where there is one, else the service level).
+3. *Why this maximum*: the reorder point plus about N months of normal usage, or one usual order, whichever applied.
+4. *Please check*, only when something calls for it: a large one-off month, a maximum above a year of usage, a forecast far from the plain calculation.
+
+The reason ends, when the detail is read, with the stock value it ties up or releases (`Stock value tied up: R 2,236,020.`), from the Working Capital rule: only a price in ZAR or NAD above the placeholder floor
+(the currency is not known when the reason is written, so the sentence is added at read time). An AI may only smooth the wording: it is given the template, told not to add any number or fact, and its answer replaces the template only if it adds no number
+the template lacks, uses no technical word and (for an own-usage row) does not mention similar materials. Otherwise the template stands, labelled as built from the figures. **Similar materials are mentioned only for a `similarity` row**: the prompt is told which, and the
+checks enforce it. The window is shown both ways: the 12-month count (eligibility) in part 1 and the 24-month history (sizing) in part 2.
+
+An unusually large month: the largest month of the window against the median month with demand (at least 2x, and at least three months with demand); display only, nothing is capped. This needs the monthly series, so the own-usage methods now always read it.
+
+**The "i" walkthrough** (`recommendations/oar_calculation.py`, sent as `sizing.calculation`) is generated in the backend from the trace, never by AI: for each way a row was sized (normal approximation, compound-Poisson cover, exact tail, SES / SBA, LightGBM,
+similarity) a list of steps, each with a title, the formula, the numbers put in, the result, a note and, where useful, a small table (the chance of 0, 1, 2 demands while waiting). Figures to 2 decimals. The raw trace sits in a collapsed "Technical details".
+Worked example: DRIVE KEY 25" (19 uses, 32 issues over 24 months, demand about every 3 months, 40-day lead time, 85% service level): Lm = 40 / 30.44 = 1.31; p = 24 / 8 = 3; lambda = 1.31 / 3 = 0.44; expected usage 0.44 x 12.25 = 5.37;
+chance of 0 / 1 demands 64.5% / 28.3% (92.8% together); the smallest stock covering 85% is 15 (it covers 85.17%); Max = 15 + larger of (13, 4) = 28. (There is no insurance-minimum walkthrough: that option was removed.)
+
+**Chart subtitle.** The note under the consumption chart says "estimated from similar materials" only for a similarity row; an own-usage row says its values are worked out from its own usage.
+

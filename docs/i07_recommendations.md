@@ -176,15 +176,16 @@ Separate from OAR identification. The rule in force (formula version
 `i07-recommendation-5`, rule change of 2026-10-19):
 
 ```
-ConversionEligible = OarMaterialPlant                 -- Stage 1: MARC.DISMM in {ND, PD} or blank
+ConversionEligible = OarMaterialPlant                 -- Stage 1: MARC.DISMM in {ND, PD}
                  AND NOT Obsolete                     -- OBSOLETE is never eligible
-                 AND (    ConsumptionCount6M > 4
-                       OR Criticality in {CRITICAL, IMPACT, INSURANCE} )
+                 AND ConsumptionCount12M > 4          -- 5 or more net issue transactions
+                 AND Criticality in {CRITICAL, IMPACT, INSURANCE}
 ```
 
-Either trigger on its own is enough. (`i07-recommendation-4`, the day before,
-required usage **and** CRITICAL/IMPACT; that produced zero eligible OAR
-materials on the October extract.)
+**Both conditions are needed (rule change of 2026-12-22).** It was an OR from 2026-10-19 (usage alone, or a qualifying criticality alone), and
+an AND before that (`i07-recommendation-4`, which produced zero eligible OAR materials on the October extract); the usage window is now 12 months.
+OAR rows carry an `a` after the base formula version
+(`i07-recommendation-8a`) so a row stored under the old rules is never reused; stock-item rows are untouched.
 
 **Every Stage 1 OAR material-plant is evaluated, on both paths.** History
 decides the recommendation path (cold-start/OAR estimate vs standard ROP/Max);
@@ -196,7 +197,7 @@ decision at all (`conversion = None`); `UNKNOWN` or a missing scope is
 `UNKNOWN`. The DISMM rule itself is not re-derived here.
 
 **What is counted**: `consumption_count_12m` — MSEG issue transactions
-(201/261) minus reversals (202/262), trailing 6 months (12 until 2026-10-22; the column keeps its historical name). Not
+(201/261) minus reversals (202/262), trailing 12 months (6 from 2026-10-22 to 2026-11-09; the column keeps its historical name). Not
 `non_zero_periods`.
 
 **Criticality**: `ConversionTriggerPolicy.criticality_trigger_tiers =
@@ -206,13 +207,10 @@ can never also qualify (validator), and an unrecognised tier name is refused
 at load.
 
 **Three-valued logic.** A gate (scope, OBSOLETE) that definitely fails makes
-the verdict `NOT_ELIGIBLE`, as does neither trigger holding. One trigger that
-definitely holds is enough. Otherwise -- missing count, missing or
-unrecognised criticality, unresolved tier set, unknown scope -- the verdict is
-`UNKNOWN`. `conversion_trigger` names what qualified:
-`CONSUMPTION_FREQUENCY`, `PRODUCTION_IMPACT` (criticality), or
-`CONSUMPTION_AND_CRITICALITY` when both did; `NONE` when not eligible;
-`UNKNOWN` when undetermined.
+the verdict `NOT_ELIGIBLE`, as does either condition definitely failing (usage too low, or a criticality that does not qualify) whatever the
+other says. Both must definitely hold for `ELIGIBLE`. Otherwise -- missing count, missing or unrecognised criticality, unresolved tier set, unknown
+scope, with neither condition failing -- the verdict is `UNKNOWN`. `conversion_trigger` is `CONSUMPTION_AND_CRITICALITY` when eligible, `NONE` when not
+eligible and `UNKNOWN` when undetermined (`CONSUMPTION_FREQUENCY` and `PRODUCTION_IMPACT` stay in the enum for rows stored under the OR rule).
 
 **Approval route is unchanged**: a standard-path recommendation that is also
 conversion-eligible still follows the ROP/Max route by criticality

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal
+from statistics import median
 from typing import Callable
 
 from app.initiatives.i7.contracts import Criticality
@@ -113,6 +114,34 @@ def resolve_inputs(context: MaterialContext, policy, trace: dict[str, str]) -> I
     return Inputs(level.z_factor, level.service_level, lm, sigma_lm)
 
 
+PEAK_MONTH_FACTOR = 2
+"""A month is "unusually large" when it is at least this many times the MEDIAN month with demand (the median, so one big month cannot hide
+itself). Display only: it decides whether the reason mentions it; no value is capped or changed."""
+
+
+def peak_month_entries(context: MaterialContext) -> dict[str, str]:
+    """The largest month of the usage window, for the trace: ``peak_month_qty``, ``peak_month`` (``YYYY-MM``) and ``peak_month_unusual``.
+
+    Empty when the monthly series is not on the context. "Unusual" needs at least three months with demand and a peak at least
+    ``PEAK_MONTH_FACTOR`` times the median of the months that had demand.
+    """
+    series = context.monthly_qty
+    if not series:
+        return {}
+    peak = max(series)
+    if peak <= 0:
+        return {}
+    entries = {"peak_month_qty": str(peak)}
+    if context.window_start is not None:
+        index = list(series).index(peak)
+        month = context.window_start.year * 12 + context.window_start.month - 1 + index
+        entries["peak_month"] = f"{month // 12}-{month % 12 + 1:02d}"
+    with_demand = [value for value in series if value > 0]
+    unusual = len(with_demand) >= 3 and peak >= PEAK_MONTH_FACTOR * median(with_demand)
+    entries["peak_month_unusual"] = "true" if unusual else "false"
+    return entries
+
+
 def max_and_flags(
     context: MaterialContext, policy, rop: int, monthly_estimate: Decimal, trace: dict[str, str]
 ) -> tuple[int, tuple[str, ...]]:
@@ -136,6 +165,7 @@ def max_and_flags(
         max_stock_floor_applied="true" if max_stock != unfloored else "false",
         rounding_method="CEILING",
     )
+    trace.update(peak_month_entries(context))
     flags: list[str] = []
     usage = context.mean_monthly_qty
     if usage is not None and usage > 0 and Decimal(max_stock) > usage * sizing.max_cover_flag_months:

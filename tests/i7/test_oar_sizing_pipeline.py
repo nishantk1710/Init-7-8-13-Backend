@@ -71,7 +71,7 @@ def test_a_similarity_row_has_no_sizing_suffix_and_keeps_its_identity():
         from app.initiatives.i7.policy.thresholds import SafetyStockPolicy
 
         pol = PolicyDocument(safety_stock=SafetyStockPolicy(oar_enabled=oar_enabled))
-        before = RECOMMENDATION_FORMULA_VERSION + ("" if oar_enabled else "+oar-no-ss") + "+oar-hist-gate"
+        before = RECOMMENDATION_FORMULA_VERSION + "a" + ("" if oar_enabled else "+oar-no-ss") + "+oar-hist-gate"
         assert recommendation_formula_version_for(True, pol) == before
 
 
@@ -160,11 +160,11 @@ def test_a_critical_material_with_no_usable_history_gets_no_values_and_no_review
 
 
 def test_a_non_qualifying_new_material_is_not_evaluable_and_the_verdict_stands():
-    row = feature_row(criticality="NORMAL", history_status="COLD_START", oar_history_tier="TOO_NEW", oar_window_months=3,
+    row = feature_row(criticality="CRITICAL", history_status="COLD_START", oar_history_tier="TOO_NEW", oar_window_months=3,
                       consumption_count_12m=9)
     built = builder.build_own_usage_recommendation(row, policy("oar_statistic"))
     assert (built.status, built.blocking_reason) == (LifecycleStatus.NOT_EVALUABLE, "INSUFFICIENT_HISTORY")
-    assert built.conversion.eligibility.value == "ELIGIBLE"  # 9 issues: eligible on usage, whatever the sizer says
+    assert built.conversion.eligibility.value == "ELIGIBLE"  # 9 issues, critical: eligible on usage and criticality, whatever the sizer says
     assert built.recommended_rop is None
 
 

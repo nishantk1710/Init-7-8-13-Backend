@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING
 
 from app.core.ai import AIError
 from app.core.prompts import complete_with_prompt
+from app.initiatives.i7.recommendations import oar_reason
 
 if TYPE_CHECKING:
     from app.initiatives.i7.recommendations.builder import BuiltRecommendation
@@ -100,27 +101,20 @@ def _normal_context(built: "BuiltRecommendation") -> dict[str, str]:
     }
 
 
-def _oar_context(built: "BuiltRecommendation") -> dict[str, str]:
-    """Prompt variables for ``i07_oar_conversion_rationale`` -- OAR-specific
-    evidence only: consumption evidence, demand class as a supporting
-    signal, and the similarity-weighted estimate. Never eligibility or the
-    estimate formula itself -- those are already decided by
-    ``conversion.py``/``oar/estimate.py`` before this module ever runs."""
-    consumption_count_12m = built.conversion.consumption_count_12m if built.conversion else None
-    consumption_count_months = built.conversion.consumption_count_months if built.conversion else None
-    return {
-        "material": built.sap_material_number,
-        "plant": built.sap_plant_code,
-        "demand_class": built.demand_class or "UNCLASSIFIED",
-        # The count's name says 12 for historical reasons; the window is the policy's (6 since
-        # 2026-10-22), so the prompt is told the months instead of assuming a period.
-        "consumption_count_months": _fmt(consumption_count_months),
-        "consumption_count_12m": _fmt(consumption_count_12m),
-        "neighbour_count": _fmt(built.oar_neighbour_count),
-        "best_similarity": _fmt(built.oar_best_similarity),
-        "current_rop": _fmt(built.current_rop),
-        "recommended_rop": _fmt(built.recommended_rop),
-    }
+def _oar_context(built: "BuiltRecommendation", draft: str | None = None) -> dict[str, str]:
+    """Prompt variables for ``i07_oar_conversion_rationale`` (v4, the wording polish).
+
+    The model is handed the DETERMINISTIC reason (``oar_reason.build_reason``: every sentence filled from the row and its trace) and may only
+    reword it. It is told whether similar materials may be mentioned: only when the row was sized by ``similarity``. It never receives
+    eligibility, a formula, or any number the draft does not already contain.
+    """
+    method = built.sizing_method_used or oar_reason.SIMILARITY
+    rule = (
+        "This estimate is borrowed from similar materials, so you may say so."
+        if method == oar_reason.SIMILARITY
+        else "This estimate comes from the material's own usage. Do NOT mention similar materials."
+    )
+    return {"draft": draft if draft is not None else oar_reason.build_reason(built), "similarity_rule": rule}
 
 
 def blend_summary(built: "BuiltRecommendation") -> str:
@@ -159,8 +153,11 @@ def generate_rationale(built: "BuiltRecommendation") -> RationaleResult:
         # words are the deterministic ones (the card labels them "built from the figures", not "written by AI").
         return RationaleResult(text=summary, source=RATIONALE_SOURCE_FALLBACK)
 
-    prompt_id = _OAR_PROMPT_ID if is_oar else _NORMAL_PROMPT_ID
-    context_fn = _oar_context if is_oar else _normal_context
+    if is_oar:
+        return _oar_rationale(built, factors)
+
+    prompt_id = _NORMAL_PROMPT_ID
+    context_fn = _normal_context
 
     try:
         context = context_fn(built)
@@ -206,3 +203,37 @@ def generate_rationale(built: "BuiltRecommendation") -> RationaleResult:
         model=completion.model,
         provider=completion.provider,
     )
+
+
+def _oar_rationale(built: "BuiltRecommendation", factors: tuple) -> RationaleResult:
+    """The OAR reason: the deterministic template, optionally smoothed by a model.
+
+    The template is always the fallback and the source of every fact. A model's rewording replaces it only when it passes
+    :func:`oar_reason.smoothing_is_safe` (no new number, no technical word, no similar materials unless the method is ``similarity``);
+    otherwise the template stands, labelled as built from the figures.
+    """
+    method = built.sizing_method_used or oar_reason.SIMILARITY
+    try:
+        draft = oar_reason.build_reason(built)
+    except Exception:
+        logger.exception("oar reason template failed; using the deterministic factors")
+        return RationaleResult(text=_deterministic_text(factors), source=RATIONALE_SOURCE_FALLBACK)
+    fallback = RationaleResult(text=draft, source=RATIONALE_SOURCE_FALLBACK)
+    try:
+        completion = complete_with_prompt(
+            _OAR_PROMPT_ID, task="i07_recommendation_rationale", **_oar_context(built, draft)
+        )
+    except AIError as exc:
+        logger.info("oar reason: wording polish unavailable (%s), using the template", type(exc).__name__)
+        return fallback
+    except Exception:
+        logger.exception("oar reason: unexpected error polishing the wording, using the template")
+        return fallback
+    text = (completion.text or "").strip()
+    if not text or completion.provider == _STUB_PROVIDER_NAME:
+        return fallback
+    if not oar_reason.smoothing_is_safe(draft, text, method):
+        logger.info("oar reason: the polished wording added something the template does not say, using the template")
+        return fallback
+    return RationaleResult(text=text, source=RATIONALE_SOURCE_AI, model=completion.model, provider=completion.provider)
+

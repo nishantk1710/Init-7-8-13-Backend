@@ -152,8 +152,8 @@ def history_gate_reason(
     gate fails closed, it never assumes SUFFICIENT. A status this code does not know is treated as insufficient for the
     same reason.
 
-    NO_HISTORY passes only when ``conversion`` says ELIGIBLE. Such a material has no usage, so it can only be eligible
-    through its criticality (CRITICAL / IMPACT / INSURANCE): the business wants those sized from similar materials. Without
+    NO_HISTORY passes only when ``conversion`` says ELIGIBLE. Since eligibility needs usage AND criticality, a material with
+    no usage at all is no longer eligible, so in practice this exception no longer fires; it is kept for a policy that relaxes the rule. Without
     a verdict (``conversion`` is ``None``), or with any other verdict, it is ``INSUFFICIENT_HISTORY``. The blend never
     takes the exception -- it needs the material's own consumption, which it does not have -- so ``blend_path`` calls this
     without a verdict.

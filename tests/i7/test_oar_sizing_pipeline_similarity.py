@@ -2,7 +2,8 @@
 
 ``fixtures/oar_similarity_rows.json`` was captured from ``builder.build_oar_recommendation`` / ``deferred_recommendation`` and
 ``service._to_row`` BEFORE Phase 5 (48 rows: 16 saved input rows under three policies). Every column the row had then must be
-the same now -- the formula version included, so no existing row is rewritten -- and the only additions are the new
+the same now, except what the 2026-12-22 eligibility change moves on purpose (usage AND criticality; the formula version gains
+``a`` after the base version; ``fixtures`` were regenerated then, 9 verdicts and the two rows that depended on them changed) -- and the only additions are the new
 ``sizing_*`` columns, which say ``similarity`` for an OAR row.
 """
 
@@ -90,7 +91,8 @@ def test_the_identity_of_a_similarity_row_has_not_moved():
 def test_the_default_method_is_similarity_so_merging_changes_nothing():
     assert OarSizingPolicy().method == "similarity"
     assert {c["row"]["formula_version"] for c in CASES} <= {
-        "i07-recommendation-8+oar-hist-gate", "i07-recommendation-8+oar-no-ss+oar-hist-gate", "i07-recommendation-8",
+        "i07-recommendation-8a+oar-hist-gate", "i07-recommendation-8a+oar-no-ss+oar-hist-gate",
+        "i07-recommendation-8a",
     }
 
 

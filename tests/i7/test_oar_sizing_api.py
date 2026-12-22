@@ -192,7 +192,7 @@ def seed_three(factory):
          recommended_rop=Decimal(5), recommended_max_stock=Decimal(9), conversion_eligibility="ELIGIBLE")                           # eligible, sized
 
 
-def test_the_filter_lists_only_eligible_materials_with_no_consumption_history(client, factory):
+def test_the_conversion_filter_has_only_eligible_not_eligible_and_unknown(client, factory):
     seed_three(factory)
     seed(factory, recommendation_id="REC-D", material="D", history_status="SUFFICIENT", sizing_history_tier="RICH", status="READY_FOR_REVIEW",
          recommended_rop=Decimal(2), recommended_max_stock=Decimal(4), conversion_eligibility="NOT_ELIGIBLE", criticality="NORMAL")
@@ -202,20 +202,20 @@ def test_the_filter_lists_only_eligible_materials_with_no_consumption_history(cl
         assert response.status_code == 200, response.text
         return {item["material"] for item in response.json()["items"]}
 
-    assert materials("conversion_eligibility=ELIGIBLE_NO_HISTORY") == {"A"}
-    assert materials("conversion_eligibility=ELIGIBLE") == {"A", "B", "C"}                     # the plain filter is unchanged
+    assert client.get(f"{BASE}/recommendations?conversion_eligibility=ELIGIBLE_NO_HISTORY").status_code == 422   # removed
+    assert materials("conversion_eligibility=ELIGIBLE") == {"A", "B", "C"}
     assert materials("conversion_eligibility=NOT_ELIGIBLE") == {"D"}
     assert client.get(f"{BASE}/recommendations?conversion_eligibility=MAYBE").status_code == 422
 
 
 def test_the_excel_export_honours_the_filter(client, factory):
     seed_three(factory)
-    response = client.get(f"{BASE}/recommendations/export?type=oar&conversion_eligibility=ELIGIBLE_NO_HISTORY")
+    response = client.get(f"{BASE}/recommendations/export?type=oar&conversion_eligibility=NOT_ELIGIBLE")
     assert response.status_code == 200
     sheet = load_workbook(BytesIO(response.content)).active
     header = [c.value for c in sheet[1]]
     rows = [dict(zip(header, [c.value for c in row])) for row in sheet.iter_rows(min_row=2)]
-    assert [r[recommendations_export.MATERIAL] for r in rows] == ["A"]
+    assert [r[recommendations_export.MATERIAL] for r in rows] == []
 
 
 def test_a_part_with_no_history_shows_as_not_evaluable_with_its_reason(client, factory):

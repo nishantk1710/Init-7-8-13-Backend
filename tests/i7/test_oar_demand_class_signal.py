@@ -122,17 +122,17 @@ def test_eligibility_holds_regardless_of_demand_class():
     assert result.demand_class == "INTERMITTENT"
 
 
-def test_critical_alone_is_eligible_with_unclassified_demand_class():
-    """consumption_count_12m <= 4 + Critical + demand_class = UNCLASSIFIED ->
-    eligible on criticality alone; demand class plays no part."""
+def test_usage_and_criticality_make_it_eligible_with_unclassified_demand_class():
+    """consumption_count_12m > 4 + Critical + demand_class = UNCLASSIFIED ->
+    eligible; demand class plays no part."""
     row = oar_row(
         demand_class="UNCLASSIFIED",
-        consumption_count_12m=2,
+        consumption_count_12m=9,
         criticality=Criticality.CRITICAL.value,
     )
     result = builder.build_oar_recommendation(row, UNSIGNED_POLICY)
     assert result.conversion.eligibility.value == "ELIGIBLE"
-    assert result.conversion.trigger.value == "PRODUCTION_IMPACT"
+    assert result.conversion.trigger.value == "CONSUMPTION_AND_CRITICALITY"
     assert result.demand_class == "UNCLASSIFIED"
 
 
