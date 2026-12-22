@@ -131,12 +131,12 @@ def _marc_session(rows, *, abc=True):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     with engine.begin() as connection:
         extra = ", abc_indicator TEXT, abc_indicator_text TEXT" if abc else ""
-        connection.execute(text(f"CREATE TABLE n_marc (material TEXT, plant TEXT, mrp_type TEXT{extra})"))
+        connection.execute(text(f"CREATE TABLE n_marc (material TEXT, plant TEXT, mrp_type TEXT{extra}, plant_material_status TEXT)"))
         for row in rows:
             if abc:
-                connection.execute(text("INSERT INTO n_marc VALUES (:m, :p, :d, :c, :t)"), dict(zip("mpdct", row)))
+                connection.execute(text("INSERT INTO n_marc (material, plant, mrp_type, abc_indicator, abc_indicator_text) VALUES (:m, :p, :d, :c, :t)"), dict(zip("mpdct", row)))
             else:
-                connection.execute(text("INSERT INTO n_marc VALUES (:m, :p, :d)"), dict(zip("mpd", row)))
+                connection.execute(text("INSERT INTO n_marc (material, plant, mrp_type) VALUES (:m, :p, :d)"), dict(zip("mpd", row)))
     return sessionmaker(bind=engine)()
 
 
