@@ -409,9 +409,10 @@ def _check_choice(
     except against a Lumpy guide (``reason_below`` False).
 
     ``gross`` (the plan before stock and open PO, Dec 2026): "Use suggested"
-    reserves the smaller of the plan and the quantity needed -- never more than
-    was asked for -- and a number below the plan needs no reason: only one
-    above it does."""
+    reserves the whole plan for the window, even above the quantity needed --
+    the plan is what past use says the window takes, so less risks a shortage
+    (user review, 23 Dec 2026) -- and a number below the plan needs no reason:
+    only one above it does."""
     if line.required_quantity is None or str(line.required_quantity).strip() == "":
         if line.quantity_choice is not None:
             raise RequestError(f"{line.material_id}: enter the quantity you need.", line=line_no)
@@ -432,10 +433,9 @@ def _check_choice(
                 + (" -- mark the line not needed instead." if offered is not None else "."),
                 line=line_no,
             )
-        expected = min(offered, required) if gross else offered
-        if final != expected:
+        if final != offered:
             raise RequestError(
-                f"{line.material_id}: the quantity {final} is not the suggested {expected}.", line=line_no
+                f"{line.material_id}: the quantity {final} is not the suggested {offered}.", line=line_no
             )
     elif final != required:
         raise RequestError(
