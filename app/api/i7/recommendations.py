@@ -6,6 +6,7 @@ recalculated here. Filtering and pagination happen in SQL; the full table is
 never loaded into Python to be filtered or sliced in memory.
 """
 
+import logging
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -23,6 +24,7 @@ from app.initiatives.i7.kpi_formulas.sql import excess_condition_sql, excess_val
 from app.initiatives.i7.kpi_formulas.stock_to_oar import eligible_for_oar, oar_release_positive, stock_item_row
 from app.initiatives.i7.kpi_formulas.working_capital import counted_in_working_capital, why_not_counted, working_capital_impact
 from app.initiatives.i7.policy import PolicyDocument
+from app.initiatives.i7 import consumption_summary
 from app.initiatives.i7.recommendations import chain_config, oar_exclusions, routing
 from app.initiatives.i7.smooth_demand import SMOOTH_DEMAND_CLASS
 from app.initiatives.i7.stockout_risk.counts import stockout_risk_counts
@@ -35,6 +37,7 @@ from app.models.i7_oar import OarDonorExclusion, OarNeighbour
 from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, SapAdoptionResult, not_superseded
 from app.models.i7_staging import StagedMaterial, StagedMaterialPlant
 from app.shared.search_words import search_words
+from app.schemas.i7.consumption import ConsumptionWindowInfo
 from app.schemas.i7.errors import ApiError, bad_request
 from app.schemas.i7.recommendations import (
     CircuitCount,
@@ -59,6 +62,8 @@ from app.schemas.i7.recommendations import (
     SimilarMaterialsResponse,
     StatusCount,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["i7-recommendations"])
 
@@ -693,6 +698,7 @@ def summaries_for(session: Session, rows: list[Recommendation]) -> list[Recommen
     display_fields = _display_fields_for(session, {row.sap_material_number for row in rows})
     declining_keys = _declining_keys_for(session, rows)
     rejection_reasons = _rejection_reasons_for(session, rows)
+    consumption = _consumption_12m_for(session, rows)
     return [
         RecommendationSummary.from_model(
             row,
@@ -701,9 +707,33 @@ def summaries_for(session: Session, rows: list[Recommendation]) -> list[Recommen
             currency=display_fields.get(row.sap_material_number, (None, None))[1],
             demand_type=_demand_type(row, declining_keys),
             rejection_reason=rejection_reasons.get(row.recommendation_id),
+            consumption_12m=consumption.get((row.sap_material_number, row.sap_plant_code)),
         )
         for row in rows
     ]
+
+
+def _consumption_12m_for(
+    session: Session, rows: list[Recommendation]
+) -> dict[tuple[str, str], ConsumptionWindowInfo]:
+    """The Consumption (12M) figures of every row of the page, in one staging query. Empty when there is no usable
+    consumption window, so each row says the figures are not available instead of showing a zero."""
+    if not rows:
+        return {}
+    try:
+        window_end = consumption_summary.recommendation_window_end(session)
+        if window_end is None:
+            return {}
+        keys = {(row.sap_material_number, row.sap_plant_code) for row in rows}
+        return {
+            key: ConsumptionWindowInfo.from_window(window)
+            for key, window in consumption_summary.window_consumption_for(session, keys, window_end=window_end).items()
+        }
+    except SQLAlchemyError:
+        # The column is a nicety on the list: staged consumption that cannot be read must not take the list down. The
+        # rows then say "Not available", the same as when there is no usable consumption window.
+        logger.warning("Consumption (12 Month) could not be read; the list is returned without it", exc_info=True)
+        return {}
 
 
 def _portfolio_currency(session: Session) -> str | None:
@@ -1034,6 +1064,7 @@ def export_rows_for(session: Session, ids: list[int]):
                 ).where(StagedMaterialPlant.sap_material_number.in_(sorted({row.sap_material_number for row in loaded.values()})))
             )
         }
+        consumption = _consumption_12m_for(session, list(loaded.values()))
         for row_id in chunk_ids:
             row = loaded.get(row_id)
             if row is None:
@@ -1057,6 +1088,9 @@ def export_rows_for(session: Session, ids: list[int]):
                 currency=currency,
                 value_change=value_changes.get(row_id),
                 counted=counted_label(counted.get(row_id, False), why_not),
+                consumption=(
+                    found.quantity if (found := consumption.get((row.sap_material_number, row.sap_plant_code))) else None
+                ),
             )
 
 
@@ -1085,6 +1119,7 @@ def export_row(
     currency: str | None,
     value_change: Decimal | None,
     counted: str,
+    consumption: Decimal | None = None,
 ) -> dict[str, object]:
     """One Excel row, keyed by ``recommendations_export`` column name. A quantity with no value stays None."""
     columns = recommendations_export
@@ -1094,6 +1129,9 @@ def export_row(
         columns.PLANT: row.sap_plant_code,
         columns.MRP_TYPE: mrp_type,
         columns.CRITICALITY: _CRITICALITY_LEVELS.get(row.criticality or "", "Low"),
+        # Units used in the latest 12 months (net of reversals), the page's Consumption (12 Month) column; None when
+        # there is no usable consumption window.
+        columns.CONSUMPTION: consumption,
         columns.RECOMMENDATION_TYPE: columns.TYPE_OAR_TO_STOCK_ITEM if row.is_oar else columns.TYPE_STOCK_ITEM,
         # Only an OAR material has a conversion verdict and a confidence; a stock item leaves both empty.
         columns.CONVERSION_ELIGIBILITY: columns.eligibility_label(row.conversion_eligibility) if row.is_oar else None,
@@ -1364,9 +1402,19 @@ def get_recommendation(
     row = load_latest_recommendation(session, recommendation_id)
     # Complete, netted and floored monthly series (see the service for the rules); the
     # staged rows read directly gave only the months with movements.
+    history = monthly_consumption_history(session, row.sap_material_number, row.sap_plant_code)
+    # The issue transactions of each month, for the chart's Issues row: one query over the same months.
+    key = (row.sap_material_number, row.sap_plant_code)
+    issues = (
+        consumption_summary.monthly_issue_counts(
+            consumption_summary.fetch_staged_months(session, [key], up_to=history[-1][0]).get(key, ())
+        )
+        if history
+        else {}
+    )
     consumption_history = tuple(
-        ConsumptionHistoryEntry(period=period, quantity=quantity)
-        for period, quantity in monthly_consumption_history(session, row.sap_material_number, row.sap_plant_code)
+        ConsumptionHistoryEntry(period=period, quantity=quantity, issue_count=issues.get(period, 0))
+        for period, quantity in history
     )
     display_fields = _display_fields_for(session, {row.sap_material_number}).get(
         row.sap_material_number, (None, None)

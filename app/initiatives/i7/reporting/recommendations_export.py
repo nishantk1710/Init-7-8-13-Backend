@@ -45,6 +45,7 @@ DESCRIPTION = "Material Description"
 PLANT = "Plant"
 MRP_TYPE = "MRP Type"
 CRITICALITY = "Criticality"
+CONSUMPTION = "Consumption (12 Month)"
 RECOMMENDATION_TYPE = "Recommendation Type"
 CONVERSION_ELIGIBILITY = "Conversion Eligibility"
 CONFIDENCE = "Confidence"
@@ -59,7 +60,7 @@ VALUE_CHANGE_TYPE = "Value Change Type"
 REASON = "Reason"
 COUNTED = "Counted in Working Capital"
 
-_LEADING = (MATERIAL, DESCRIPTION, PLANT, MRP_TYPE, CRITICALITY, RECOMMENDATION_TYPE)
+_LEADING = (MATERIAL, DESCRIPTION, PLANT, MRP_TYPE, CRITICALITY, CONSUMPTION, RECOMMENDATION_TYPE)
 _TRAILING = (
     CURRENT_ROP,
     CURRENT_MAX,
@@ -134,7 +135,7 @@ def confidence_label(code: str | None) -> str | None:
 
 # --- Workbook ------------------------------------------------------------------------------------------------------
 
-_QUANTITY_COLUMNS = frozenset({CURRENT_ROP, CURRENT_MAX, RECOMMENDED_ROP, RECOMMENDED_MAX})
+_QUANTITY_COLUMNS = frozenset({CONSUMPTION, CURRENT_ROP, CURRENT_MAX, RECOMMENDED_ROP, RECOMMENDED_MAX})
 _MONEY_COLUMNS = frozenset({UNIT_PRICE, VALUE_CHANGE})
 _WIDTHS = {
     MATERIAL: 18,
@@ -142,6 +143,7 @@ _WIDTHS = {
     PLANT: 9,
     MRP_TYPE: 10,
     CRITICALITY: 12,
+    CONSUMPTION: 22,
     RECOMMENDATION_TYPE: 20,
     CONVERSION_ELIGIBILITY: 14,
     CONFIDENCE: 12,

@@ -10,6 +10,7 @@ convert a material, and their approval, are in ``reverse_conversion_requests.py`
 """
 
 from collections.abc import Callable
+from datetime import date
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -21,6 +22,8 @@ from app.core.db import get_db
 from app.initiatives.i7.policy.reverse_conversion import current_reverse_conversion_policy
 from app.initiatives.i7.reverse_conversion.export import rows_to_csv
 from app.initiatives.i7.reverse_conversion.metrics import add_months
+from app.initiatives.i7 import consumption_summary
+from app.initiatives.i7.consumption_summary import WindowConsumption
 from app.initiatives.i7.reverse_conversion import repository
 from app.initiatives.i7.reverse_conversion.snapshot import latest_request_briefs, load_latest_report
 from app.initiatives.i7.reverse_conversion.service import (
@@ -36,6 +39,7 @@ from app.initiatives.i7.reverse_conversion.service import (
     consumption_series,
     paginate,
 )
+from app.schemas.i7.consumption import ConsumptionWindowInfo
 from app.schemas.i7.errors import ApiError, bad_request
 from app.schemas.i7.reverse_conversion import (
     ReverseConsumptionMonth,
@@ -133,6 +137,26 @@ def get_alternative_lookup(session: Annotated[Session, Depends(get_db)]) -> Alte
     return lambda keys: repository.fetch_alternatives(session, keys)
 
 
+ConsumptionLookup = Callable[[list[tuple[str, str]], date, int], dict[tuple[str, str], WindowConsumption]]
+
+
+def get_consumption_lookup(session: Annotated[Session, Depends(get_db)]) -> ConsumptionLookup:
+    """How a list finds each material-plant's use over the rule's latest window, for the Consumption (12M) column.
+    A dependency so tests can hand in a fake."""
+    return lambda keys, anchor, months: consumption_summary.window_consumption_for(
+        session, keys, window_end=anchor, months=months
+    )
+
+
+def _consumption(
+    lookup: ConsumptionLookup, report: ReverseReport, rows
+) -> dict[tuple[str, str], ConsumptionWindowInfo]:
+    """The Consumption (12M) figures of every row of the page, in one query, over the same window the rule counted
+    (the latest ``window_months`` months up to the calculation anchor)."""
+    found = lookup([(row.material, row.plant) for row in rows], report.anchor.month, report.policy.window_months)
+    return {key: ConsumptionWindowInfo.from_window(window) for key, window in found.items()}
+
+
 def _alternatives(lookup: AlternativeLookup, rows) -> dict[tuple[str, str], ReverseMinMaxAlternative]:
     """The Stock item recommendation beside each Medium or Low confidence row of the page, in one query.
 
@@ -171,6 +195,7 @@ def list_reverse_recommendations(
     report: Annotated[ReverseReport, Depends(get_reverse_report)],
     lookup: Annotated[BriefLookup, Depends(get_brief_lookup)],
     alternative_lookup: Annotated[AlternativeLookup, Depends(get_alternative_lookup)],
+    consumption_lookup: Annotated[ConsumptionLookup, Depends(get_consumption_lookup)],
     category: CategoryCode | None = None,
     plant: str | None = None,
     reason: Annotated[str | None, Query(description="A reason code, e.g. `sparse_recurring_demand`.")] = None,
@@ -187,13 +212,19 @@ def list_reverse_recommendations(
     page_rows = paginate(matching, page, page_size)
     briefs = _briefs(lookup, page_rows)
     alternatives = _alternatives(alternative_lookup, page_rows)
+    consumption = _consumption(consumption_lookup, report, page_rows)
     return ReverseRecommendationsResponse(
         anchor=build_anchor(report),
         policy=ReversePolicyInfo(version=report.policy.policy_version, parameters=report.policy.parameters()),
         summary=build_summary(report),
         reconciliation=build_reconciliation(report),
         items=[
-            ReverseRecommendation.from_row(row, briefs.get((row.material, row.plant)), alternatives.get((row.material, row.plant)))
+            ReverseRecommendation.from_row(
+                row,
+                briefs.get((row.material, row.plant)),
+                alternatives.get((row.material, row.plant)),
+                consumption.get((row.material, row.plant)),
+            )
             for row in page_rows
         ],
         total=len(matching),

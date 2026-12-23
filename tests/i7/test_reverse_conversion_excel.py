@@ -29,7 +29,24 @@ from app.initiatives.i7.reverse_conversion.metrics import resolve_anchor
 from app.initiatives.i7.reverse_conversion.service import build_report, clear_report_cache
 from app.main import app
 from app.models.i7_recommendation import Recommendation
-from tests.i7.test_working_capital_stock_to_oar import db, request, run, stock, verdict  # noqa: F401  (db is a fixture)
+from sqlalchemy import MetaData, create_engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from app.models.i7_staging import StagedConsumption
+from tests.i7.test_working_capital_stock_to_oar import TABLES, request, run, stock, verdict  # noqa: F401
+
+
+@pytest.fixture
+def db():
+    """The working-capital tests' tables, plus the staged consumption the Consumption (12 Month) column reads."""
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    metadata = MetaData()
+    for model in (*TABLES, StagedConsumption):
+        model.__table__.to_metadata(metadata).indexes.clear()
+    metadata.create_all(engine)
+    with Session(engine) as session:
+        yield session
 
 URL = "/api/v1/i7/reverse-conversion/recommendations/export-excel"
 
@@ -62,7 +79,8 @@ def as_dicts(sheet):
 
 def test_the_columns_are_in_the_order_the_business_asked_for(report):
     expected = [
-        "Material Number", "Material Description", "Plant", "MRP Type", "Criticality", "Recommendation Type",
+        "Material Number", "Material Description", "Plant", "MRP Type", "Criticality", "Consumption (12 Month)",
+        "Recommendation Type",
         "Conversion Eligibility", "Confidence", "Current ROP (SAP)", "Current Max Stock (SAP)", "Recommended ROP",
         "Recommended Max Stock", "Unit Price", "Currency", "Value Change", "Value Change Type", "Reason",
         "Counted in Working Capital",
@@ -208,3 +226,13 @@ def test_the_route_follows_the_same_filters_as_the_list_and_refuses_a_bad_one(cl
 
 def test_the_csv_export_is_still_there_unchanged(client):
     assert client.get("/api/v1/i7/reverse-conversion/recommendations/export").headers["content-type"].startswith("text/csv")
+
+
+def test_the_consumption_column_carries_the_units_used_in_the_rules_window(report):
+    from decimal import Decimal
+
+    from app.initiatives.i7.reverse_conversion.export import excel_row
+
+    row = report.rows[0]
+    assert excel_row(row, "Yes", Decimal("1240"))["Consumption (12 Month)"] == Decimal("1240")
+    assert excel_row(row, "Yes")["Consumption (12 Month)"] is None  # not looked up: the sheet reads "null"

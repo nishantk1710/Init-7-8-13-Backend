@@ -26,6 +26,7 @@ STOCK_ITEM_ORDER = [
     "Plant",
     "MRP Type",
     "Criticality",
+    "Consumption (12 Month)",
     "Recommendation Type",
     "Current ROP (SAP)",
     "Current Max Stock (SAP)",
@@ -47,6 +48,7 @@ def _row(**over):
         "Plant": "1300",
         "MRP Type": "V1",
         "Criticality": "High",
+        "Consumption (12 Month)": Decimal("1240"),
         "Recommendation Type": "Stock item",
         "Current ROP (SAP)": Decimal("10.500"),
         "Current Max Stock (SAP)": Decimal("0"),
@@ -77,7 +79,7 @@ def test_the_stock_item_layout_is_in_the_order_the_business_asked_for():
 
 
 def test_the_conversion_layout_adds_eligibility_and_confidence_after_the_type():
-    expected = STOCK_ITEM_ORDER[:6] + ["Conversion Eligibility", "Confidence"] + STOCK_ITEM_ORDER[6:]
+    expected = STOCK_ITEM_ORDER[:7] + ["Conversion Eligibility", "Confidence"] + STOCK_ITEM_ORDER[7:]
     assert list(CONVERSION_COLUMNS) == expected
     assert [cell.value for cell in _sheet([], CONVERSION_COLUMNS)[1]] == expected
 
@@ -124,7 +126,7 @@ def test_control_characters_do_not_break_the_file():
 def test_header_is_frozen_and_filterable_and_reason_wraps():
     sheet = _sheet([_row(), _row()])
     assert sheet.freeze_panes == "A2"
-    assert sheet.auto_filter.ref == f"A1:P3"
+    assert sheet.auto_filter.ref == f"A1:Q3"
     assert _cells(sheet)["Reason"].alignment.wrap_text is True
 
 
