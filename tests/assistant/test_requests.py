@@ -1294,17 +1294,18 @@ class TestPatternSuggestion:
             assert (record.saving.suggested_quantity, record.saving.units_saved) == (39, 11)
             assert record.saving.value_saved == 1100
 
-    def test_use_suggested_never_reserves_more_than_was_needed(self, pfactory, psettings) -> None:
-        """The plan (39) is above the need (20): "Use suggested" reserves 20."""
+    def test_use_suggested_reserves_the_whole_plan_above_the_need(self, pfactory, psettings) -> None:
+        """The plan (39) is above the need (20): "Use suggested" reserves the
+        39 the window is planned to take (23 Dec 2026), and saves nothing."""
         with pfactory() as db:
             price(db, FILTER, "100")
-            request_id = create(db, [self.line(FILTER, "20", "suggested", "20", seen="39")], psettings).request.id
-            with pytest.raises(request_service.RequestError, match="not the suggested 20"):
-                create(db, [self.line(FILTER, "20", "suggested", "39", seen="39")], psettings, key="k2")
+            request_id = create(db, [self.line(FILTER, "20", "suggested", "39", seen="39")], psettings).request.id
+            with pytest.raises(request_service.RequestError, match="not the suggested 39"):
+                create(db, [self.line(FILTER, "20", "suggested", "20", seen="39")], psettings, key="k2")
         with pfactory() as db:
             record = saving_of(db, request_id, FILTER)
             assert (record.saving.suggested_quantity, record.saving.units_saved) == (39, 0)
-            assert record.plan.planned_quantity == 20
+            assert record.plan.planned_quantity == 39
 
     def test_below_the_plan_needs_no_reason(self, pfactory, psettings) -> None:
         """Only a number above the plan needs a reason now -- the 3 Nov rule

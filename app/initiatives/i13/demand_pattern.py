@@ -16,7 +16,8 @@ instead of one rule for every part.
 3. **Quantity**: the plan for the window, **before** stock on hand and open PO
    (user review, Dec 2026). A reservation is met from stock and open PO first,
    so the suggestion is what the window needs, and the reason then says how
-   much of it stock and open PO cover and how much would be a new PR:
+   much of it stock and open PO cover and how much would be a new PR, as
+   "(Stock a + Open PO b) + New PR c = plan" (23 Dec 2026).
 
    Every type plans for the consumption window from the same history months,
    to the same safety level (90%), and never above one year's use (the
@@ -283,16 +284,22 @@ def _months(n: int) -> str:
 
 def _cover(plan: int, stock: float, open_po: float, *, guide: bool = False) -> str:
     """The suggestion's last sentences: the plan is before stock and open PO,
-    and how much of it they cover -- the rest would be a new PR."""
+    then how it would be met, as "(Stock a + Open PO b) + New PR c = plan"
+    (user review, Dec 2026). ``a`` and ``b`` are what the plan takes -- stock
+    first, then open PO -- so the line always adds up."""
     label = "Guide" if guide else "Suggested"
     head = f"{label} {plan}: the plan for your window, before stock and open PO."
-    held = stock + open_po
-    if held <= _EPS:
-        return f"{head} No stock or open PO, so all {plan} would be a new PR."
-    covered = min(held, float(plan))
-    pr = plan - held
-    tail = "all of it, so no new PR." if pr <= _EPS else f"{_fmt(covered)} of it, so a new PR for {_fmt(pr)}."
-    return f"{head} Stock {_fmt(stock)} and open PO {_fmt(open_po)} cover {tail}"
+    from_stock = min(stock, float(plan))
+    from_po = min(open_po, float(plan) - from_stock)
+    pr = max(float(plan) - from_stock - from_po, 0.0)
+    return f"{head} {_split(from_stock, from_po, pr, plan)}."
+
+
+def _split(from_stock: float, from_po: float, new_pr: float, total: float) -> str:
+    """ "(Stock a + Open PO b) + New PR c = total" -- one wording everywhere."""
+    return (
+        f"(Stock {_fmt(from_stock)} + Open PO {_fmt(from_po)}) + New PR {_fmt(new_pr)} = {_fmt(total)}"
+    )
 
 
 def suggest(
