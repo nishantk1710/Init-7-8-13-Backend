@@ -9,6 +9,7 @@ inline here unless a test says otherwise.
 from __future__ import annotations
 
 from datetime import date, timedelta
+from decimal import Decimal
 from io import BytesIO
 
 import pytest
@@ -20,6 +21,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.integrations.criticality import marc
 from app.main import app
+from app.models.i7_staging import StagedMaterialPlant
 from app.shared import materials_list
 
 MARC = [
@@ -58,6 +60,13 @@ MOVEMENTS = [
     ("1000000003", "1300", "101", 10),  # only a receipt, never issued: non-moving
     # 1000000001 / 1500 has no history at all: non-moving
 ]
+PRICES = [
+    # material (as I07 stages it: 18 digits), plant, unit price, currency, active
+    ("000000001000000001", "1300", "12.5000", "ZAR", True),
+    ("000000001000000002", "1300", "3.0000", "NAD", True),  # pegged to the rand: counted
+    ("000000001000000003", "1300", "99.0000", "USD", True),  # not a currency I07 states in ZAR: left out
+    ("000000001000000001", "1500", "7.0000", "ZAR", False),  # an inactive staging row: left out
+]
 NAMES = {
     "1000000001": "BEARING, BALL 6205",
     "1000000002": "GREASE, LITHIUM EP2",
@@ -92,6 +101,19 @@ def engine():
             c.execute(
                 text("INSERT INTO n_mkpf VALUES (:d, '2026', :b)"),
                 dict(d=doc, b=(TODAY - timedelta(days=days_ago)).isoformat()),
+            )
+        StagedMaterialPlant.__table__.create(c)
+        for material, plant, price, currency, active in PRICES:
+            c.execute(
+                StagedMaterialPlant.__table__.insert().values(
+                    sap_material_number=material,
+                    sap_plant_code=plant,
+                    source_table="MBEW",
+                    staging_run_id=1,
+                    unit_price=Decimal(price),
+                    currency=currency,
+                    is_active=active,
+                )
             )
         c.execute(text("CREATE TABLE n_mara (material TEXT, df_at_client_level TEXT, base_unit_of_measure TEXT)"))
         c.execute(text("CREATE TABLE n_mard (material TEXT, plant TEXT, storage_location TEXT, unrestricted TEXT)"))
@@ -168,6 +190,7 @@ def test_row_carries_description_plant_name_classification_and_unit(client):
         "maximum_stock": "0",
         "criticality": "CRITICAL",
         "movement": "FAST",
+        "unit_price": "12.5000",
     }
 
 
@@ -308,21 +331,22 @@ def test_excel_holds_the_whole_filtered_list(client):
         "Criticality",
         "Current ROP",
         "Max stock",
+        "Unit price (ZAR)",
         "Classification",
         "Stock on hand",
     ]
     assert values[1:] == [
-        ["1000000002", "GREASE, LITHIUM EP2", "1300", "Black Mountain Mining", "VB", "Impact", 4, 12.5, "Non-OAR → Slow moving", 3],
-        ["1000000003", "BOLT, HEX M12", "1300", "Black Mountain Mining", None, None, None, None, "Non-OAR → Non-moving", 0],
+        ["1000000002", "GREASE, LITHIUM EP2", "1300", "Black Mountain Mining", "VB", "Impact", 4, 12.5, 3, "Non-OAR → Slow moving", 3],
+        ["1000000003", "BOLT, HEX M12", "1300", "Black Mountain Mining", None, None, None, None, None, "Non-OAR → Non-moving", 0],
     ]
     # The unit lives in the stock cell's number format, so the value stays a number; no unit, no suffix.
-    assert [sheet.cell(row=i, column=10).number_format for i in (2, 3)] == ['#,##0" KG"', "General"]
-    assert sheet.max_column == 10
+    assert [sheet.cell(row=i, column=11).number_format for i in (2, 3)] == ['#,##0" KG"', "General"]
+    assert sheet.max_column == 11
 
 
 def test_excel_stock_with_decimals_keeps_them_and_the_unit(client):
     sheet = load_workbook(BytesIO(client.get("/api/materials/export.xlsx", params={"classification": "OAR"}).content)).active
-    stock = sheet.cell(row=2, column=10)  # 1000000001 / 1300: 10 + 5.5 EA
+    stock = sheet.cell(row=2, column=11)  # 1000000001 / 1300: 10 + 5.5 EA
     assert (stock.value, stock.number_format) == (15.5, '#,##0.0##" EA"')
 
 
@@ -391,6 +415,59 @@ def test_a_read_stuck_for_too_long_is_replaced(client, monkeypatch):
     # The abandoned read ending late must not clear the newer read's marker.
     started[0].run()
     assert materials_list._reading is started[1]
+
+
+def test_unit_price_is_i7s_staged_zar_price_and_empty_where_there_is_none(client):
+    rows = {(r["material"], r["plant"]): r["unit_price"] for r in client.get("/api/materials").json()}
+    assert rows == {
+        ("1000000001", "1300"): "12.5000",
+        ("1000000001", "1500"): None,  # only an inactive staging row
+        ("1000000002", "1300"): "3.0000",  # NAD counts as rand
+        ("1000000003", "1300"): None,  # USD is left out, not converted
+    }
+
+
+def test_sort_by_a_numeric_column_puts_rows_without_a_value_last(client):
+    def order(**params):
+        return keys(client.get("/api/materials", params=params).json())
+
+    assert order(sort="unit_price", order="desc") == [
+        ("1000000001", "1300"), ("1000000002", "1300"), ("1000000001", "1500"), ("1000000003", "1300")
+    ]
+    assert order(sort="unit_price", order="asc") == [
+        ("1000000002", "1300"), ("1000000001", "1300"), ("1000000001", "1500"), ("1000000003", "1300")
+    ]
+    # Stock on hand: 15.5, 3, then the two zeros in material order.
+    assert order(sort="stock_on_hand") == [
+        ("1000000001", "1300"), ("1000000002", "1300"), ("1000000001", "1500"), ("1000000003", "1300")
+    ]
+    # ROP: 4 and 0 are values, the blanks come last.
+    assert order(sort="reorder_point", order="desc")[:2] == [("1000000002", "1300"), ("1000000001", "1300")]
+
+
+def test_sort_follows_the_filters_and_pages_after_sorting(client):
+    page = client.get("/api/materials", params={"sort": "unit_price", "order": "desc", "limit": 1, "offset": 1})
+    assert keys(page.json()) == [("1000000002", "1300")] and page.headers["X-Total-Count"] == "4"
+    in_1300 = client.get("/api/materials", params={"plant": "1300", "sort": "unit_price", "order": "asc"}).json()
+    assert keys(in_1300) == [("1000000002", "1300"), ("1000000001", "1300"), ("1000000003", "1300")]
+
+
+def test_an_unknown_sort_is_ignored_and_a_bad_order_is_refused(client):
+    plain = keys(client.get("/api/materials").json())
+    assert keys(client.get("/api/materials", params={"sort": "plant_name"}).json()) == plain
+    assert client.get("/api/materials", params={"sort": "unit_price", "order": "sideways"}).status_code == 422
+
+
+def test_the_excel_follows_the_sort(client):
+    response = client.get("/api/materials/export.xlsx", params={"sort": "unit_price", "order": "desc"})
+    sheet = load_workbook(BytesIO(response.content)).active
+    assert [r[0] for r in sheet.iter_rows(min_row=2, max_col=1, values_only=True)][:2] == ["1000000001", "1000000002"]
+
+
+def test_a_failing_price_read_leaves_the_list_in_place(client, monkeypatch):
+    monkeypatch.setattr(materials_list, "_prices", lambda db: None)
+    rows = client.get("/api/materials").json()
+    assert len(rows) == 4 and {r["unit_price"] for r in rows} == {None}
 
 
 def test_503_says_so_when_the_read_failed_and_retries_later(client, monkeypatch):
