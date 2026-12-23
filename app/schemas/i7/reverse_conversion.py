@@ -23,6 +23,7 @@ from app.initiatives.i7.reverse_conversion.service import (
     reason_code,
 )
 from app.initiatives.i7.reverse_conversion.types import CONFIDENCE_ORDER, FINAL_CATEGORIES
+from app.schemas.i7.consumption import ConsumptionWindowInfo
 
 
 class ReverseAnchor(BaseModel):
@@ -198,6 +199,9 @@ class ReverseRecommendation(BaseModel):
     min_max_alternative: ReverseMinMaxAlternative | None = None
     """Medium and Low confidence only: the Stock item recommendation (ROP and max stock) if it stays on Min-Max, shown
     for comparison. Convert to OAR is still the recommended action. Null for High confidence and for Not eligible."""
+    consumption_12m: ConsumptionWindowInfo | None = None
+    """How much and how often it was used in the rule's latest window, for the list's Consumption column. Null when
+    the figures were not looked up."""
 
     @classmethod
     def from_row(
@@ -205,6 +209,7 @@ class ReverseRecommendation(BaseModel):
         row: RecommendationRow,
         request: ReverseRequestBrief | None = None,
         alternative: ReverseMinMaxAlternative | None = None,
+        consumption_12m: ConsumptionWindowInfo | None = None,
     ) -> "ReverseRecommendation":
         m = row.metrics
         return cls(
@@ -243,6 +248,7 @@ class ReverseRecommendation(BaseModel):
             price_currency=row.price_currency,
             conversion_request=request,
             min_max_alternative=alternative,
+            consumption_12m=consumption_12m,
         )
 
 

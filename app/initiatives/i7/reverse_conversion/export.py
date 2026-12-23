@@ -159,8 +159,9 @@ def _release(row: RecommendationRow) -> Decimal | None:
     return row.unit_price * row.minbe
 
 
-def excel_row(row: RecommendationRow, counted: str) -> dict[str, object]:
-    """One Excel row, keyed by column name."""
+def excel_row(row: RecommendationRow, counted: str, consumption: Decimal | None = None) -> dict[str, object]:
+    """One Excel row, keyed by column name. ``consumption`` is the units used in the rule's latest 12 months (None when
+    it could not be read, which the sheet shows as "null")."""
     eligible = row.category is ReverseCategory.RECOMMENDED_FOR_OAR
     value_change = _release(row) if eligible else None
     return {
@@ -169,6 +170,7 @@ def excel_row(row: RecommendationRow, counted: str) -> dict[str, object]:
         layout.PLANT: row.plant,
         layout.MRP_TYPE: row.mrp_type,
         layout.CRITICALITY: row.criticality,
+        layout.CONSUMPTION: consumption,
         layout.RECOMMENDATION_TYPE: layout.TYPE_STOCK_ITEM_TO_OAR,
         layout.CONVERSION_ELIGIBILITY: layout.ELIGIBLE if eligible else layout.NOT_ELIGIBLE,
         layout.CONFIDENCE: row.confidence.value if row.confidence else None,
@@ -191,13 +193,17 @@ def rows_to_xlsx(
     anchor: AnchorResolution,
     policy: ReverseConversionPolicy,
     counted: Mapping[tuple[str, str], str],
+    consumption: Mapping[tuple[str, str], Decimal] | None = None,
 ) -> io.BytesIO:
     """The recommendations as one Excel workbook, positioned at 0.
 
     ``counted`` says, for each ``(material, plant)``, what the "Counted in Working Capital" cell reads. A row it does
     not name reads "No". The calculation month and policy version travel as the response's headers, not as columns."""
     return layout.build_recommendations_workbook(
-        (excel_row(row, counted.get((row.material, row.plant), "No")) for row in rows),
+        (
+            excel_row(row, counted.get((row.material, row.plant), "No"), (consumption or {}).get((row.material, row.plant)))
+            for row in rows
+        ),
         EXCEL_COLUMNS,
         EXCEL_SHEET,
     )

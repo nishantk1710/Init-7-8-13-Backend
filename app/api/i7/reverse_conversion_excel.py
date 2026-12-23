@@ -28,6 +28,7 @@ from app.api.i7.reverse_conversion import (
 )
 from app.core.db import get_db
 from app.initiatives.i7.kpi_formulas.resolved import load_active
+from app.initiatives.i7 import consumption_summary
 from app.initiatives.i7.kpi_formulas.stock_to_oar import eligible_for_oar
 from app.initiatives.i7.kpi_formulas.working_capital import counted_as_stock_to_oar, why_not_counted_as_stock_to_oar
 from app.initiatives.i7.reporting.recommendations_export import counted_label
@@ -122,7 +123,20 @@ def export_reverse_recommendations_excel(
 ) -> Response:
     filters = _filters(category, plant, reason, criticality, lead_time_bucket, search, confidence, eligibility)
     rows = apply_filters(report.rows, filters)
-    workbook = rows_to_xlsx(rows, report.anchor, report.policy, counted_labels(session, rows))
+    # Units used in the rule's latest window, the page's Consumption (12 Month) column, in one query for the whole file.
+    used = consumption_summary.window_consumption_for(
+        session,
+        [(row.material, row.plant) for row in rows],
+        window_end=report.anchor.month,
+        months=report.policy.window_months,
+    )
+    workbook = rows_to_xlsx(
+        rows,
+        report.anchor,
+        report.policy,
+        counted_labels(session, rows),
+        {key: window.quantity for key, window in used.items()},
+    )
     filename = f"i7-stock-item-to-oar-{report.anchor.month:%Y-%m}.xlsx"
     return Response(
         content=workbook.getvalue(),

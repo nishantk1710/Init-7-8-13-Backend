@@ -24,6 +24,7 @@ from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.initiatives.i7.kpi_formulas.currency import zar_currency_for
+from app.schemas.i7.consumption import ConsumptionWindowInfo
 from app.models.i7_recommendation import Recommendation as RecommendationModel
 
 
@@ -49,6 +50,8 @@ class ConsumptionHistoryEntry(BaseModel):
 
     period: date
     quantity: Decimal
+    issue_count: int = 0
+    """Issue transactions minus reversals that month, floored at zero, for the chart's Issues row."""
 
 
 class ForecastHistoryPoint(BaseModel):
@@ -598,6 +601,9 @@ class RecommendationSummary(BaseModel):
     """``similarity`` / ``oar_statistic`` / ``oar_model`` for an OAR row (``None`` on a stock item and on a row stored before the
     sizing methods; those were made by ``similarity``)."""
     sizing_review_flags: list[str] = []
+    consumption_12m: ConsumptionWindowInfo | None = None
+    """How much and how often the material-plant was used in the latest 12 months, for the list's Consumption
+    column (``i7.consumption_summary``). ``None`` when no usable consumption window exists."""
 
     @classmethod
     def from_model(
@@ -608,6 +614,7 @@ class RecommendationSummary(BaseModel):
         currency: str | None = None,
         demand_type: str = "NORMAL",
         rejection_reason: str | None = None,
+        consumption_12m: ConsumptionWindowInfo | None = None,
     ) -> "RecommendationSummary":
         impact = working_capital_impact(row)
         return cls(
@@ -654,6 +661,7 @@ class RecommendationSummary(BaseModel):
                 rop_delta=row.rop_delta,
                 max_stock_delta=row.max_stock_delta,
             ),
+            consumption_12m=consumption_12m,
         )
 
 

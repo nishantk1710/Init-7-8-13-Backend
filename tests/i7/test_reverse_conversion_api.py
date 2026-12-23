@@ -14,7 +14,14 @@ import pytest
 from fastapi.testclient import TestClient
 from reverse_conversion_support import FakeSource, population
 
-from app.api.i7.reverse_conversion import get_alternative_lookup, get_brief_lookup, get_reverse_report, get_reverse_source
+from app.api.i7.reverse_conversion import (
+    get_alternative_lookup,
+    get_brief_lookup,
+    get_consumption_lookup,
+    get_reverse_report,
+    get_reverse_source,
+)
+from app.initiatives.i7.consumption_summary import StagedMonth, summarise
 from app.initiatives.i7.policy.reverse_conversion import current_reverse_conversion_policy
 from app.initiatives.i7.reverse_conversion.metrics import resolve_anchor
 from app.initiatives.i7.reverse_conversion.repository import MinMaxAlternative
@@ -54,8 +61,24 @@ def client():
         return {k: ALTERNATIVES[k] for k in keys if k in ALTERNATIVES}
 
     app.dependency_overrides[get_alternative_lookup] = lambda: alternatives
+
+    def consumption(keys, anchor, months):
+        # The fake source's months, through the same rules the real lookup applies.
+        return {
+            (material, plant): summarise(
+                [
+                    StagedMonth(m.period, m.net_issued_quantity, m.issue_count, m.reversal_count)
+                    for m in source.material_consumption(material, plant, anchor, date(2000, 1, 1))
+                ],
+                window_end=anchor,
+                months=months,
+            )
+            for material, plant in keys
+        }
+
+    app.dependency_overrides[get_consumption_lookup] = lambda: consumption
     yield TestClient(app)
-    for dependency in (get_reverse_source, get_reverse_report, get_brief_lookup, get_alternative_lookup):
+    for dependency in (get_reverse_source, get_reverse_report, get_brief_lookup, get_alternative_lookup, get_consumption_lookup):
         app.dependency_overrides.pop(dependency, None)
     clear_report_cache()
 
@@ -65,6 +88,20 @@ def materials(response):
 
 
 # --- The list ------------------------------------------------------------------------------------
+
+
+def test_each_row_carries_its_consumption_over_the_rules_window_and_agrees_with_the_rule(client):
+    items = client.get(BASE, params={"page_size": 200}).json()["items"]
+    assert items
+    for item in items:
+        consumption = item["consumption_12m"]
+        assert consumption["window_start"] == "2025-11" and consumption["window_end"] == "2026-10"
+        assert consumption["months"] == 12
+        # The column's counts are the ones the rule read, so a row can never disagree with its own reason.
+        assert consumption["issue_count"] == item["issues_latest_12m"]
+        assert consumption["months_with_use"] == item["months_with_consumption_12m"]
+        assert consumption["last_used"] == item["last_valid_movement"]
+        assert (Decimal(consumption["quantity"]) > 0) == (item["months_with_consumption_12m"] > 0)
 
 
 def test_the_list_returns_the_anchor_policy_summary_reconciliation_and_items(client):
