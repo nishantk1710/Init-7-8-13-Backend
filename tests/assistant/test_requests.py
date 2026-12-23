@@ -486,6 +486,55 @@ class TestPreview:
         assert line.suggestion.quantity == Decimal("8")
 
 
+class TestBlockedAtPlant:
+    """23 Dec 2026: a material with MARC-MMSTA set stays OAR / repairable, but
+    the assistant flags it and creates no reservation until SAP unblocks it."""
+
+    @pytest.fixture
+    def blocked(self, monkeypatch):
+        statuses = {OAR_ABOVE: "01", REPAIR_NEW: "01"}
+        monkeypatch.setattr(
+            request_service, "plant_status", lambda db, material, plant: statuses.get(material)
+        )
+        return statuses
+
+    def test_preview_flags_blocked_lines_and_still_assesses_them(self, factory, blocked) -> None:
+        with factory() as db:
+            lines = request_service.preview(
+                db, [(OAR_NORMAL, PLANT), (OAR_ABOVE, PLANT), (REPAIR_NEW, PLANT), (CONSUMABLE, PLANT)], today=TODAY
+            )
+        assert [(l.material_id, l.kind, l.plant_status) for l in lines] == [
+            (OAR_NORMAL, "i13", None),
+            (OAR_ABOVE, "i13", "01"),
+            (REPAIR_NEW, "i08", "01"),
+            (CONSUMABLE, "out_of_scope", None),
+        ]
+        assert lines[1].suggestion.quantity == Decimal("8")
+
+    def test_submit_refuses_a_blocked_line_and_writes_nothing(self, factory, settings, blocked) -> None:
+        with factory() as db:
+            with pytest.raises(request_service.RequestError) as refused:
+                create(db, [oar(OAR_NORMAL, "8"), oar(OAR_ABOVE, "8")], settings)
+            assert refused.value.line == 2
+            assert "at plant 1300: blocked in SAP" in str(refused.value)
+            assert "To continue, unblock it in SAP first." in str(refused.value)
+            assert count(db, AssistantRequest) == 0 and count(db, AssistantSession) == 0
+
+    def test_submit_refuses_a_blocked_repairable_line(self, factory, settings, blocked) -> None:
+        with factory() as db:
+            with pytest.raises(request_service.RequestError) as refused:
+                create(
+                    db,
+                    [repair(REPAIR_NEW, "proceed_new", reason_category="URGENT_BREAKDOWN", free_text="Line 2 down")],
+                    settings,
+                )
+            assert refused.value.line == 1
+
+    def test_unblocked_lines_submit_as_before(self, factory, settings, blocked) -> None:
+        with factory() as db:
+            assert create(db, [oar(OAR_NORMAL, "8")], settings).request.line_count == 1
+
+
 class TestPreviewCountsRepairRequests:
     """The real ``_assessment_for``: open repair PRs count in the verdict only
     while I8_REPAIR_REQUESTS_ENABLED is on (27-Oct-2026)."""
@@ -788,6 +837,25 @@ class TestRoutes:
         oar_line, consumable = body["lines"]
         assert oar_line["kind"] == "i13" and oar_line["suggestion"]["quantity"] == "8"
         assert consumable["kind"] == "out_of_scope"
+
+    def test_preview_carries_the_plant_status(self, client, monkeypatch) -> None:
+        monkeypatch.setattr(
+            request_service, "plant_status", lambda db, material, plant: "01" if material == OAR_ABOVE else None
+        )
+        response = client.post("/api/assistant/requests/preview", json={
+            "materials": [{"materialId": OAR_NORMAL, "plant": PLANT}, {"materialId": OAR_ABOVE, "plant": PLANT}],
+        })
+        assert response.status_code == 200, response.text
+        normal, blocked = response.json()["lines"]
+        assert normal["plantStatus"] is None and blocked["plantStatus"] == "01"
+
+    def test_submit_of_a_blocked_line_is_refused_on_the_wire(self, client, monkeypatch) -> None:
+        monkeypatch.setattr(
+            request_service, "plant_status", lambda db, material, plant: "01" if material == OAR_NORMAL else None
+        )
+        response = client.post("/api/assistant/requests", json=self._body(key="draft-blocked"))
+        assert response.status_code == 422, response.text
+        assert "blocked in SAP" in response.text
 
     def test_a_line_declaration_is_recorded_from_the_wire(self, client, factory) -> None:
         """A draft saved before 3-Nov-2026 still sends the description and a
