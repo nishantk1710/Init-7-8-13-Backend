@@ -31,6 +31,10 @@ The rule
   Criticality page's rule, so blank in SAP is NORMAL and an unknown code has no
   tier. When MARC carries no criticality at all, or it cannot be read, every
   row's criticality is ``None`` and the list is still served.
+- **Unit price**: the plant's replacement price in ZAR as Initiative 7 stages it
+  (``i7_staged_material_plant.unit_price``: MBEW VERPR / PEINH, ZAR and NAD only,
+  see :func:`app.assistant.savings.unit_price`), so a part is never valued two
+  ways. ``None`` where I07 holds no price. Read after the list, like the others.
 - **Movement (NM / SM / FM)**: Initiative 13's aging band
   (:func:`app.initiatives.i13.movement_metrics.compute_all_movement_metrics`) --
   days since the last goods issue: fast up to ``i13_aging_fast_max_days``, slow
@@ -66,7 +70,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from enum import Enum
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.assistant.material_search import parse_query
@@ -137,6 +141,8 @@ class MaterialStock:
     criticality: str | None = None
     #: Initiative 13's aging band: ``FAST``, ``SLOW`` or ``NON_MOVING``; ``None`` when unreadable.
     movement: str | None = None
+    #: Replacement price per unit in ZAR (I07's staged price); ``None`` when there is none.
+    unit_price: Decimal | None = None
 
     @property
     def plant_name(self) -> str | None:
@@ -208,8 +214,7 @@ _last_failed = False
 #: The base list (MARC, MARA, MARD) and the extras read after it. The served list is the
 #: base with the extras laid over it; a refresh keeps the last extras until new ones land.
 _base: MaterialList | None = None
-_tiers: dict[tuple[str, str], str] | None = None
-_bands: dict[tuple[str, str], str] | None = None
+_extras: dict[str, dict] = {}
 
 
 def build(db: Session) -> MaterialList:
@@ -315,7 +320,7 @@ def _read(generation: int = 0) -> None:
             loaded = build(db)
         with _lock:
             _base = loaded
-            _cached = _merged(loaded, _tiers, _bands)
+            _cached = _merged(loaded, _extras)
             _next_read_at = time.monotonic() + CACHE_SECONDS
             _last_failed = False
         logger.info("materials list: base list read in %.1fs", time.monotonic() - started)
@@ -333,9 +338,12 @@ def _read(generation: int = 0) -> None:
 
 
 def _read_extras(base: MaterialList) -> None:
-    """Criticality, then movement; each published as soon as it lands."""
-    global _cached, _tiers, _bands
-    for name, read in (("criticality", _criticalities), ("movement", _movement_bands)):
+    """Criticality, unit price, then movement; each published as soon as it lands.
+
+    Movement is last, so ``movement_ready`` means all three are in.
+    """
+    global _cached
+    for name, read in (("criticality", _criticalities), ("price", _prices), ("movement", _movement_bands)):
         started = time.monotonic()
         try:
             with _session() as db:
@@ -346,24 +354,21 @@ def _read_extras(base: MaterialList) -> None:
         if found is None:  # unreadable: keep the last values
             continue
         with _lock:
-            if name == "criticality":
-                _tiers = found
-            else:
-                _bands = found
-            _cached = _merged(base, _tiers, _bands)
+            _extras[name] = found
+            _cached = _merged(base, _extras)
         logger.info("materials list: %s read in %.1fs", name, time.monotonic() - started)
 
 
-def _merged(
-    base: MaterialList, tiers: dict[tuple[str, str], str] | None, bands: dict[tuple[str, str], str] | None
-) -> MaterialList:
-    """The base list with the criticality tiers and movement bands laid over it."""
-    if tiers is None and bands is None:
+def _merged(base: MaterialList, extras: dict[str, dict]) -> MaterialList:
+    """The base list with the criticality tiers, unit prices and movement bands laid over it."""
+    if not extras:
         return base
+    tiers, prices, bands = extras.get("criticality"), extras.get("price"), extras.get("movement")
     rows = tuple(
         replace(
             r,
             criticality=(tiers or {}).get((r.material, r.plant)),
+            unit_price=(prices or {}).get((normalise(r.material) or r.material, r.plant)),
             # Read fine but no issue ever posted at this plant: non-moving, as in I13.
             movement=None if bands is None else bands.get((r.material, r.plant), AgingBand.NON_MOVING.value),
         )
@@ -382,10 +387,11 @@ def wait_for_read(timeout: float | None = None) -> None:
 
 def clear_cache() -> None:
     """Forget the list and any read in flight. For tests."""
-    global _cached, _next_read_at, _last_failed, _reading, _generation, _base, _tiers, _bands
+    global _cached, _next_read_at, _last_failed, _reading, _generation, _base
     with _lock:
         _cached = None
-        _base = _tiers = _bands = None
+        _base = None
+        _extras.clear()
         _next_read_at = 0.0
         _last_failed = False
         _reading = None
@@ -400,6 +406,28 @@ def descriptions(rows: Iterable[MaterialStock]) -> dict[str, str]:
 def description_of(row: MaterialStock, names: dict[str, str]) -> str | None:
     key = normalise(row.material)
     return names.get(key) if key else None
+
+
+#: The columns the page can sort by: the numeric ones. Name -> the row's attribute.
+SORT_FIELDS = {
+    "unit_price": "unit_price",
+    "reorder_point": "reorder_point",
+    "maximum_stock": "maximum_stock",
+    "stock_on_hand": "stock_on_hand",
+}
+
+
+def sorted_rows(rows: list[MaterialStock], sort: str | None, descending: bool) -> list[MaterialStock]:
+    """``rows`` ordered by one numeric column, ties by material then plant. A row with no value in it comes last,
+    whichever way the order runs. Unchanged when ``sort`` is not one of :data:`SORT_FIELDS`."""
+    attribute = SORT_FIELDS.get(sort or "")
+    if attribute is None:
+        return rows
+    have = [r for r in rows if getattr(r, attribute) is not None]
+    missing = [r for r in rows if getattr(r, attribute) is None]
+    have.sort(key=lambda r: (r.material, r.plant))  # stable base order for ties
+    have.sort(key=lambda r: getattr(r, attribute), reverse=descending)
+    return have + missing
 
 
 def matching(rows: Iterable[MaterialStock], filters: Filters) -> list[MaterialStock]:
@@ -467,6 +495,37 @@ def _tally(values: Iterable[str | None]) -> dict[str, int]:
         if value:
             found[value] = found.get(value, 0) + 1
     return found
+
+
+def _prices(db: Session) -> dict[tuple[str, str], Decimal] | None:
+    """``{(normalised material, plant): ZAR price}`` from I07's staged prices, one plain read of one table.
+
+    Only prices I07 states in ZAR (NAD is pegged to the rand); anything else is left out, never converted. ``None``
+    when the read fails: the last prices stay.
+    """
+    from app.initiatives.i7.kpi_formulas.currency import TO_ZAR
+    from app.models.i7_staging import StagedMaterialPlant
+
+    try:
+        found = db.execute(
+            select(
+                StagedMaterialPlant.sap_material_number,
+                StagedMaterialPlant.sap_plant_code,
+                StagedMaterialPlant.unit_price,
+                StagedMaterialPlant.currency,
+            ).where(StagedMaterialPlant.is_active, StagedMaterialPlant.unit_price.is_not(None))
+        ).all()
+    except Exception:  # noqa: BLE001 -- the list must still load
+        logger.exception("materials list: staged unit prices could not be read")
+        db.rollback()
+        return None
+    prices: dict[tuple[str, str], Decimal] = {}
+    for material, plant, price, currency in found:
+        if currency not in TO_ZAR:
+            continue
+        key = ((normalise(material) or (material or "").strip()), (plant or "").strip())
+        prices[key] = price * TO_ZAR[currency]
+    return prices
 
 
 def _movement_bands(db: Session) -> dict[tuple[str, str], str] | None:

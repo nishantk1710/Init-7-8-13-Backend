@@ -4,8 +4,8 @@ Mounted at ``/api/materials``, outside the initiative prefixes, because the
 list covers every material type rather than one initiative's. Read-only. The
 rule is in :mod:`app.shared.materials_list`.
 
-- ``GET /materials``: one page, ordered by material then plant; the filtered
-  total travels in ``X-Total-Count``;
+- ``GET /materials``: one page, ordered by material then plant -- or by one numeric
+  column (``sort`` and ``order``); the filtered total travels in ``X-Total-Count``;
 - ``GET /materials/counts``: the totals behind the All / OAR / Non-OAR and
   MRP type choices, and when the list was read;
 - ``GET /materials/export.xlsx``: the whole filtered list, not one page.
@@ -39,6 +39,8 @@ _PLANT = Query(None, max_length=10)
 _CLASSIFICATION = Query(None, description="OAR or NON_OAR; omitted for both")
 _MRP_TYPE = Query(None, max_length=4, description="MARC-DISMM, e.g. PD or ND; omitted for every type")
 _MOVEMENT = Query(None, description="FAST, SLOW or NON_MOVING (Initiative 13's aging band); omitted for all")
+_SORT = Query(None, description="Order by one numeric column: unit_price, reorder_point, maximum_stock or stock_on_hand")
+_ORDER = Query("desc", pattern="^(asc|desc)$", description="asc or desc; with sort")
 _CRITICALITY = Query(None, max_length=20, description="One criticality tier, e.g. CRITICAL; omitted for every tier")
 
 
@@ -61,6 +63,8 @@ class MaterialStockResponse(BaseModel):
     criticality: str | None
     #: Initiative 13's aging band; null when the movement history could not be read.
     movement: Literal["FAST", "SLOW", "NON_MOVING"] | None
+    #: Replacement price per unit in ZAR, as Initiative 7 stages it; null when there is none.
+    unit_price: Decimal | None
 
 
 class MaterialCountsResponse(BaseModel):
@@ -108,12 +112,15 @@ def list_materials(
     mrp_type: str | None = _MRP_TYPE,
     criticality: str | None = _CRITICALITY,
     movement: str | None = _MOVEMENT,
+    sort: str | None = _SORT,
+    order: str = _ORDER,
     limit: int = Query(25, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ) -> list[MaterialStockResponse]:
     rows = materials_list.matching(
         _loaded().rows, _filters(search, plant, classification, mrp_type, criticality, movement)
     )
+    rows = materials_list.sorted_rows(rows, sort, descending=order == "desc")
     shown = page(rows, response, limit=limit, offset=offset)
     names = materials_list.descriptions(shown)
     return [_response(row, names) for row in shown]
@@ -158,11 +165,14 @@ def export_materials(
     mrp_type: str | None = _MRP_TYPE,
     criticality: str | None = _CRITICALITY,
     movement: str | None = _MOVEMENT,
+    sort: str | None = _SORT,
+    order: str = _ORDER,
 ) -> Response:
     loaded = _loaded()
     rows = materials_list.matching(
         loaded.rows, _filters(search, plant, classification, mrp_type, criticality, movement)
     )
+    rows = materials_list.sorted_rows(rows, sort, descending=order == "desc")
     names = materials_list.descriptions(rows)
 
     # Write-only: rows stream to the file instead of building every cell
@@ -179,6 +189,7 @@ def export_materials(
             "Criticality",
             "Current ROP",
             "Max stock",
+            "Unit price (ZAR)",
             "Classification",
             "Stock on hand",
         ]
@@ -194,6 +205,7 @@ def export_materials(
                 row.criticality.title() if row.criticality else None,
                 row.reorder_point,
                 row.maximum_stock,
+                row.unit_price,
                 _classification_label(row),
                 _stock_cell(sheet, row),
             ]
@@ -263,4 +275,5 @@ def _response(row: materials_list.MaterialStock, names: dict[str, str]) -> Mater
         maximum_stock=row.maximum_stock,
         criticality=row.criticality,
         movement=row.movement,
+        unit_price=row.unit_price,
     )
