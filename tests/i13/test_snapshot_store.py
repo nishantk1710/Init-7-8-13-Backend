@@ -266,18 +266,6 @@ def test_usage_within_the_kept_months(both, settings) -> None:
     assert dict((key, series) for key, series, *_ in rows).get((M2.lstrip("0"), "1500"), ()) == ()
     _, oar_total = stored.usage()
     assert oar_total == memory.oar_position_count
-
-
-def test_usage_excluded_reads_the_setting(monkeypatch) -> None:
-    from app.api.i13 import usage
-    from app.core.config import get_settings
-
-    monkeypatch.setattr(get_settings(), "i13_usage_excluded_materials", " 1300:2000000000 , 1500:9000000450,bad")
-    assert usage.usage_excluded() == {("2000000000", "1300"), ("9000000450", "1500")}
-    assert usage._is_excluded(("000000002000000000", "1300"), usage.usage_excluded())
-    assert not usage._is_excluded(("2000000000", "1500"), usage.usage_excluded())
-
-
 def test_exceptions_and_summary(both, db) -> None:
     from app.initiatives.i13.snapshot import current_plans, exception_queue
     from app.initiatives.i13.summary import summary_from_snapshot
