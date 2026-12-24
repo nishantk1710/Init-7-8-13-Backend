@@ -25,7 +25,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any, TypeVar
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, false, func, not_, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -295,8 +295,14 @@ class SqlSnapshot:
         procurement_status=None, utilisation_status=None, delivery_status=None,
         has_reservation: bool | None = None, document_keys: set[str] | None = None,
         created_from: date | None = None, created_to: date | None = None,
+        po_created_from: date | None = None, po_created_to: date | None = None,
     ) -> list:
         extra = self._created_between(created_from, created_to)
+        # PO created at (EKKO-AEDAT), kept in n1 as yyyymmdd (RECORD_LAYOUT 15).
+        if po_created_from is not None:
+            extra.append(R.n1 >= kinds.date_number(po_created_from))
+        if po_created_to is not None:
+            extra.append(R.n1 <= kinds.date_number(po_created_to))
         # A line no reservation raised is NOT_TRACKED (ledger_compat.procurement_view).
         if has_reservation is True:
             extra.append(R.f2 != "NOT_TRACKED")
@@ -342,6 +348,7 @@ class SqlSnapshot:
         procurement_status=None, utilisation_status=None, delivery_status=None,
         has_reservation: bool | None = None, document: str | None = None,
         created_from: date | None = None, created_to: date | None = None,
+        po_created_from: date | None = None, po_created_to: date | None = None,
         limit=None, offset=0,
     ):
         """Newest first: by PR date, else first goods receipt (kinds.lledger's
@@ -351,6 +358,7 @@ class SqlSnapshot:
             plant=plant, material=material, oar_only=oar_only, procurement_status=procurement_status,
             utilisation_status=utilisation_status, delivery_status=delivery_status,
             has_reservation=has_reservation, created_from=created_from, created_to=created_to,
+            po_created_from=po_created_from, po_created_to=po_created_to,
         )
         numbers = document_numbers(document)
         if numbers:
@@ -367,6 +375,7 @@ class SqlSnapshot:
         procurement_status=None, utilisation_status=None, delivery_status=None,
         has_reservation: bool | None = None, document: str | None = None,
         created_from: date | None = None, created_to: date | None = None,
+        po_created_from: date | None = None, po_created_to: date | None = None,
     ) -> dict[str, Any]:
         """The procurement view's header: lines in total and by linkage status.
         The total is counted on its own, so a version built before linkage was
@@ -375,6 +384,7 @@ class SqlSnapshot:
             plant=plant, material=material, oar_only=oar_only, procurement_status=procurement_status,
             utilisation_status=utilisation_status, delivery_status=delivery_status,
             has_reservation=has_reservation, created_from=created_from, created_to=created_to,
+            po_created_from=po_created_from, po_created_to=po_created_to,
         )
         numbers = document_numbers(document)
         if numbers:
@@ -408,6 +418,7 @@ class SqlSnapshot:
         excluded_keys: set[Key] | None = None,
         created_from: date | None = None, created_to: date | None = None,
         required_from: date | None = None, required_to: date | None = None,
+        required_by_plan: tuple[set[Key], set[Key]] | None = None,
         limit=None, offset=0,
     ) -> tuple[list[tuple[ReservationLedgerEntry, str | None]], int]:
         """Ledger entries with their SGTXT. ``reservation_keys`` keeps only
@@ -417,14 +428,27 @@ class SqlSnapshot:
         ``lifecycle_status`` is one status or a set of them (any matches).
         ``created_from`` / ``created_to`` bound RESB-CRDAT (``d2``), inclusive;
         ``required_from`` / ``required_to`` bound the requirement date (``d1``).
+        ``required_by_plan`` is (assistant keys, those whose plan window is in
+        the range): Required at shows an assistant reservation's plan window,
+        so with it the date range keeps those by their window and checks
+        ``d1`` only on the rest (user review, 24 Dec 2026).
 
         Newest created first (10 Dec 2026), then newest reservation number;
         a reservation with no created date goes last."""
         extra = self._created_between(created_from, created_to)
+        by_date = []
         if required_from is not None:
-            extra.append(R.d1 >= required_from)
+            by_date.append(R.d1 >= required_from)
         if required_to is not None:
-            extra.append(R.d1 <= required_to)
+            by_date.append(R.d1 <= required_to)
+        if by_date and required_by_plan is not None and required_by_plan[0]:
+            assistant, in_window = required_by_plan
+            sap_dated = and_(self._without_reservation_keys(assistant, oar_only=oar_only), *by_date)
+            extra.append(
+                or_(sap_dated, self._only_reservation_keys(in_window, oar_only=oar_only)) if in_window else sap_dated
+            )
+        else:
+            extra.extend(by_date)
         if excluded_keys:
             extra.append(self._without_reservation_keys(excluded_keys, oar_only=oar_only))
         if lifecycle_status is not None and not isinstance(lifecycle_status, str):
@@ -478,6 +502,20 @@ class SqlSnapshot:
                 kept.append(row.rec_key)
         dropped = R.f2.notin_(numbers)
         return or_(dropped, R.rec_key.in_(kept)) if kept else dropped
+
+    def _only_reservation_keys(self, keys: set[Key], *, oar_only: bool):
+        """A clause keeping only these (reservation, item) pairs, by record
+        key (the record holds the reservation number, not the item)."""
+        numbers = sorted({number for number, _ in keys})
+        rows = self.db.execute(
+            select(R.rec_key, R.payload).where(*self._where(kinds.RLEDGER, oar_only=oar_only, extra=[R.f2.in_(numbers)]))
+        ).all()
+        kept = []
+        for row in rows:
+            entry = codec.decode(ReservationLedgerEntry, json.loads(row.payload))
+            if (entry.reservation_number, entry.reservation_item) in keys:
+                kept.append(row.rec_key)
+        return R.rec_key.in_(kept) if kept else false()
 
     def reservation_entries(self, reservation_number: str, reservation_item: str, *, oar_only=True):
         rows = self.db.execute(
@@ -631,11 +669,20 @@ class SqlSnapshot:
             )
         return items, total
 
-    def usage(self, *, plant=None, material=None, aging_band=None, oar_only=True, limit=None, offset=0):
-        """(key, series, stock, scope) per material-plant, most issued first."""
+    def usage(
+        self, *, plant=None, material=None, aging_band=None, oar_only=True, limit=None, offset=0,
+        excluded: Iterable[tuple[str, str]] = (),
+    ):
+        """(key, series, stock, scope) per material-plant, most issued first.
+        ``excluded`` (material, plant) pairs are left out -- VZI's internal
+        materials; a material is matched with and without its 18-digit padding."""
+        drop = [
+            and_(R.material.in_(sorted({m.lstrip("0") or m, m.zfill(18)})), R.plant == p) for m, p in excluded
+        ]
         rows, total = self._page(
             self._where(kinds.USAGE, plant=plant, material=material, oar_only=oar_only,
-                        f1=aging_band.upper() if aging_band else None),
+                        f1=aging_band.upper() if aging_band else None,
+                        extra=[not_(or_(*drop))] if drop else ()),
             [R.n1.desc(), R.material, R.plant], limit, offset,
             columns=(R.material, R.plant, R.f2, R.payload),
         )

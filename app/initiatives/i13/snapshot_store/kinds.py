@@ -82,7 +82,11 @@ from app.initiatives.i13.snapshot_store import codec
 #: for the Ledger tabs' created-date range.
 #: 14 (18 Dec 2026): grni keeps its due-for-issue date in d2 (plan date, else
 #: GR + 3 months), for the GR-not-issued ageing filter (user review).
-RECORD_LAYOUT = 14
+#: 15 (24 Dec 2026): lledger keeps PR created at (EBAN-BADAT) alone in d2 and
+#: PO created at (EKKO-AEDAT) in n1 as yyyymmdd, for separate PR / PO created
+#: at filters (user review). n1 rather than a new date column: the column
+#: needs no migration, so no screen breaks between deploy and alembic.
+RECORD_LAYOUT = 15
 
 WATCH = "watch"
 MOVEMENT = "movement"
@@ -195,24 +199,22 @@ def lledger(
     state, and the linkage status the header counts. ``sort_date`` -- the PR
     date (EBAN-BADAT), else the first goods receipt -- orders it newest first.
 
-    ``d2`` is when the line was created: its PR's date, or for a PO raised
-    without a PR the PO's (EKKO-AEDAT, ``po_created_on``) -- the created-date
-    range's column (:func:`line_created_on`)."""
+    ``d2`` is PR created at (EBAN-BADAT), on a line with a PR; ``n1`` is PO
+    created at (EKKO-AEDAT, ``po_created_on``) as yyyymmdd, on a line with a
+    PO (:func:`date_number`). Each is its own filter (24 Dec 2026)."""
     return Record(
         LLEDGER, e.material, e.plant, oar, _p(e), rec_key=e.ledger_id,
         f1=e.procurement_status.value, f2=procurement_view(e).utilisation_status.value, f3=delivery_state(e),
-        d1=sort_date or e.first_gr_date, d2=line_created_on(e, sort_date, po_created_on),
+        d1=sort_date or e.first_gr_date, d2=sort_date if e.pr_number else None,
+        n1=date_number(po_created_on) if e.po_number else None,
         text1=e.linkage_status.value,
     )
 
 
-def line_created_on(e: LegacyLedgerEntry, pr_date: date | None, po_date: date | None) -> date | None:
-    """A procurement line's created date: its PR's date (EBAN-BADAT) when it
-    has a PR, else its PO's (EKKO-AEDAT). A line with a PR but no PR date is
-    undated -- not dated by its PO, which came later."""
-    if e.pr_number:
-        return pr_date
-    return po_date if e.po_number else None
+def date_number(day: date | None) -> Decimal | None:
+    """A day as the number yyyymmdd, for a date kept in the numeric ``n1``:
+    numbers order and compare as the days do."""
+    return None if day is None else Decimal(day.year * 10000 + day.month * 100 + day.day)
 
 
 def chain(e: PartialLedgerEntry, oar: bool) -> Record:

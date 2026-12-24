@@ -930,6 +930,13 @@ class Settings(BaseSettings):
     # material-plant (the usage-pattern screens). Aging and 12-month
     # consumption read the full movement history regardless.
     i13_usage_history_months: int = 36
+    # Usage Pattern leaves out VZI's internal materials -- ores and
+    # concentrates, not spares (VZI's list, user review 24 Dec 2026).
+    # "plant:material" pairs, comma-separated; applied when served, no rebuild.
+    i13_usage_excluded_materials: str = (
+        "1300:2000000000,1300:2000000002,1300:3000000001,1300:3000000002,"
+        "1500:2000000104,1500:2000000111,1500:3000000052,1500:9000000290,1500:9000000450"
+    )
 
     # --- Initiative 08: the in-memory snapshot (app/initiatives/i8/service.py). ---
     i8_snapshot_warm_on_startup: bool = True

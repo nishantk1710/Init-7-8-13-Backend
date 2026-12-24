@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 from app.api.i13.deps import (
     CreatedRange,
     created_range,
+    po_created_range,
     mark_created_dates,
     page,
     snapshot_or_live,
@@ -218,12 +219,14 @@ def _created_in(
     *,
     plant: str | None,
     material: str | None,
+    po_created: CreatedRange | None = None,
 ) -> list[LegacyLedgerEntry]:
-    """The in-memory and live paths' created-date range: each line's PR date,
-    or its PO's for a PO raised without a PR (``kinds.line_created_on``, the
-    stored ``d2``). The in-memory snapshot holds both from its build; the
-    live path reads the PR and PO rows for the same plant and material."""
-    if not created:
+    """The in-memory and live paths' PR created at (the PR's date, stored in
+    ``d2``) and PO created at (the PO's, stored in ``n1``) ranges. The
+    in-memory snapshot holds both from its build; the live path reads the PR
+    and PO rows for the same plant and material."""
+    po_created = po_created or CreatedRange()
+    if not created and not po_created:
         return entries
     if snapshot is not None:
         pr = snapshot.pr_details_for((e.pr_number, e.pr_item) for e in entries if e.pr_number and e.pr_item)
@@ -233,14 +236,15 @@ def _created_in(
         pr = pr_details_by_line(repo.get_purchase_requisitions(material=material, plant=plant))
         po = po_details_by_line(repo.get_purchase_order_items(material=material, plant=plant))
 
-    def created_on(e: LegacyLedgerEntry):
-        pr_found = pr.get((e.pr_number, e.pr_item))
-        po_found = po.get((e.po_number, e.po_item))
-        return kinds.line_created_on(
-            e, pr_found.created_on if pr_found else None, po_found.created_on if po_found else None
-        )
+    def pr_created_on(e: LegacyLedgerEntry):
+        found = pr.get((e.pr_number, e.pr_item)) if e.pr_number else None
+        return found.created_on if found else None
 
-    return [e for e in entries if created.holds(created_on(e))]
+    def po_created_on(e: LegacyLedgerEntry):
+        found = po.get((e.po_number, e.po_item)) if e.po_number else None
+        return found.created_on if found else None
+
+    return [e for e in entries if created.holds(pr_created_on(e)) and po_created.holds(po_created_on(e))]
 
 
 def _unstored_entries(
@@ -276,14 +280,16 @@ def list_ledger_entries(
     limit: int = Query(100, ge=1, le=1000, description="Not in the original contract -- see module docstring."),
     offset: int = Query(0, ge=0),
     created: CreatedRange = Depends(created_range),
+    po_created: CreatedRange = Depends(po_created_range),
     db: Session = Depends(get_db),
     snapshot: I13Snapshot | SqlSnapshot | None = Depends(snapshot_or_live),
 ) -> list[UtilisationLedgerEntryResponse]:
     """Procurement lines, filtered and paged over the whole ledger. On the
     stored snapshot they come newest first (PR date, else first goods
     receipt); the in-memory and live paths keep build order.
-    ``created_from`` / ``created_to`` keep the lines created in that range:
-    the PR's date, or the PO's for a PO raised without a PR."""
+    ``created_from`` / ``created_to`` keep the lines whose PR was created in
+    that range (EBAN-BADAT); ``po_created_from`` / ``po_created_to`` those
+    whose PO was (EKKO-AEDAT). A line without that document matches neither."""
     filters = dict(
         procurement_status=procurement_status, utilisation_status=utilisation_status,
         delivery_status=delivery_status, has_reservation=has_reservation, document=document,
@@ -291,7 +297,8 @@ def list_ledger_entries(
     if isinstance(snapshot, SqlSnapshot):
         rows, total = snapshot.legacy_ledger(
             plant=plant, material=material, oar_only=not include_out_of_scope, limit=limit, offset=offset,
-            created_from=created.start, created_to=created.end, **filters,
+            created_from=created.start, created_to=created.end,
+            po_created_from=po_created.start, po_created_to=po_created.end, **filters,
         )
         response.headers["X-Total-Count"] = str(total)
         mark_created_dates(response, snapshot, kinds.LLEDGER, created)
@@ -306,7 +313,7 @@ def list_ledger_entries(
             ),
             plant=plant, material=material, **filters,
         ),
-        created, plant=plant, material=material,
+        created, plant=plant, material=material, po_created=po_created,
     )
     return _with_line_details(
         [
@@ -328,6 +335,7 @@ def count_ledger_entries(
     document: str | None = _STATUS_FILTERS["document"],
     include_out_of_scope: bool = Query(False, description="See /ledger."),
     created: CreatedRange = Depends(created_range),
+    po_created: CreatedRange = Depends(po_created_range),
     db: Session = Depends(get_db),
     snapshot: I13Snapshot | SqlSnapshot | None = Depends(snapshot_or_live),
 ) -> LedgerCountsResponse:
@@ -341,7 +349,8 @@ def count_ledger_entries(
         return LedgerCountsResponse(
             **snapshot.legacy_ledger_counts(
                 plant=plant, material=material, oar_only=not include_out_of_scope,
-                created_from=created.start, created_to=created.end, **filters,
+                created_from=created.start, created_to=created.end,
+                po_created_from=po_created.start, po_created_to=po_created.end, **filters,
             )
         )
     entries = _created_in(
@@ -352,7 +361,7 @@ def count_ledger_entries(
             ),
             plant=plant, material=material, **filters,
         ),
-        created, plant=plant, material=material,
+        created, plant=plant, material=material, po_created=po_created,
     )
     by_linkage = Counter(e.linkage_status.value for e in entries)
     return LedgerCountsResponse(total=len(entries), by_linkage_status=dict(by_linkage))
