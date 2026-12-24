@@ -46,6 +46,14 @@ PLANT = "Plant"
 MRP_TYPE = "MRP Type"
 CRITICALITY = "Criticality"
 CONSUMPTION = "Consumption (12 Month)"
+CONSUMPTION_MONTHS = (6, 12, 24)
+"""The windows the export offers for the Consumption column; 12 is the page's own."""
+CONSUMPTION_6 = "Consumption (6 Month)"
+CONSUMPTION_24 = "Consumption (24 Month)"
+_CONSUMPTION_BY_MONTHS = {6: CONSUMPTION_6, 12: CONSUMPTION, 24: CONSUMPTION_24}
+CONSUMPTION_UNIT = "_consumption_unit"
+"""Not a column: a row mapping may carry the SAP base unit of its Consumption figure under this key. The cell stays a
+number (Excel can sort and sum it) and shows the unit through its number format, so ``104500`` reads ``104,500 KG``."""
 RECOMMENDATION_TYPE = "Recommendation Type"
 CONVERSION_ELIGIBILITY = "Conversion Eligibility"
 CONFIDENCE = "Confidence"
@@ -133,9 +141,23 @@ def confidence_label(code: str | None) -> str | None:
     return code.strip().capitalize() if code and code.strip() else None
 
 
+def consumption_column(months: int = 12) -> str:
+    """The header of the Consumption column for a window of ``months`` (6, 12 or 24)."""
+    try:
+        return _CONSUMPTION_BY_MONTHS[months]
+    except KeyError:
+        raise ValueError(f"consumption window must be one of {CONSUMPTION_MONTHS}, not {months}") from None
+
+
+def with_consumption_window(columns: Sequence[str], months: int = 12) -> tuple[str, ...]:
+    """``columns`` with the Consumption column named for a window of ``months``."""
+    label = consumption_column(months)
+    return tuple(label if name == CONSUMPTION else name for name in columns)
+
+
 # --- Workbook ------------------------------------------------------------------------------------------------------
 
-_QUANTITY_COLUMNS = frozenset({CONSUMPTION, CURRENT_ROP, CURRENT_MAX, RECOMMENDED_ROP, RECOMMENDED_MAX})
+_QUANTITY_COLUMNS = frozenset({CONSUMPTION, CONSUMPTION_6, CONSUMPTION_24, CURRENT_ROP, CURRENT_MAX, RECOMMENDED_ROP, RECOMMENDED_MAX})
 _MONEY_COLUMNS = frozenset({UNIT_PRICE, VALUE_CHANGE})
 _WIDTHS = {
     MATERIAL: 18,
@@ -144,6 +166,8 @@ _WIDTHS = {
     MRP_TYPE: 10,
     CRITICALITY: 12,
     CONSUMPTION: 22,
+    CONSUMPTION_6: 22,
+    CONSUMPTION_24: 22,
     RECOMMENDATION_TYPE: 20,
     CONVERSION_ELIGIBILITY: 14,
     CONFIDENCE: 12,
@@ -167,8 +191,11 @@ EMPTY = "null"
 """What a cell with no value reads, so a missing figure is never mistaken for a blank the reader forgot to fill."""
 
 
-def _quantity_format(value: Decimal | int | float) -> str:
-    return _WHOLE_FORMAT if value == int(value) else _FRACTION_FORMAT
+def _quantity_format(value: Decimal | int | float, unit: str | None = None) -> str:
+    base = _WHOLE_FORMAT if value == int(value) else _FRACTION_FORMAT
+    # The unit is literal text in the number format; a quote or backslash would end or escape it.
+    literal = re.sub(r'["\\;]', "", unit or "").strip()
+    return f'{base} "{literal}"' if literal else base
 _HEADER_FONT = Font(bold=True, color="FFFFFF")
 _HEADER_FILL = PatternFill("solid", fgColor="1F3864")
 _HEADER_BORDER = Border(bottom=Side(style="thin", color="808080"))
@@ -233,7 +260,7 @@ def write_sheet(
                 # A text cell is always text: openpyxl would turn a leading "=" into a formula.
                 cell.data_type = "s"
             elif name in quantities:
-                cell.number_format = _quantity_format(value)
+                cell.number_format = _quantity_format(value, row.get(CONSUMPTION_UNIT) if name in _CONSUMPTION_BY_MONTHS.values() else None)
             elif name in money:
                 cell.number_format = _MONEY_FORMAT
         for column in wrapped:

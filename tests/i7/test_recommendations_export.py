@@ -93,6 +93,49 @@ def test_quantities_and_money_are_real_numbers_and_a_missing_one_reads_null_not_
     assert row["Value Change"].value == -375.75
 
 
+def test_consumption_shows_its_unit_but_stays_a_number():
+    from app.initiatives.i7.reporting.recommendations_export import CONSUMPTION_UNIT
+
+    sheet = load_workbook(
+        build_recommendations_workbook(
+            [
+                _row(**{"Consumption (12 Month)": Decimal("104500"), CONSUMPTION_UNIT: "KG"}),
+                _row(**{"Consumption (12 Month)": Decimal("2.5"), CONSUMPTION_UNIT: 'E"A'}),
+                _row(**{"Consumption (12 Month)": Decimal("9")}),
+            ]
+        )
+    )[SHEET_NAME]
+    column = STOCK_ITEM_COLUMNS.index("Consumption (12 Month)") + 1
+    cells = [sheet.cell(row=r, column=column) for r in (2, 3, 4)]
+    assert [c.value for c in cells] == [104500, 2.5, 9]  # still numbers: sortable and summable
+    assert cells[0].number_format == '#,##0 "KG"'
+    assert cells[1].number_format == '#,##0.### "EA"'  # a quote in the unit cannot break the format
+    assert cells[2].number_format == "#,##0"  # no unit known: as before
+    assert CONSUMPTION_UNIT not in [c.value for c in sheet[1]]  # the unit is not a column
+
+
+@pytest.mark.parametrize("months,header", [(6, "Consumption (6 Month)"), (12, "Consumption (12 Month)"), (24, "Consumption (24 Month)")])
+def test_the_consumption_column_is_named_for_the_chosen_window(months, header):
+    from app.initiatives.i7.reporting.recommendations_export import consumption_column, with_consumption_window
+
+    assert consumption_column(months) == header
+    columns = with_consumption_window(STOCK_ITEM_COLUMNS, months)
+    assert columns.index(header) == STOCK_ITEM_COLUMNS.index("Consumption (12 Month)")  # same place in the layout
+    assert len(columns) == len(STOCK_ITEM_COLUMNS)
+    sheet = load_workbook(
+        build_recommendations_workbook([_row(**{header: Decimal("40")})], columns)
+    )[SHEET_NAME]
+    assert [c.value for c in sheet[1]][columns.index(header)] == header
+    assert sheet.cell(row=2, column=columns.index(header) + 1).value == 40
+
+
+def test_only_6_12_and_24_months_are_offered():
+    from app.initiatives.i7.reporting.recommendations_export import consumption_column
+
+    with pytest.raises(ValueError):
+        consumption_column(18)
+
+
 def test_a_whole_quantity_has_no_trailing_decimal_point():
     """``#,##0.###`` shows 1 as "1." in Excel; a whole number gets ``#,##0``, a fraction keeps its decimals."""
     row = _cells(_sheet([_row(**{"Current ROP (SAP)": Decimal("1.000"), "Recommended ROP": Decimal("2.5")})]))
@@ -186,6 +229,15 @@ def test_a_stock_item_row():
     assert (row["MRP Type"], row["Currency"], row["Unit Price"]) == ("V1", "ZAR", Decimal("100"))
     assert (row["Value Change"], row["Value Change Type"]) == (Decimal("-400"), "Release value")
     assert row["Reason"] == "- Forecast demand is 2 a month."
+
+
+def test_the_row_keys_its_consumption_by_the_window_and_carries_the_unit():
+    row = export_row(
+        _rec(), description="Bearing", mrp_type="V1", currency="ZAR", value_change=None, counted="Yes",
+        consumption=Decimal("30"), consumption_unit="EA", consumption_months=24,
+    )
+    assert row["Consumption (24 Month)"] == Decimal("30") and "Consumption (12 Month)" not in row
+    assert row["_consumption_unit"] == "EA"
 
 
 def test_an_oar_row_carries_its_verdict_and_the_panel_reason():

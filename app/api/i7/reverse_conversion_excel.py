@@ -11,7 +11,7 @@ machinery (a test pins it), and the flag needs the recommendation table and the 
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
@@ -120,6 +120,10 @@ def export_reverse_recommendations_excel(
     criticality: str | None = None,
     lead_time_bucket: LeadTimeBucket | None = None,
     search: Annotated[str | None, Query(max_length=100)] = None,
+    consumption_months: Annotated[
+        Literal[6, 12, 24],
+        Query(description="The window of the Consumption column in the file, in months (6, 12 or 24)."),
+    ] = 12,
 ) -> Response:
     filters = _filters(category, plant, reason, criticality, lead_time_bucket, search, confidence, eligibility)
     rows = apply_filters(report.rows, filters)
@@ -128,7 +132,7 @@ def export_reverse_recommendations_excel(
         session,
         [(row.material, row.plant) for row in rows],
         window_end=report.anchor.month,
-        months=report.policy.window_months,
+        months=consumption_months,
     )
     workbook = rows_to_xlsx(
         rows,
@@ -136,6 +140,8 @@ def export_reverse_recommendations_excel(
         report.policy,
         counted_labels(session, rows),
         {key: window.quantity for key, window in used.items()},
+        {key: window.unit_of_measure for key, window in used.items()},
+        consumption_months,
     )
     filename = f"i7-stock-item-to-oar-{report.anchor.month:%Y-%m}.xlsx"
     return Response(
