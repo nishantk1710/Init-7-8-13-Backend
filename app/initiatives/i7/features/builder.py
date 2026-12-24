@@ -26,7 +26,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Iterator
 
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -55,6 +55,7 @@ from app.initiatives.i7.features.oar_scope import assess_oar_scope
 from app.initiatives.i7.features.statistics import demand_statistics
 from app.initiatives.i7.policy import PolicyDocument
 from app.models.i7_features import DecliningDemandEvaluation, FeatureBuildRun, MaterialFeature
+from app.shared.material_scope.vzi_internal import is_vzi_internal, vzi_internal_condition, vzi_internal_materials
 from app.models.i7_staging import StagedConsumption, StagedIssueLine, StagingRun
 
 logger = logging.getLogger(__name__)
@@ -702,6 +703,25 @@ def build_features(policy: PolicyDocument | None = None) -> FeatureBuildResult:
             attribute_rows = session.execute(
                 text(_ATTRIBUTE_SQL), {"not_deleted": False}
             ).all()
+            # VZI's internal materials (ores and concentrates, ``VZI_INTERNAL_EXCLUDED_MATERIALS``) are never built, so no
+            # ROP, max stock, OAR size or Stock Item to OAR is worked out for them, and they cannot lend a value as an OAR
+            # donor: every later stage starts from this table. ``i7_material_feature`` is upserted by material-plant and
+            # nothing else removes a row, so one written before the exclusion is deleted here too.
+            vzi_internal = vzi_internal_materials()
+            if vzi_internal:
+                attribute_rows = [
+                    r for r in attribute_rows
+                    if not is_vzi_internal(r.sap_material_number, r.sap_plant_code, vzi_internal)
+                ]
+                purged = session.execute(
+                    delete(MaterialFeature).where(
+                        vzi_internal_condition(MaterialFeature.sap_material_number, MaterialFeature.sap_plant_code)
+                    )
+                ).rowcount
+                logger.info(
+                    "feature run %d: %d VZI internal material-plant(s) left out, %d stored feature row(s) removed",
+                    run_id, len(vzi_internal), purged or 0,
+                )
             # A creation date shared by a batch of materials is a migration date, not an age (oar_window.effective_window).
             suspect_ersda = oar_window.suspect_ersda_dates(
                 ((r.sap_material_number, r.material_created_on) for r in attribute_rows),
