@@ -139,9 +139,46 @@ def test_the_saved_rows_are_written_once(q4_closed):
     with q4_closed() as session:
         first = sorted(session.execute(select(QuarterlyReportMaterial.id)).scalars())
     next_quarter_happens(q4_closed)
-    finalise_q4(q4_closed, date(2026, 12, 3))  # even a forced save of the final report does not rewrite them
+    finalise_q4(q4_closed, date(2026, 12, 3))  # a forced save of the final report is refused, so nothing is rewritten
     with q4_closed() as session:
         assert sorted(session.execute(select(QuarterlyReportMaterial.id)).scalars()) == first
+
+
+def test_a_final_report_is_never_overwritten_by_a_later_save(q4_closed):
+    """A direct save (or a request that raced past the API/CLI's is_final check) must not replace the final report with
+    one recomputed after the next quarter's events, nor flip it to FAILED while its saved lists stay."""
+    from app.initiatives.i7.reporting.repository import get_report
+
+    with q4_closed() as session:
+        row = get_report(session, Q4)
+        before = (row.generated_at, row.report_json, row.status, row.materials_frozen_at, row.reverse_frozen_at)
+    next_quarter_happens(q4_closed)  # a Q1 2027 adoption lands after Q4 closed
+    finalise_q4(q4_closed, date(2027, 1, 20))  # ...and someone saves Q4 again, as COMPLETED
+    with q4_closed() as session:
+        report = generate_quarterly_report(session, Q4, today=date(2027, 1, 20), generated_at=datetime(2027, 1, 20, tzinfo=UTC))
+        save_report(session, Q4, report, status="FAILED", error="boom")  # and as FAILED
+        session.commit()
+    with q4_closed() as session:
+        row = get_report(session, Q4)
+        assert (row.generated_at, row.report_json, row.status, row.materials_frozen_at, row.reverse_frozen_at) == before
+        assert row.error is None
+
+
+def test_a_non_final_report_is_still_overwritten_by_a_new_save(factory):
+    """The guard is for FINAL reports only: one generated before the quarter closed is refreshed as before."""
+    from app.initiatives.i7.reporting.repository import get_report
+
+    with factory() as session:
+        session.add(rec("A", at(2026, 10, 10), status="PENDING_APPROVAL"))
+        session.commit()
+    finalise_q4(factory, date(2026, 11, 15))  # the quarter is still open: not final
+    with factory() as session:
+        first = get_report(session, Q4).generated_at
+    finalise_q4(factory, date(2026, 11, 20))
+    with factory() as session:
+        row = get_report(session, Q4)
+        assert row.generated_at > first
+        assert row.materials_frozen_at is None
 
 
 def test_a_report_still_in_progress_reads_the_live_lists(client, factory):
