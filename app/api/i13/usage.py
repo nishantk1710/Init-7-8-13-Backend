@@ -23,6 +23,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from app.api.i13.deps import page, require_snapshot, with_material_names
+from app.core.config import get_settings
 from app.initiatives.i13 import grni_ageing
 from app.initiatives.i13.config import I13Config, get_i13_config
 from app.initiatives.i13.snapshot import GrniEntry, I13Snapshot, MonthlyConsumption
@@ -193,6 +194,20 @@ def _stored_usage_response(row, watch, months: tuple[str, ...]) -> UsagePatternR
     )
 
 
+def usage_excluded() -> frozenset[tuple[str, str]]:
+    """``I13_USAGE_EXCLUDED_MATERIALS`` as (material, plant) pairs."""
+    pairs = set()
+    for item in get_settings().i13_usage_excluded_materials.split(","):
+        plant, _, material = item.strip().partition(":")
+        if plant and material:
+            pairs.add((material.strip(), plant.strip()))
+    return frozenset(pairs)
+
+
+def _is_excluded(key: tuple[str, str], excluded: frozenset[tuple[str, str]]) -> bool:
+    return (key[0].lstrip("0") or key[0], key[1]) in {(m.lstrip("0") or m, p) for m, p in excluded}
+
+
 @router.get("/usage-patterns", response_model=list[UsagePatternResponse])
 @with_material_names()
 def list_usage_patterns(
@@ -210,12 +225,14 @@ def list_usage_patterns(
 
     ``X-I13-History-Months`` names the first and last month the delivered
     movement history covers (e.g. ``2025-08..2026-08``). From the SQL store,
-    the last ``I13_USAGE_HISTORY_MONTHS`` of it.
+    the last ``I13_USAGE_HISTORY_MONTHS`` of it. VZI's internal materials
+    (``I13_USAGE_EXCLUDED_MATERIALS``) are left out.
     """
+    excluded = usage_excluded()
     if isinstance(snapshot, SqlSnapshot):
         rows, total = snapshot.usage(
             plant=plant, material=material, aging_band=aging_band, oar_only=not include_out_of_scope,
-            limit=limit, offset=offset,
+            limit=limit, offset=offset, excluded=excluded,
         )
         response.headers["X-Total-Count"] = str(total)
         months = snapshot.history_months
@@ -230,6 +247,7 @@ def list_usage_patterns(
         if (not plant or key[1] == plant)
         and (not material or key[0] == material)
         and (include_out_of_scope or snapshot.scope_of(*key) is MaterialScope.OAR)
+        and not _is_excluded(key, excluded)
         and (
             wanted_band is None
             or ((w := snapshot.watch.get(key)) is not None and w.aging_band.value == wanted_band)

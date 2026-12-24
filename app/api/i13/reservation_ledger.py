@@ -79,6 +79,25 @@ def issued_before_history(entry: ReservationLedgerEntry, history_start: date | N
     )
 
 
+def window_in_range(window: tuple[date | None, date | None] | None, wanted: CreatedRange) -> bool:
+    """Whether a plan's consumption window touches the Required at range
+    (user review, 24 Dec 2026): Required at shows an assistant reservation's
+    window, so the filter matches what the column shows. A plan with no
+    window, or no plan, is never in a range."""
+    if window is None:
+        return False
+    start, end = window[0] or window[1], window[1] or window[0]
+    if start is None or end is None:
+        return False
+    return (wanted.end is None or start <= wanted.end) and (wanted.start is None or end >= wanted.start)
+
+
+def _in_required_window(db: Session, sessions: Mapping[tuple[str, str], str], wanted: CreatedRange) -> set[tuple[str, str]]:
+    """The assistant reservations whose plan window is in the range."""
+    windows = session_plan_windows(db, set(sessions.values()))
+    return {key for key, sid in sessions.items() if window_in_range(windows.get(sid), wanted)}
+
+
 def _session_links(db: Session) -> tuple[dict[tuple[str, str], str], dict[str, str], dict[str, str]]:
     """Reservation -> linked session (by SGTXT), and how each linked session is
     quoted on screen, plus the name in each session's Requester box. The link
@@ -209,6 +228,7 @@ def live_reservation_ledger(
             excluded_keys=ai_keys if ai is False and keys is None else None,
             created_from=created.start, created_to=created.end,
             required_from=required.start, required_to=required.end,
+            required_by_plan=(ai_keys, _in_required_window(db, sessions, required)) if required else None,
             limit=limit, offset=offset,
         )
         response.headers["X-Total-Count"] = str(total)
@@ -264,7 +284,16 @@ def live_reservation_ledger(
     if created:
         entries = [e for e in entries if created.holds(e.created_on)]
     if required:
-        entries = [e for e in entries if required.holds(e.requirement_date)]
+        in_window = _in_required_window(db, sessions, required)
+        entries = [
+            e
+            for e in entries
+            if (
+                (e.reservation_number, e.reservation_item) in in_window
+                if (e.reservation_number, e.reservation_item) in ai_keys
+                else required.holds(e.requirement_date)
+            )
+        ]
     # Newest created first, as the stored snapshot orders it.
     entries = newest_created_first(entries)
     # The in-memory snapshot holds the same history start; the live path does not know it.

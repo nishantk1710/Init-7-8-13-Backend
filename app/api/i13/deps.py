@@ -31,7 +31,8 @@ SNAPSHOT_RETRY_AFTER_SECONDS = 10
 class CreatedRange:
     """The Ledger tabs' created-date range (10 Dec 2026), both ends inclusive:
     RESB-CRDAT on the Reservations tab; on Procurement lines the PR's date
-    (EBAN-BADAT), or the PO's (EKKO-AEDAT) for a PO raised without a PR."""
+    (EBAN-BADAT) -- PR created at. Since 24 Dec 2026 the PO's date (EKKO-AEDAT)
+    is its own range (:func:`po_created_range`), so a direct PO has no PR date."""
 
     start: date | None = None
     end: date | None = None
@@ -69,6 +70,18 @@ def required_range(
     if required_from is not None and required_to is not None and required_from > required_to:
         raise HTTPException(status_code=422, detail="required_from is after required_to")
     return CreatedRange(required_from, required_to)
+
+
+def po_created_range(
+    po_created_from: date | None = Query(None, description="PO created (EKKO-AEDAT) on or after this day (YYYY-MM-DD)."),
+    po_created_to: date | None = Query(None, description="PO created (EKKO-AEDAT) on or before this day (YYYY-MM-DD)."),
+) -> CreatedRange:
+    """``?po_created_from=`` / ``?po_created_to=``: Procurement lines' PO
+    created at, kept apart from the PR's (user review, 24 Dec 2026). A line
+    with no PO is never in the range; **422** the wrong way round."""
+    if po_created_from is not None and po_created_to is not None and po_created_from > po_created_to:
+        raise HTTPException(status_code=422, detail="po_created_from is after po_created_to")
+    return CreatedRange(po_created_from, po_created_to)
 
 
 #: Says, on a stored-snapshot answer to a created-date range, whether the
