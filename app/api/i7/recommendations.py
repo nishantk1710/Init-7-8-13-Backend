@@ -714,7 +714,7 @@ def summaries_for(session: Session, rows: list[Recommendation]) -> list[Recommen
 
 
 def _consumption_12m_for(
-    session: Session, rows: list[Recommendation], months: int = consumption_summary.WINDOW_MONTHS
+    session: Session, rows: list[Recommendation]
 ) -> dict[tuple[str, str], ConsumptionWindowInfo]:
     """The Consumption (12M) figures of every row of the page, in one staging query. Empty when there is no usable
     consumption window, so each row says the figures are not available instead of showing a zero."""
@@ -727,9 +727,7 @@ def _consumption_12m_for(
         keys = {(row.sap_material_number, row.sap_plant_code) for row in rows}
         return {
             key: ConsumptionWindowInfo.from_window(window)
-            for key, window in consumption_summary.window_consumption_for(
-                session, keys, window_end=window_end, months=months
-            ).items()
+            for key, window in consumption_summary.window_consumption_for(session, keys, window_end=window_end).items()
         }
     except SQLAlchemyError:
         # The column is a nicety on the list: staged consumption that cannot be read must not take the list down. The
@@ -989,10 +987,6 @@ def export_recommendations(
     has_recommended: bool | None = None,
     adopted_in_sap: bool | None = None,
     value_change: ValueChange | None = None,
-    consumption_months: Annotated[
-        Literal[6, 12, 24],
-        Query(description="The window of the Consumption column in the file, in months (6, 12 or 24)."),
-    ] = 12,
 ) -> Response:
     # The same narrowing as the list, so the file is exactly the rows the table's filters select
     # (all pages of them), in the table's default order: newest first.
@@ -1026,11 +1020,8 @@ def export_recommendations(
     # kinds) gets the conversion layout, which adds Conversion Eligibility and Confidence.
     stock_item_only = demand_type in STOCK_ITEM_VIEW_TYPES or is_oar is False
     columns = recommendations_export.STOCK_ITEM_COLUMNS if stock_item_only else recommendations_export.OAR_COLUMNS
-    columns = recommendations_export.with_consumption_window(columns, consumption_months)
 
-    workbook = recommendations_export.build_recommendations_workbook(
-        export_rows_for(session, ids, consumption_months), columns
-    )
+    workbook = recommendations_export.build_recommendations_workbook(export_rows_for(session, ids), columns)
     view = "stock-item" if stock_item_only else ("oar-to-stock-item" if demand_type == "oar" or is_oar else "all")
     return Response(
         content=workbook.getvalue(),
@@ -1039,7 +1030,7 @@ def export_recommendations(
     )
 
 
-def export_rows_for(session: Session, ids: list[int], consumption_months: int = 12):
+def export_rows_for(session: Session, ids: list[int]):
     """The Excel export's rows for the recommendations ``ids``, in that order, keyed by column name -- the
     Recommendations page's export and the quarterly report's Recommendations sheets share them."""
     counted_rule = counted_in_working_capital(load_active(session))
@@ -1073,7 +1064,7 @@ def export_rows_for(session: Session, ids: list[int], consumption_months: int = 
                 ).where(StagedMaterialPlant.sap_material_number.in_(sorted({row.sap_material_number for row in loaded.values()})))
             )
         }
-        consumption = _consumption_12m_for(session, list(loaded.values()), consumption_months)
+        consumption = _consumption_12m_for(session, list(loaded.values()))
         for row_id in chunk_ids:
             row = loaded.get(row_id)
             if row is None:
@@ -1103,7 +1094,6 @@ def export_rows_for(session: Session, ids: list[int], consumption_months: int = 
                 consumption_unit=(
                     found.unit_of_measure if (found := consumption.get((row.sap_material_number, row.sap_plant_code))) else None
                 ),
-                consumption_months=consumption_months,
             )
 
 
@@ -1134,7 +1124,6 @@ def export_row(
     counted: str,
     consumption: Decimal | None = None,
     consumption_unit: str | None = None,
-    consumption_months: int = 12,
 ) -> dict[str, object]:
     """One Excel row, keyed by ``recommendations_export`` column name. A quantity with no value stays None."""
     columns = recommendations_export
@@ -1146,7 +1135,7 @@ def export_row(
         columns.CRITICALITY: _CRITICALITY_LEVELS.get(row.criticality or "", "Low"),
         # Units used in the latest 12 months (net of reversals), the page's Consumption (12 Month) column; None when
         # there is no usable consumption window.
-        columns.consumption_column(consumption_months): consumption,
+        columns.CONSUMPTION: consumption,
         columns.CONSUMPTION_UNIT: consumption_unit,
         columns.RECOMMENDATION_TYPE: columns.TYPE_OAR_TO_STOCK_ITEM if row.is_oar else columns.TYPE_STOCK_ITEM,
         # Only an OAR material has a conversion verdict and a confidence; a stock item leaves both empty.

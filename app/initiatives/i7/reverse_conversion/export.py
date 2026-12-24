@@ -160,8 +160,7 @@ def _release(row: RecommendationRow) -> Decimal | None:
 
 
 def excel_row(
-    row: RecommendationRow, counted: str, consumption: Decimal | None = None, consumption_unit: str | None = None,
-    consumption_months: int = 12,
+    row: RecommendationRow, counted: str, consumption: Decimal | None = None, consumption_unit: str | None = None
 ) -> dict[str, object]:
     """One Excel row, keyed by column name. ``consumption`` is the units used in the rule's latest 12 months (None when
     it could not be read, which the sheet shows as "null")."""
@@ -173,7 +172,7 @@ def excel_row(
         layout.PLANT: row.plant,
         layout.MRP_TYPE: row.mrp_type,
         layout.CRITICALITY: row.criticality,
-        layout.consumption_column(consumption_months): consumption,
+        layout.CONSUMPTION: consumption,
         layout.CONSUMPTION_UNIT: consumption_unit,
         layout.RECOMMENDATION_TYPE: layout.TYPE_STOCK_ITEM_TO_OAR,
         layout.CONVERSION_ELIGIBILITY: layout.ELIGIBLE if eligible else layout.NOT_ELIGIBLE,
@@ -199,7 +198,6 @@ def rows_to_xlsx(
     counted: Mapping[tuple[str, str], str],
     consumption: Mapping[tuple[str, str], Decimal] | None = None,
     consumption_units: Mapping[tuple[str, str], str | None] | None = None,
-    consumption_months: int = 12,
 ) -> io.BytesIO:
     """The recommendations as one Excel workbook, positioned at 0.
 
@@ -212,10 +210,9 @@ def rows_to_xlsx(
                 counted.get((row.material, row.plant), "No"),
                 (consumption or {}).get((row.material, row.plant)),
                 (consumption_units or {}).get((row.material, row.plant)),
-                consumption_months,
             )
             for row in rows
         ),
-        layout.with_consumption_window(EXCEL_COLUMNS, consumption_months),
+        EXCEL_COLUMNS,
         EXCEL_SHEET,
     )
