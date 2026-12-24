@@ -44,6 +44,7 @@ from app.models.i7_features import MaterialFeature
 from app.models.i7_recommendation import Recommendation
 from app.models.i7_staging import StagedStock
 from app.models.i7_stockout_risk import StockoutRiskInput
+from app.shared.material_scope.vzi_internal import not_vzi_internal
 
 
 # The ZMM065 tier behind each named display level -- the same table as app/api/i7/recommendations.py's
@@ -173,6 +174,8 @@ def stockout_risk_counts(
     # anchor the table was built with, so a changed setting that has not been rebuilt never mislabels
     # the figures.
     source = source.where(usage.last_issue_date >= as_of - timedelta(days=formulas.lookback_days))
+    # A row written before the exclusion is not counted (the rebuild also leaves them out).
+    source = source.where(not_vzi_internal(usage.sap_material_number, usage.sap_plant_code))
     if plant is not None:
         source = source.where(usage.sap_plant_code == plant)
     if material is not None:

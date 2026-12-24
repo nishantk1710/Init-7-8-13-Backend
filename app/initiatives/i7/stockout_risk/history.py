@@ -34,6 +34,7 @@ from app.initiatives.i7.adapters.validation import clean, parse_date, parse_deci
 from app.initiatives.i7.kpi_formulas.resolved import load_active
 from app.initiatives.i7.stockout_risk import CONSUMPTION_WINDOW_DAYS, window_start
 from app.models.i7_stockout_risk import StockoutRiskInput
+from app.shared.material_scope.vzi_internal import is_vzi_internal, vzi_internal_materials
 
 logger = logging.getLogger(__name__)
 
@@ -172,6 +173,8 @@ def build_stockout_risk_input(
         window_days=window_days,
     )
 
+    # VZI's internal materials are not spares: they get no usage row, so the card does not count them.
+    internal = vzi_internal_materials()
     session.execute(delete(StockoutRiskInput))
     rows = [
         {
@@ -183,6 +186,7 @@ def build_stockout_risk_input(
             "window_days": window_days,
         }
         for (material, plant), facts in sorted(result.facts.items())
+        if not is_vzi_internal(material, plant, internal)
     ]
     for start in range(0, len(rows), INSERT_BATCH):
         session.execute(StockoutRiskInput.__table__.insert(), rows[start : start + INSERT_BATCH])

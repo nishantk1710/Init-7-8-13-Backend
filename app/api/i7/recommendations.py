@@ -35,6 +35,7 @@ from app.models.i7_features import DecliningDemandEvaluation
 from app.models.i7_forecast import Forecast, ForecastBacktestPath, ForecastRun
 from app.models.i7_oar import OarDonorExclusion, OarNeighbour
 from app.models.i7_recommendation import ApprovalLedgerEntry, Recommendation, SapAdoptionResult, not_superseded
+from app.shared.material_scope.vzi_internal import not_vzi_internal
 from app.models.i7_staging import StagedMaterial, StagedMaterialPlant
 from app.shared.search_words import search_words
 from app.schemas.i7.consumption import ConsumptionWindowInfo
@@ -294,9 +295,11 @@ def _listed_in_app(*, include_cold_start: bool = False):
     releases the capital held at the reorder point SAP already has, which needs no demand history, so a cold-start
     material that is eligible to convert counts there as it does on the Min-Max to OAR page. Every other view
     (Stock item, OAR to Stock item, the reports) still leaves cold start out."""
+    # VZI's internal materials are never listed, whatever a row written before the exclusion says.
+    internal = not_vzi_internal(Recommendation.sap_material_number, Recommendation.sap_plant_code)
     if include_cold_start:
-        return and_(_not_smooth(), history_visible())
-    return and_(_not_smooth(), history_visible(), _not_cold_start())
+        return and_(internal, _not_smooth(), history_visible())
+    return and_(internal, _not_smooth(), history_visible(), _not_cold_start())
 
 
 def _not_cold_start():
@@ -653,7 +656,7 @@ def _latest_only(statement: Select) -> Select:
     # the real table). The summary endpoint below has used this form since 2026-09-22.
     latest_ids = (
         select(func.max(Recommendation.id))
-        .where(not_superseded())
+        .where(not_superseded(), not_vzi_internal(Recommendation.sap_material_number, Recommendation.sap_plant_code))
         .group_by(Recommendation.sap_material_number, Recommendation.sap_plant_code)
     )
     return statement.where(Recommendation.id.in_(latest_ids))

@@ -933,8 +933,10 @@ class Settings(BaseSettings):
     # VZI's internal materials -- ores and concentrates, not spares (VZI's
     # list, user review 24 Dec 2026). Shared by every initiative through
     # app/shared/material_scope/vzi_internal.py; each decides where to apply
-    # it (today: I13 Usage Pattern). "plant:material" pairs, comma-separated;
-    # applied when served, no rebuild.
+    # it (today: I13 Usage Pattern; I7 feature build, stockout-risk table and
+    # recommendation reads). "plant:material" pairs, comma-separated. I13
+    # applies it when served; I7 applies it when read and on its next
+    # pipeline run (the feature build removes the stored rows).
     vzi_internal_excluded_materials: str = (
         "1300:2000000000,1300:2000000002,1300:3000000001,1300:3000000002,"
         "1500:2000000104,1500:2000000111,1500:3000000052,1500:9000000290,1500:9000000450"

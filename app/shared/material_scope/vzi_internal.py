@@ -3,13 +3,20 @@
 VZI asked (user review, 24 Dec 2026) for these to be left off the spares
 screens. The list is one shared setting, ``VZI_INTERNAL_EXCLUDED_MATERIALS``
 ("plant:material" pairs, comma-separated), so every initiative reads the same
-list. Each initiative decides where it applies it -- today only I13 Usage
-Pattern does.
+list. Each initiative decides where it applies it:
+
+* I13 -- the Usage Pattern list.
+* I7 -- the feature build (the one gate forecasting, inventory, OAR, reverse
+  conversion and recommendations read from, so no ROP / max stock / OAR size /
+  Stock Item to OAR is calculated for them), the stockout-risk usage table, and
+  the recommendation reads (so a row written before the exclusion is hidden).
 
 Material numbers are compared padding-insensitively: SAP's ALPHA conversion
 left-pads all-numeric MATNRs to 18 characters, so ``2000000000`` and
 ``000000002000000000`` are the same material.
 """
+
+from sqlalchemy import and_, false, not_, or_, true
 
 from app.core.config import get_settings
 
@@ -43,3 +50,17 @@ def padded_forms(material: str) -> list[str]:
     if not material.isdigit():
         return [material]
     return sorted({_unpadded(material), _unpadded(material).zfill(18)})
+
+
+def vzi_internal_condition(material_column, plant_column):
+    """SQL: the row's (material, plant) is on the list, whatever the material's padding.
+
+    ``false()`` when the list is empty, so ``not_vzi_internal`` then keeps everything."""
+    drop = [and_(material_column.in_(padded_forms(m)), plant_column == p) for m, p in sorted(vzi_internal_materials())]
+    return or_(*drop) if drop else false()
+
+
+def not_vzi_internal(material_column, plant_column):
+    """SQL: the row's (material, plant) is NOT on the list. ``true()`` when the list is empty."""
+    condition = vzi_internal_condition(material_column, plant_column)
+    return not_(condition) if vzi_internal_materials() else true()
