@@ -159,7 +159,10 @@ def _release(row: RecommendationRow) -> Decimal | None:
     return row.unit_price * row.minbe
 
 
-def excel_row(row: RecommendationRow, counted: str, consumption: Decimal | None = None) -> dict[str, object]:
+def excel_row(
+    row: RecommendationRow, counted: str, consumption: Decimal | None = None, consumption_unit: str | None = None,
+    consumption_months: int = 12,
+) -> dict[str, object]:
     """One Excel row, keyed by column name. ``consumption`` is the units used in the rule's latest 12 months (None when
     it could not be read, which the sheet shows as "null")."""
     eligible = row.category is ReverseCategory.RECOMMENDED_FOR_OAR
@@ -170,7 +173,8 @@ def excel_row(row: RecommendationRow, counted: str, consumption: Decimal | None 
         layout.PLANT: row.plant,
         layout.MRP_TYPE: row.mrp_type,
         layout.CRITICALITY: row.criticality,
-        layout.CONSUMPTION: consumption,
+        layout.consumption_column(consumption_months): consumption,
+        layout.CONSUMPTION_UNIT: consumption_unit,
         layout.RECOMMENDATION_TYPE: layout.TYPE_STOCK_ITEM_TO_OAR,
         layout.CONVERSION_ELIGIBILITY: layout.ELIGIBLE if eligible else layout.NOT_ELIGIBLE,
         layout.CONFIDENCE: row.confidence.value if row.confidence else None,
@@ -194,6 +198,8 @@ def rows_to_xlsx(
     policy: ReverseConversionPolicy,
     counted: Mapping[tuple[str, str], str],
     consumption: Mapping[tuple[str, str], Decimal] | None = None,
+    consumption_units: Mapping[tuple[str, str], str | None] | None = None,
+    consumption_months: int = 12,
 ) -> io.BytesIO:
     """The recommendations as one Excel workbook, positioned at 0.
 
@@ -201,9 +207,15 @@ def rows_to_xlsx(
     not name reads "No". The calculation month and policy version travel as the response's headers, not as columns."""
     return layout.build_recommendations_workbook(
         (
-            excel_row(row, counted.get((row.material, row.plant), "No"), (consumption or {}).get((row.material, row.plant)))
+            excel_row(
+                row,
+                counted.get((row.material, row.plant), "No"),
+                (consumption or {}).get((row.material, row.plant)),
+                (consumption_units or {}).get((row.material, row.plant)),
+                consumption_months,
+            )
             for row in rows
         ),
-        EXCEL_COLUMNS,
+        layout.with_consumption_window(EXCEL_COLUMNS, consumption_months),
         EXCEL_SHEET,
     )

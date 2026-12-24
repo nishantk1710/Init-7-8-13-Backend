@@ -93,10 +93,24 @@ def save_report(
     this function does not accept a missing report, keeping "there is no
     report for this quarter" (no row) distinct from "the report failed"
     (a row with ``status=FAILED``).
+
+    A **final** report (:func:`is_final`) is never overwritten: the existing row is returned unchanged and nothing is
+    written, whatever ``status`` or ``report`` is passed.
     """
     row = session.execute(
         select(QuarterlyReportRecord).where(QuarterlyReportRecord.quarter == quarter)
     ).scalar_one_or_none()
+
+    if is_final(row):
+        # Frozen: a closed quarter's final report is never overwritten, by any caller. The API and CLI check this before
+        # generating, but not atomically, so two concurrent requests (or a direct caller) could both reach this point; the
+        # guard here makes the rule hold regardless. The saved row is returned untouched -- including for a FAILED save,
+        # which must not turn a final report into a failed one while its frozen material lists stay.
+        logger.warning(
+            "i7.reporting.quarterly.save_refused_final",
+            extra={"quarter": quarter, "status": status, "report_id": row.id},
+        )
+        return row
 
     report_json = report.model_dump_json()
 
