@@ -64,6 +64,7 @@ from app.initiatives.i13.snapshot_store import codec, kinds
 from app.initiatives.i13.summary import I13Summary
 from app.models.i13_snapshot_store import I13SnapshotRecord, I13SnapshotRun
 from app.shared.material_scope import MaterialScope
+from app.shared.material_scope.vzi_internal import padded_forms
 
 T = TypeVar("T")
 Key = tuple[str, str]
@@ -677,7 +678,7 @@ class SqlSnapshot:
         ``excluded`` (material, plant) pairs are left out -- VZI's internal
         materials; a material is matched with and without its 18-digit padding."""
         drop = [
-            and_(R.material.in_(sorted({m.lstrip("0") or m, m.zfill(18)})), R.plant == p) for m, p in excluded
+            and_(R.material.in_(padded_forms(m)), R.plant == p) for m, p in excluded
         ]
         rows, total = self._page(
             self._where(kinds.USAGE, plant=plant, material=material, oar_only=oar_only,
