@@ -236,7 +236,22 @@ def _assessment_for(
         ],
         requested_quantity=requested_quantity,
         figures_as_of=figures_as_of,
+        open_po_lines=_open_po_lines(snapshot, routed.material_id, routed.plant),
     )
+
+
+def _open_po_lines(snapshot, material: str, plant: str) -> tuple:
+    """The PO lines behind the open-PO figure, kept with the session (11 Dec
+    2026). Evidence beside the advice, never the advice: a failure to read
+    them leaves the session without the lines rather than without an answer."""
+    read = getattr(snapshot, "open_po_lines", None)
+    if read is None:
+        return ()
+    try:
+        return tuple(read(material, plant))
+    except Exception:  # noqa: BLE001 -- the session must still open
+        logger.warning("Open PO lines not kept for %s at %s", material, plant, exc_info=True)
+        return ()
 
 
 def _stated(value: str | None) -> str | None:

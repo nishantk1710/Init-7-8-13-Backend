@@ -76,6 +76,7 @@ from app.initiatives.i13.ledger_compat import (
     LegacyLedgerEntry,
     PoDetails,
     PrDetails,
+    ProcurementStatus,
     build_legacy_ledger,
     grni_lines,
     po_details_by_line,
@@ -107,7 +108,7 @@ from app.initiatives.i13.reclassification import build_reclassification_candidat
 from app.initiatives.i13.reservation_ledger import build_reservation_ledger
 from app.initiatives.i13.session_link import sync_links
 from app.initiatives.i13.stock_issue_matching import po_line_issues
-from app.initiatives.i13.watch import compute_watch_metrics
+from app.initiatives.i13.watch import OpenPoLine, compute_watch_metrics, open_po_lines, with_po_details
 from app.integrations.sap.postgres_material import fetch_material_scope_index
 from app.integrations.sap.postgres_movements import PostgresMovementRepository
 from app.integrations.sap.postgres_procurement import PostgresProcurementRepository
@@ -280,6 +281,20 @@ class I13Snapshot:
         answer, from the PO rows read at build."""
         details = self.po_details_by_line
         return {line: details[line] for line in set(lines) if line in details}
+
+    def open_po_lines(self, material: str, plant: str) -> list[OpenPoLine]:
+        """The PO lines behind this material+plant's open-PO quantity, with the
+        PO's creation date and creator -- ``SqlSnapshot.open_po_lines``'s answer.
+        Which lines SAP has closed is read off the ledger built from the same
+        rule (``po_lines``): a line it calls CLOSED or NOT_AN_ORDER."""
+        entries = [e for e in self.procurement_chain if e.material == material and e.plant == plant]
+        not_open = {
+            (e.po_number, e.po_item)
+            for e in self.legacy_ledger
+            if e.material == material and e.plant == plant and e.po_number
+            and e.procurement_status in (ProcurementStatus.CLOSED, ProcurementStatus.NOT_AN_ORDER)
+        }
+        return with_po_details(open_po_lines(entries, not_open), self.po_details_for)
 
     def reservation_dates_for(self, lines: Iterable[tuple[str, str]]) -> dict[tuple[str, str], date | None]:
         """(RSNUM, RSPOS) -> RESB-CRDAT -- ``SqlSnapshot.reservation_dates_for``'s

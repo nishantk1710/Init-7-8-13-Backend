@@ -24,8 +24,8 @@ without re-deriving the W2.4 classification.
 """
 
 from collections import defaultdict
-from collections.abc import Mapping
-from dataclasses import replace
+from collections.abc import Callable, Container, Iterable, Mapping
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -35,7 +35,13 @@ from sqlalchemy.orm import Session
 
 from app.initiatives.i13.aging import classify_aging_band
 from app.initiatives.i13.config import I13Config
-from app.initiatives.i13.models import AcquiredVsPlanStatus, AgingBand, ReservationLedgerEntry, WatchMetric
+from app.initiatives.i13.models import (
+    AcquiredVsPlanStatus,
+    AgingBand,
+    PartialLedgerEntry,
+    ReservationLedgerEntry,
+    WatchMetric,
+)
 from app.initiatives.i13.movement_metrics import compute_all_movement_metrics
 from app.initiatives.i13.plans import PlanOutcome, load_consumption_plans, plan_outcomes
 from app.initiatives.i13.po_lines import po_line_states
@@ -112,6 +118,35 @@ def _open_po_quantity_by_material_plant(
     entries = build_procurement_chain(procurement_repository, material=material, plant=plant)
     not_open = po_line_states(procurement_repository, material=material, plant=plant)
     totals: dict[tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0"))
+    for line in open_po_lines(entries, not_open):
+        totals[(line.material, line.plant)] += line.open_quantity
+    return dict(totals)
+
+
+@dataclass(frozen=True)
+class OpenPoLine:
+    """One PO line still to deliver: what makes up a WATCH row's open-PO
+    quantity, line by line. The assistant keeps these with a session (11 Dec
+    2026) so its "N on open PO" can be traced to the purchase orders behind it."""
+
+    material: str
+    plant: str
+    po_number: str
+    po_item: str | None
+    pr_number: str | None
+    ordered_quantity: Decimal
+    received_quantity: Decimal
+    open_quantity: Decimal
+    po_created_on: date | None = None
+    po_created_by: str | None = None
+
+
+def open_po_lines(entries: Iterable[PartialLedgerEntry], not_open: Container[tuple[str, str | None]]) -> list[OpenPoLine]:
+    """The PO lines of these procurement-chain entries with something still to
+    come, PO and item order: ordered minus received, above zero, on a line SAP
+    has not closed (``not_open``, keyed (PO, item)). The one rule the open-PO
+    quantity is summed from (``_open_po_quantity_by_material_plant``)."""
+    lines: list[OpenPoLine] = []
     for entry in entries:
         if entry.po_number is None or entry.ordered_quantity is None:
             continue
@@ -119,8 +154,33 @@ def _open_po_quantity_by_material_plant(
             continue
         open_qty = entry.ordered_quantity - entry.received_quantity
         if open_qty > 0:
-            totals[(entry.material, entry.plant)] += open_qty
-    return dict(totals)
+            lines.append(
+                OpenPoLine(
+                    material=entry.material,
+                    plant=entry.plant,
+                    po_number=entry.po_number,
+                    po_item=entry.po_item,
+                    pr_number=entry.pr_number,
+                    ordered_quantity=entry.ordered_quantity,
+                    received_quantity=entry.received_quantity,
+                    open_quantity=open_qty,
+                )
+            )
+    return sorted(lines, key=lambda line: (line.po_number, line.po_item or ""))
+
+
+def with_po_details(
+    lines: list[OpenPoLine], po_details_for: Callable[[Iterable[tuple[str, str]]], Mapping[tuple[str, str], Any]]
+) -> list[OpenPoLine]:
+    """These lines with their PO's creation date and creator (EKKO-AEDAT,
+    EKKO-ERNAM) from a snapshot's ``po_details_for``; a PO it has no header for
+    keeps neither."""
+    details = po_details_for({(line.po_number, line.po_item or "") for line in lines})
+    out: list[OpenPoLine] = []
+    for line in lines:
+        found = details.get((line.po_number, line.po_item or ""))
+        out.append(replace(line, po_created_on=found.created_on, po_created_by=found.created_by) if found else line)
+    return out
 
 
 def _gr_not_issued(

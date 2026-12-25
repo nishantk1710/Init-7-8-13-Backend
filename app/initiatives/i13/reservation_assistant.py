@@ -43,6 +43,7 @@ from typing import Any, Sequence
 
 from app.initiatives.i13.act.domain import CrossPlantStockInfo
 from app.initiatives.i13.models import AgingBand, WatchMetric
+from app.initiatives.i13.watch import OpenPoLine
 from app.shared.numbers import plain
 
 #: Why months of cover is missing, in words. The codes are the API's; a sentence
@@ -85,6 +86,11 @@ class I13Assessment:
     """With I13_QTY_PATTERN_ENABLED: the material's monthly issues
     (``demand_pattern.PatternHistory``) the suggestion is sized from. ``None``
     with it off -- today's rule."""
+
+    open_po_lines: tuple[OpenPoLine, ...] = ()
+    """The PO lines behind ``metric.open_po_quantity``, as they stood when the
+    advice was given (11 Dec 2026), so a session read months later shows which
+    purchase orders the requester was told about -- not just the total."""
 
     @property
     def total_elsewhere(self) -> Decimal:
@@ -222,6 +228,19 @@ class I13Assessment:
                 {"plant": info.plant, "stockOnHand": _number(info.stock_on_hand)}
                 for info in self.cross_plant_stock
             ],
+            "openPoLines": [
+                {
+                    "poNumber": line.po_number,
+                    "poItem": line.po_item,
+                    "prNumber": line.pr_number,
+                    "orderedQuantity": _number(line.ordered_quantity),
+                    "receivedQuantity": _number(line.received_quantity),
+                    "openQuantity": _number(line.open_quantity),
+                    "poCreatedOn": _iso(line.po_created_on),
+                    "poCreatedBy": line.po_created_by,
+                }
+                for line in self.open_po_lines
+            ],
             "referenceDate": today.isoformat(),
             "figuresAsOf": _iso(self.figures_as_of),
         }
@@ -247,6 +266,7 @@ def build(
     requested_quantity: Decimal | None = None,
     figures_as_of: date | None = None,
     pattern_history: Any = None,
+    open_po_lines: Sequence[OpenPoLine] = (),
 ) -> I13Assessment:
     """Assemble the I13 assessment from a WATCH row and cross-plant stock.
 
@@ -272,4 +292,5 @@ def build(
         cross_plant_stock=with_stock,
         figures_as_of=figures_as_of,
         pattern_history=pattern_history,
+        open_po_lines=tuple(open_po_lines),
     )

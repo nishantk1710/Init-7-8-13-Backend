@@ -227,6 +227,16 @@ def test_ledgers_chain_and_attribution(both) -> None:
     assert plain(attribution) == plain(memory.consumption_attribution)
 
 
+def test_open_po_lines_add_up_to_the_watch_figure_in_either_store(both) -> None:
+    """The lines a session keeps (11 Dec 2026) are the ones its open-PO figure
+    was summed from: the same in both stores, and summing to the WATCH row."""
+    memory, stored = both
+    for (material, plant), metric in memory.watch.items():
+        lines = memory.open_po_lines(material, plant)
+        assert plain(stored.open_po_lines(material, plant)) == plain(lines)
+        assert sum((line.open_quantity for line in lines), Decimal("0")) == metric.open_po_quantity
+
+
 def test_reclassification(both) -> None:
     memory, stored = both
     rows, total = stored.reclassification()
